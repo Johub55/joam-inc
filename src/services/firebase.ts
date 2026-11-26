@@ -440,6 +440,18 @@ export function getTerminalTabSessionId(): string {
   }
 }
 
+const activeInTabClaimTokens = new Set<string>();
+
+export function registerInTabClaimToken(token?: string): void {
+  const clean = String(token || '').trim();
+  if (clean) activeInTabClaimTokens.add(clean);
+}
+
+export function unregisterInTabClaimToken(token?: string): void {
+  const clean = String(token || '').trim();
+  if (clean) activeInTabClaimTokens.delete(clean);
+}
+
 export function extractTerminalLockOwner(reason?: string): string | null {
   if (!reason || !reason.startsWith('LOCK:')) return null;
   return reason.slice(5).trim() || null;
@@ -453,6 +465,22 @@ export function isHardwareTerminalBusy(
 
   const owner = extractTerminalLockOwner(state.reason);
   if (myClaimToken && owner && owner === myClaimToken) {
+    return { busy: false };
+  }
+
+  // Als de lock uit ditzelfde tabblad komt, maar hier niet meer actief geregistreerd staat
+  // (bijv. verouderde lock na snelle UI-wissel), mag ditzelfde tabblad zichzelf niet blokkeren.
+  const currentTabPrefix = `${getTerminalTabSessionId()}_`;
+  const isWaitingActiveAction =
+    state.status === 'SUBMITTED' ||
+    state.status === 'CARD_SCANNED' ||
+    state.status === 'CHECK_CARD';
+  if (
+    owner &&
+    owner.startsWith(currentTabPrefix) &&
+    !activeInTabClaimTokens.has(owner) &&
+    !isWaitingActiveAction
+  ) {
     return { busy: false };
   }
 
@@ -510,6 +538,72 @@ export function isHardwareTerminalBusy(
   return { busy: false };
 }
 
+export interface HardwareTerminalProbeResult {
+  terminalId: string;
+  configured: boolean;
+  reachable: boolean;
+  exists: boolean;
+  busy: boolean;
+  busyReason?: string;
+  state: HardwareTerminalState | null;
+  errorMessage?: string;
+}
+
+export async function probeHardwareTerminal(
+  terminalId: string = getActiveHardwareTerminalId(),
+  myClaimToken?: string
+): Promise<HardwareTerminalProbeResult> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) {
+    return {
+      terminalId: '',
+      configured: false,
+      reachable: true,
+      exists: false,
+      busy: false,
+      state: null,
+      errorMessage: 'Nog geen pinapparaat ingesteld. Voeg eerst zelf een Terminal-ID toe.'
+    };
+  }
+
+  try {
+    const snap = await getDocFromServer(doc(db, HARDWARE_TERMINAL_COLLECTION, safeId));
+    if (!snap.exists()) {
+      return {
+        terminalId: safeId,
+        configured: true,
+        reachable: true,
+        exists: false,
+        busy: false,
+        state: null,
+        errorMessage: `Pinapparaat "${safeId}" niet gevonden in Firebase Cloud. Controleer of het apparaat aan staat, wifi heeft en dezelfde Terminal-ID gebruikt.`
+      };
+    }
+
+    const state = snap.data() as HardwareTerminalState;
+    const busyCheck = isHardwareTerminalBusy(state, myClaimToken);
+    return {
+      terminalId: safeId,
+      configured: true,
+      reachable: true,
+      exists: true,
+      busy: busyCheck.busy,
+      busyReason: busyCheck.reason,
+      state
+    };
+  } catch {
+    return {
+      terminalId: safeId,
+      configured: true,
+      reachable: false,
+      exists: false,
+      busy: false,
+      state: null,
+      errorMessage: 'Kan Firebase Cloud niet bereiken om het pinapparaat te controleren.'
+    };
+  }
+}
+
 async function testConnection() {
   try {
     const testId = getActiveHardwareTerminalId();
@@ -548,8 +642,9 @@ export async function claimHardwareTerminalPayMode(
   orderNo: number,
   claimToken: string,
   usernameLabel?: string,
-  terminalId: string = getActiveHardwareTerminalId()
-): Promise<{ acquired: boolean; busyMessage?: string }> {
+  terminalId: string = getActiveHardwareTerminalId(),
+  options?: { requireExisting?: boolean }
+): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean }> {
   const numAmount = Number(amount);
   const numOrderNo = Number(orderNo);
   const safeAmount = Number.isFinite(numAmount) ? Math.max(0, Math.round(numAmount * 100) / 100) : 0;
@@ -568,11 +663,21 @@ export async function claimHardwareTerminalPayMode(
   const tryClaimOnce = async () =>
     fsRunTransaction(async (tx) => {
       const snap = await tx.get(docRef);
+      if (options?.requireExisting && !snap.exists()) {
+        return {
+          acquired: false,
+          notFound: true,
+          busyMessage: `Pinapparaat "${safeId}" niet gevonden in Firebase Cloud. Controleer of het apparaat aan staat en dezelfde Terminal-ID gebruikt.`,
+          isResultHold: false
+        };
+      }
+
       const current = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
       const busyCheck = isHardwareTerminalBusy(current, safeToken);
       if (busyCheck.busy) {
         return {
           acquired: false,
+          notFound: false,
           busyMessage: busyCheck.reason,
           isResultHold: current?.status === 'APPROVED' || current?.status === 'DECLINED' || current?.status === 'CHECK_RESULT'
         };
@@ -588,7 +693,7 @@ export async function claimHardwareTerminalPayMode(
         reason: `LOCK:${safeToken}`.slice(0, 128),
         updatedAt: new Date().toISOString(),
       }));
-      return { acquired: true, isResultHold: false };
+      return { acquired: true, notFound: false, isResultHold: false };
     }, path);
 
   let attempt = await tryClaimOnce();
@@ -598,14 +703,23 @@ export async function claimHardwareTerminalPayMode(
     attempt = await tryClaimOnce();
   }
 
-  return { acquired: attempt.acquired, busyMessage: attempt.busyMessage };
+  if (attempt.acquired) {
+    registerInTabClaimToken(safeToken);
+  }
+
+  return {
+    acquired: attempt.acquired,
+    busyMessage: attempt.busyMessage,
+    notFound: attempt.notFound
+  };
 }
 
 export async function claimHardwareTerminalLinkMode(
   username: string,
   claimToken: string,
-  terminalId: string = getActiveHardwareTerminalId()
-): Promise<{ acquired: boolean; busyMessage?: string }> {
+  terminalId: string = getActiveHardwareTerminalId(),
+  options?: { requireExisting?: boolean }
+): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean }> {
   const safeToken = claimToken.trim().slice(0, 110);
   const safeId = normalizeHardwareTerminalId(terminalId);
   if (!safeId) {
@@ -620,11 +734,21 @@ export async function claimHardwareTerminalLinkMode(
   const tryClaimOnce = async () =>
     fsRunTransaction(async (tx) => {
       const snap = await tx.get(docRef);
+      if (options?.requireExisting && !snap.exists()) {
+        return {
+          acquired: false,
+          notFound: true,
+          busyMessage: `Pinapparaat "${safeId}" niet gevonden in Firebase Cloud. Controleer of het apparaat aan staat en dezelfde Terminal-ID gebruikt.`,
+          isResultHold: false
+        };
+      }
+
       const current = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
       const busyCheck = isHardwareTerminalBusy(current, safeToken);
       if (busyCheck.busy) {
         return {
           acquired: false,
+          notFound: false,
           busyMessage: busyCheck.reason,
           isResultHold: current?.status === 'APPROVED' || current?.status === 'DECLINED' || current?.status === 'CHECK_RESULT'
         };
@@ -640,7 +764,7 @@ export async function claimHardwareTerminalLinkMode(
         reason: `LOCK:${safeToken}`.slice(0, 128),
         updatedAt: new Date().toISOString(),
       }));
-      return { acquired: true, isResultHold: false };
+      return { acquired: true, notFound: false, isResultHold: false };
     }, path);
 
   let attempt = await tryClaimOnce();
@@ -649,7 +773,15 @@ export async function claimHardwareTerminalLinkMode(
     attempt = await tryClaimOnce();
   }
 
-  return { acquired: attempt.acquired, busyMessage: attempt.busyMessage };
+  if (attempt.acquired) {
+    registerInTabClaimToken(safeToken);
+  }
+
+  return {
+    acquired: attempt.acquired,
+    busyMessage: attempt.busyMessage,
+    notFound: attempt.notFound
+  };
 }
 
 export async function releaseHardwareTerminalIfOwned(
@@ -657,6 +789,7 @@ export async function releaseHardwareTerminalIfOwned(
   terminalId: string = getActiveHardwareTerminalId()
 ): Promise<void> {
   const safeToken = claimToken.trim().slice(0, 110);
+  unregisterInTabClaimToken(safeToken);
   const safeId = normalizeHardwareTerminalId(terminalId);
   if (!safeId) return;
   const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);

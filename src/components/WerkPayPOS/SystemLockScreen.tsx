@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { getAllBankAccountsFromFirestore } from '../../services/firestoreSync';
-import { ShieldAlert, Lock, Unlock, LogOut, Key, AlertCircle, Radio, Clock } from 'lucide-react';
+import { ShieldAlert, Lock, Unlock, LogOut, Key, AlertCircle, Clock } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
 
@@ -18,7 +18,6 @@ export const SystemLockScreen: React.FC = () => {
     unlockSystemWithCard
   } = useApp();
 
-  const [unlockTab, setUnlockTab] = useState<'password' | 'card'>('password');
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [twoFactorInput, setTwoFactorInput] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -153,100 +152,71 @@ export const SystemLockScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Tab Toggle: Password vs NFC Card */}
-        <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-          <button
-            type="button"
-            onClick={() => {
-              setUnlockTab('password');
-              setErrorMsg(null);
-            }}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
-              unlockTab === 'password'
-                ? 'bg-purple-600 text-white shadow font-black'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Key className="w-3.5 h-3.5" />
-            <span>Wachtwoord / PIN</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setUnlockTab('card');
-              setErrorMsg(null);
-            }}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
-              unlockTab === 'card'
-                ? 'bg-cyan-500 text-slate-950 shadow font-black'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>NFC Pas (Pico W)</span>
-          </button>
-        </div>
-
-        {/* Tab Content */}
-        {unlockTab === 'password' ? (
-          <form onSubmit={handleUnlock} className="space-y-3 text-left text-xs">
-            <div>
-              <label className="text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
-                <Key className="w-3.5 h-3.5 text-purple-400" />
-                <span>Medewerker Wachtwoord of Pincode:</span>
-              </label>
-              <input
-                type="password"
-                required
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Voer je wachtwoord of pincode in..."
-                autoFocus
-                className="w-full bg-slate-950 border border-purple-500/40 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-400 focus:ring-2 focus:ring-purple-500/25"
-              />
-            </div>
-
-            {errorMsg && (
-              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 font-bold text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={verifying}
-              className="w-full py-3.5 rounded-xl font-black text-sm bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white transition shadow-lg shadow-purple-600/20 flex items-center justify-center gap-2"
-            >
-              <Unlock className="w-4 h-4" />
-              <span>{verifying ? 'Ontgrendelen...' : 'Ontgrendel Terminal'}</span>
-            </button>
-          </form>
-        ) : (
-          <div className="text-left space-y-2">
-            <PicoCardLoginPanel
-              mode="unlock"
-              compact
-              forcePinOnly={Boolean(currentPosUser.is_2fa_enabled)}
-              onCustomCardAuth={async (uid, pin, style) => {
-                const res = await unlockSystemWithCard(uid, pin, style === 'pin', twoFactorInput);
-                if (res.success) {
-                  setPasswordInput('');
-                  setTwoFactorInput('');
-                  setErrorMsg(null);
-                }
-                return res;
-              }}
+        {/* Single screen unlock: password + compact NFC */}
+        <form onSubmit={handleUnlock} className="space-y-3 text-left text-xs">
+          <div>
+            <label className="text-slate-300 font-bold block mb-1.5 flex items-center gap-1.5">
+              <Key className="w-3.5 h-3.5 text-purple-400" />
+              <span>Wachtwoord:</span>
+            </label>
+            <input
+              type="password"
+              required
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              placeholder="Wachtwoord..."
+              autoFocus
+              className="w-full bg-slate-950 border border-purple-500/40 rounded-xl px-4 py-3 text-white text-sm focus:outline-none focus:border-purple-400 focus:ring-2 focus:ring-purple-500/25"
             />
           </div>
-        )}
+
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 font-bold text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={verifying}
+            className="w-full py-3 rounded-xl font-black text-sm bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white transition shadow-lg shadow-purple-600/20 flex items-center justify-center gap-2"
+          >
+            <Unlock className="w-4 h-4" />
+            <span>{verifying ? 'Ontgrendelen...' : 'Ontgrendelen'}</span>
+          </button>
+        </form>
+
+        <div className="flex items-center gap-2.5">
+          <div className="flex-1 h-px bg-slate-800" />
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">of met NFC</span>
+          <div className="flex-1 h-px bg-slate-800" />
+        </div>
+
+        <div className="text-left">
+          <PicoCardLoginPanel
+            mode="unlock"
+            compact
+            inlineStrip
+            forcePinOnly={Boolean(currentPosUser.is_2fa_enabled)}
+            onCustomCardAuth={async (uid, pin, style) => {
+              const res = await unlockSystemWithCard(uid, pin, style === 'pin', twoFactorInput);
+              if (res.success) {
+                setPasswordInput('');
+                setTwoFactorInput('');
+                setErrorMsg(null);
+              }
+              return res;
+            }}
+          />
+        </div>
 
         {/* Auto-lock timeout setting + Switch User */}
         <div className="pt-3 border-t border-slate-800 space-y-3">
           <div className="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-slate-300 font-semibold">
               <Clock className="w-3.5 h-3.5 text-purple-400" />
-              <span>Manager auto-vergrendeling:</span>
+              <span>Auto-vergrendeling:</span>
             </div>
             <select
               value={autoLockMinutes}
@@ -277,7 +247,7 @@ export const SystemLockScreen: React.FC = () => {
             className="mx-auto text-xs text-slate-400 hover:text-white flex items-center gap-1.5 transition font-bold"
           >
             <LogOut className="w-4 h-4 text-slate-500" />
-            <span>Uitloggen / Wissel van Medewerker</span>
+            <span>Uitloggen</span>
           </button>
         </div>
       </div>

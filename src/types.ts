@@ -46,6 +46,7 @@ export interface Product {
   brand?: 'werkpay' | 'koekploeg' | 'both';
   recipe?: ProductRecipeItem[];
   recipeDescription?: string;
+  imageUrl?: string;
 }
 
 export interface CartItem {
@@ -261,6 +262,8 @@ export interface CustomBrandingConfig {
   };
   tvLayout: 'split_50' | 'menu_focus' | 'pickup_focus';
   nosCategory: 'general' | 'sport' | 'tech' | 'binnenland';
+  realRestaurantMode?: boolean;
+  realRestaurantProducts?: Product[];
 }
 
 export interface CashPaymentRequest {
@@ -283,19 +286,69 @@ export interface CashPaymentRequest {
 export type ReceiptSizeType = '44mm' | '58mm' | '76mm' | '80mm' | 'a4';
 export type ReceiptPrintMode = 'ask' | 'auto_escpos' | 'browser';
 export type ReceiptConnectionType = 'browser' | 'serial' | 'usb' | 'ble';
+export type ReceiptStyleType = 'ultra_compact' | 'compact' | 'normal';
+export type ReceiptAccountFilterMode = 'all' | 'only_selected' | 'except_selected';
+export type ReceiptHostMode = 'auto' | 'specific' | 'local_only';
 
 export interface ReceiptPrinterConfig {
   receiptSize: ReceiptSizeType;
+  receiptStyle: ReceiptStyleType;
   printMode: ReceiptPrintMode;
   connectionType: ReceiptConnectionType;
   baudRate: number;
+  serialDataBits: 7 | 8;
+  serialFlowControl: 'none' | 'hardware';
+  characterSet: 'ascii' | 'pc858';
+  autoReconnectSerial: boolean;
+  feedLines: number;
+  cutPaper: boolean;
+  compactText: boolean;
   autoPrintOnOrder: boolean;
   openCashDrawer: boolean;
   showReceiptPopup: boolean;
+  hidePopupForBlockedAccounts: boolean;
   copies: number;
   headerSubtitle: string;
   footerText: string;
+  showHeader: boolean;
+  showFooter: boolean;
+  showOrderType: boolean;
+  showItemNotes: boolean;
   showCustomerInfo: boolean;
   showPaymentDetails: boolean;
+  printerHostMode: ReceiptHostMode;
+  preferredPrinterDeviceId: string;
+  accountFilterMode: ReceiptAccountFilterMode;
+  selectedAccounts: string[];
+  allowedPaymentMethods: Array<'workpay' | 'cash' | 'giftcard'>;
   updatedAt?: string;
 }
+
+export interface PrinterHostInfo {
+  deviceId: string;
+  deviceLabel: string;
+  userName: string;
+  posScreen: string;
+  connected: boolean;
+  hasPairedSerial: boolean;
+  hasPairedUsb: boolean;
+  supportsWebSerial: boolean;
+  transport: 'serial' | 'usb' | 'ble' | null;
+  printerName: string;
+  lastSeen: string;
+}
+
+export interface RemotePrintJob {
+  jobId: string;
+  orderNo: number;
+  order: Order;
+  targetDeviceId: string;
+  requestedBy: string;
+  requestedByUsername: string;
+  createdAt: number;
+  status: 'pending' | 'printed' | 'error';
+  printedByDeviceId?: string;
+  printedAt?: number;
+  errorMessage?: string;
+}
+

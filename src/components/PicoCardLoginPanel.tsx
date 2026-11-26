@@ -25,12 +25,12 @@ import {
   Loader2,
   Radio,
   RotateCcw,
-  Zap,
 } from 'lucide-react';
 
 interface PicoCardLoginPanelProps {
   mode: 'pos' | 'werkpay' | 'unlock';
   compact?: boolean;
+  inlineStrip?: boolean;
   forcePinOnly?: boolean;
   onSuccess?: () => void;
   onCustomCardAuth?: (
@@ -43,6 +43,7 @@ interface PicoCardLoginPanelProps {
 export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
   mode,
   compact = false,
+  inlineStrip = false,
   forcePinOnly = false,
   onSuccess,
   onCustomCardAuth,
@@ -50,7 +51,6 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
   const { loginPosWithCard, loginWerkPayWithCard } = useApp();
 
   const [terminalId, setTerminalId] = useState<string>(() => getActiveHardwareTerminalId());
-  const [authStyle, setAuthStyle] = useState<'pin' | 'quick'>('pin');
   const [waiting, setWaiting] = useState<boolean>(false);
   const [verifying, setVerifying] = useState<boolean>(false);
   const [liveState, setLiveState] = useState<HardwareTerminalState | null>(null);
@@ -58,7 +58,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
   const [statusNote, setStatusNote] = useState<string>('');
   const [busyWarning, setBusyWarning] = useState<string>('');
 
-  const effectiveAuthStyle: 'pin' | 'quick' = forcePinOnly ? 'pin' : authStyle;
+  const effectiveAuthStyle: 'pin' | 'quick' = forcePinOnly ? 'pin' : 'quick';
 
   const isMountedRef = useRef<boolean>(true);
   const terminalIdRef = useRef<string>(terminalId);
@@ -338,7 +338,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
   };
 
   return (
-    <div className={`space-y-3 ${compact ? 'text-xs' : 'text-xs'}`}>
+    <div className={`${inlineStrip ? 'space-y-2' : 'space-y-3'} ${compact ? 'text-xs' : 'text-xs'}`}>
       <TerminalSelector
         compact
         disabled={waiting || verifying}
@@ -346,55 +346,20 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
         onChange={setTerminalId}
       />
 
-      {/* Mode selector (locked to PIN only when forcePinOnly is enabled for 2FA) */}
-      {forcePinOnly ? (
-        <div className="px-3 py-2 rounded-xl bg-purple-950/50 border border-purple-500/40 text-purple-200 text-[11px] font-bold flex items-center justify-center gap-1.5">
+      {/* 2FA PIN notice only when forcePinOnly is enabled */}
+      {forcePinOnly && (
+        <div className="px-3 py-1.5 rounded-xl bg-purple-950/50 border border-purple-500/40 text-purple-200 text-[11px] font-bold flex items-center justify-center gap-1.5">
           <KeyRound className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span>2FA Beveiliging: Pincode op keypad is verplicht</span>
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
-          <button
-            type="button"
-            disabled={waiting || verifying}
-            onClick={() => {
-              setAuthStyle('pin');
-              setErrorMsg('');
-            }}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
-              effectiveAuthStyle === 'pin'
-                ? 'bg-cyan-500 text-slate-950 font-black shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>Pas + Pincode</span>
-          </button>
-          <button
-            type="button"
-            disabled={waiting || verifying}
-            onClick={() => {
-              setAuthStyle('quick');
-              setErrorMsg('');
-            }}
-            className={`py-2 px-2 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
-              effectiveAuthStyle === 'quick'
-                ? 'bg-cyan-500 text-slate-950 font-black shadow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5" />
-            <span>Snelle Pas-Scan</span>
-          </button>
+          <span>2FA: Pincode op keypad vereist</span>
         </div>
       )}
 
       {/* Busy indicator if another checkout/terminal owns Pico */}
       {busyWarning && !waiting && (
-        <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 space-y-2">
+        <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 space-y-2">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <span className="leading-snug font-semibold">{busyWarning}</span>
+            <span className="leading-snug font-semibold text-[11px]">{busyWarning}</span>
           </div>
           <button
             type="button"
@@ -402,68 +367,87 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
             className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-[11px] flex items-center justify-center gap-1.5 transition"
           >
             <RotateCcw className="w-3 h-3" />
-            <span>Toch vrijgeven (Reset naar IDLE)</span>
+            <span>Vrijgeven</span>
           </button>
         </div>
       )}
 
       {/* Main status box */}
       {!waiting && !verifying ? (
-        <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
-          <div className="flex items-start gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
-              <Cpu className="w-5 h-5" />
-            </div>
-            <div className="space-y-0.5">
-              <div className="font-black text-white">
-                {effectiveAuthStyle === 'pin'
-                  ? 'Inloggen met NFC Pas + Pincode'
-                  : 'Direct inloggen door pas te scannen'}
+        inlineStrip ? (
+          <div className="space-y-1.5">
+            {!terminalId && (
+              <div className="p-2 rounded-xl bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 font-semibold">
+                Kies of voeg eerst een terminal toe.
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {effectiveAuthStyle === 'pin'
-                  ? 'Houd je gekoppelde NFC pas tegen het Pico W pinapparaat en toets je 4-cijferige pincode in op het keypad.'
-                  : 'Houd je gekoppelde NFC pas 1 seconde tegen het pinapparaat om zonder typen direct in te loggen.'}
-              </p>
-            </div>
+            )}
+            <button
+              type="button"
+              disabled={!terminalId || Boolean(busyWarning)}
+              onClick={handleStartScan}
+              className="w-full min-h-[42px] py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 disabled:opacity-45 text-cyan-200 font-black text-xs flex items-center justify-center gap-2 transition"
+            >
+              <Radio className="w-4 h-4 text-cyan-400" />
+              <span>{forcePinOnly ? 'Scan NFC pas (2FA)' : 'Scan NFC pas'}</span>
+            </button>
           </div>
+        ) : (
+          <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+                <Cpu className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="font-black text-white">
+                  {effectiveAuthStyle === 'pin' ? 'NFC Pas + Pincode (2FA)' : 'Inloggen met NFC pas'}
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  {effectiveAuthStyle === 'pin'
+                    ? 'Houd je NFC pas tegen het pinapparaat en toets je pincode in.'
+                    : 'Houd je NFC pas tegen het pinapparaat om zonder pincode in te loggen.'}
+                </p>
+              </div>
+            </div>
 
-          {!terminalId && (
-            <div className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 font-semibold">
-              Nog geen pinapparaat ingesteld. Voeg hierboven eerst zelf een eigen pinapparaat toe.
+            {!terminalId && (
+              <div className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 font-semibold">
+                Nog geen pinapparaat ingesteld. Voeg hierboven eerst een pinapparaat toe.
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={!terminalId || Boolean(busyWarning)}
+              onClick={handleStartScan}
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-500/20"
+            >
+              <Radio className="w-4 h-4" />
+              <span>{forcePinOnly ? 'Scan NFC pas (2FA)' : 'Scan NFC pas'}</span>
+            </button>
+          </div>
+        )
+      ) : (
+        <div className={`${inlineStrip ? 'p-3' : 'p-4'} rounded-2xl bg-cyan-950/30 border border-cyan-500/40 text-center space-y-2.5`}>
+          <div className="flex items-center justify-center gap-2">
+            <Loader2 className={`${inlineStrip ? 'w-5 h-5' : 'w-7 h-7'} text-cyan-400 animate-spin`} />
+            <span className="font-black text-xs sm:text-sm text-cyan-200">
+              {verifying
+                ? 'Pas controleren...'
+                : effectiveAuthStyle === 'pin'
+                ? 'Houd pas bij reader & toets PIN in...'
+                : 'Houd je NFC pas bij het pinapparaat...'}
+            </span>
+          </div>
+          {!inlineStrip && (
+            <div className="text-[11px] text-slate-400 font-mono">
+              Status: <span className="text-white">{liveState?.status || 'ACTIEF'}</span>
             </div>
           )}
-
-          <button
-            type="button"
-            disabled={!terminalId || Boolean(busyWarning)}
-            onClick={handleStartScan}
-            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-500/20"
-          >
-            <Radio className="w-4 h-4" />
-            <span>{forcePinOnly ? 'Start 2FA Scan (Pas + Pincode)' : 'Activeer Pinapparaat voor Login'}</span>
-          </button>
-        </div>
-      ) : (
-        <div className="p-4 rounded-2xl bg-cyan-950/30 border border-cyan-500/40 text-center space-y-3">
-          <Loader2 className="w-8 h-8 text-cyan-400 mx-auto animate-spin" />
-          <div className="space-y-1">
-            <div className="font-black text-sm text-cyan-200">
-              {verifying
-                ? 'Pas & gegevens controleren...'
-                : effectiveAuthStyle === 'pin'
-                ? 'Houd je pas bij het pinapparaat & toets PIN in...'
-                : 'Houd nu je NFC pas tegen het pinapparaat...'}
-            </div>
-            <div className="text-[11px] text-slate-400 font-mono">
-              Terminal status: <span className="text-white">{liveState?.status || 'ACTIEF'}</span>
-            </div>
-          </div>
           {!verifying && (
             <button
               type="button"
               onClick={handleCancel}
-              className="w-full py-2 px-3 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold text-xs transition"
+              className="w-full py-1.5 px-3 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-bold text-xs transition"
             >
               Annuleren
             </button>

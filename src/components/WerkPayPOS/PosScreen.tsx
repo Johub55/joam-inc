@@ -40,69 +40,93 @@ import {
   Gift
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
+import { getProductPhoto } from '../../services/productImages';
 
 interface PosScreenProps {
   onOpenPaymentModal: () => void;
 }
 
-const ProductGridCard: React.FC<{ prod: Product; onSelect: (prod: Product) => void }> = React.memo(({ prod, onSelect }) => {
+const ProductGridCard: React.FC<{
+  prod: Product;
+  onSelect: (prod: Product) => void;
+  showBrandBadge?: boolean;
+}> = React.memo(({ prod, onSelect, showBrandBadge = false }) => {
   const currentPrice = prod.onSale && prod.salePrice > 0 ? prod.salePrice : prod.price;
+  const photoSrc = getProductPhoto(prod);
+  const isKpItem = prod.brand === 'koekploeg' || prod.id >= 200;
 
   return (
     <div
       onClick={() => onSelect(prod)}
-      className={`group relative bg-slate-900 border rounded-2xl p-3.5 flex flex-col justify-between cursor-pointer transition-all duration-200 hover:-translate-y-1 hover:shadow-lg ${
+      className={`group relative bg-slate-900 border rounded-2xl overflow-hidden flex flex-col justify-between cursor-pointer transition-all duration-200 hover:-translate-y-1 hover:shadow-lg ${
         prod.inStock 
           ? 'border-slate-800 hover:border-blue-500/80 hover:shadow-blue-500/10' 
           : 'border-slate-800/40 opacity-50 grayscale cursor-not-allowed'
       }`}
     >
-      {/* Badges */}
-      <div className="absolute top-2.5 left-2.5 right-2.5 flex justify-between items-start gap-1 pointer-events-none">
-        <div className="flex items-center gap-1 flex-wrap">
-          <span className="bg-slate-950/90 text-slate-400 border border-slate-800 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md">
-            #{prod.id}
-          </span>
-          {prod.onSale && (
-            <span className="flex items-center gap-1 bg-blue-600 text-white text-[10px] font-black px-2 py-0.5 rounded-md shadow">
-              <Flame className="w-3 h-3 fill-white" /> ACTIE
+      {/* Product Photo Header */}
+      <div className="relative w-full aspect-[4/3] bg-slate-950 overflow-hidden shrink-0">
+        <img
+          src={photoSrc}
+          alt={prod.name}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/20 to-black/40 pointer-events-none" />
+
+        {/* Badges overlaid cleanly */}
+        <div className="absolute top-2 left-2 right-2 flex justify-between items-start gap-1 pointer-events-none">
+          <div className="flex items-center gap-1 flex-wrap">
+            <span className="bg-slate-950/85 text-slate-300 border border-slate-700/80 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md backdrop-blur-sm">
+              #{prod.id}
             </span>
-          )}
-          {prod.options && prod.options.length > 0 && (
-            <span className="bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold px-1.5 py-0.5 rounded-md">
-              Keuze
+            {prod.onSale && (
+              <span className="flex items-center gap-0.5 bg-blue-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded-md shadow">
+                <Flame className="w-3 h-3 fill-white" /> ACTIE
+              </span>
+            )}
+            {prod.options && prod.options.length > 0 && (
+              <span className="bg-cyan-500/85 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-md shadow">
+                Keuze
+              </span>
+            )}
+            {showBrandBadge && (
+              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-md shadow ${
+                isKpItem ? 'bg-amber-400 text-slate-950' : 'bg-blue-600 text-white'
+              }`}>
+                {isKpItem ? '🧇 Koekploeg' : '🍔 Werkdonalds'}
+              </span>
+            )}
+          </div>
+          {!prod.inStock && (
+            <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-md ml-auto">
+              UITVERKOCHT
             </span>
           )}
         </div>
-        {!prod.inStock && (
-          <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-md ml-auto">
-            UITVERKOCHT
-          </span>
-        )}
       </div>
 
-      <div className="text-center my-3">
-        <div className="text-4xl sm:text-5xl select-none group-hover:scale-110 transition duration-200">
-          {prod.emoji}
-        </div>
-        <h3 className="font-bold text-sm text-slate-200 mt-2 line-clamp-2 leading-snug">
+      {/* Product Info Footer */}
+      <div className="p-3 flex flex-col flex-1 justify-between">
+        <h3 className="font-bold text-sm text-slate-100 line-clamp-2 leading-snug">
           {prod.name}
         </h3>
-      </div>
 
-      <div className="mt-auto pt-2 border-t border-slate-800/60 flex items-baseline justify-between">
-        <span className="text-[11px] text-slate-500 font-medium">
-          {prod.cat.split(' ')[0]}
-        </span>
-        <div className="flex items-baseline gap-1.5">
-          {prod.onSale && prod.salePrice > 0 && (
-            <span className="text-xs text-slate-500 line-through">
-              {euro(prod.price)}
-            </span>
-          )}
-          <span className="font-black text-sm text-blue-400">
-            {euro(currentPrice)}
+        <div className="mt-2 pt-2 border-t border-slate-800/60 flex items-baseline justify-between gap-2">
+          <span className="text-[11px] text-slate-500 font-medium truncate">
+            {prod.cat}
           </span>
+          <div className="flex items-baseline gap-1.5 shrink-0">
+            {prod.onSale && prod.salePrice > 0 && (
+              <span className="text-xs text-slate-500 line-through">
+                {euro(prod.price)}
+              </span>
+            )}
+            <span className="font-black text-sm text-blue-400">
+              {euro(currentPrice)}
+            </span>
+          </div>
         </div>
       </div>
     </div>
@@ -139,7 +163,8 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
 
   const isKoekploeg = activeBrand === 'koekploeg';
   
-  const effectiveBranding = customBranding.useCustomBranding ? {
+  const showCustom = Boolean(customBranding.useCustomBranding || customBranding.realRestaurantMode);
+  const effectiveBranding = showCustom ? {
     name: customBranding.storeName,
     tagline: customBranding.tagline,
     emoji: customBranding.logoEmoji,
@@ -153,7 +178,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     color: isKoekploeg ? '#f59e0b' : '#e11d48'
   };
 
-  const displayProducts = brandProducts && brandProducts.length > 0 ? brandProducts : products;
+  const displayProducts = customBranding.realRestaurantMode
+    ? brandProducts
+    : (brandProducts && brandProducts.length > 0 ? brandProducts : products);
 
   const [showLoginModal, setShowLoginModal] = useState<boolean>(false);
   const [showLoyaltyPopup, setShowLoyaltyPopup] = useState<boolean>(false);
@@ -271,19 +298,37 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     return cats;
   }, [displayProducts]);
 
-  // Filtered products
+  // Filtered products: when searching in standard mode, search across BOTH Werkdonalds & De Koekploeg
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const idQuery = q.replace(/^#/, '');
+
+    if (q && !customBranding.realRestaurantMode) {
+      const matches = products.filter(p =>
+        p.name.toLowerCase().includes(q) ||
+        p.cat.toLowerCase().includes(q) ||
+        String(p.brand || '').toLowerCase().includes(q) ||
+        (idQuery.length > 0 && String(p.id).includes(idQuery))
+      );
+      return [...matches].sort((a, b) => {
+        const aIsCurrent = isKoekploeg ? (a.brand === 'koekploeg' || a.id >= 200) : (a.brand !== 'koekploeg' && a.id < 200);
+        const bIsCurrent = isKoekploeg ? (b.brand === 'koekploeg' || b.id >= 200) : (b.brand !== 'koekploeg' && b.id < 200);
+        if (aIsCurrent && !bIsCurrent) return -1;
+        if (!aIsCurrent && bIsCurrent) return 1;
+        return a.id - b.id;
+      });
+    }
+
     return displayProducts.filter(p => {
       const matchCat = selectedCat === 'Alles' || p.cat === selectedCat;
       const matchQuery =
         !q ||
         p.name.toLowerCase().includes(q) ||
+        p.cat.toLowerCase().includes(q) ||
         (idQuery.length > 0 && String(p.id).includes(idQuery));
       return matchCat && matchQuery;
     });
-  }, [displayProducts, selectedCat, searchQuery]);
+  }, [displayProducts, products, selectedCat, searchQuery, customBranding.realRestaurantMode, isKoekploeg]);
 
   // Filtered drinks for menu selection
   const filteredMenuDrinks = useMemo(() => {
@@ -314,7 +359,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       showToast('Bestellingen zijn momenteel gepauzeerd door de bestelstop.', 'warning');
       return;
     }
-    const available = products.filter(p => p.inStock && p.name !== '✨ Bouw je Eigen Burger');
+    const available = displayProducts.filter(p => p.inStock && p.name !== '✨ Bouw je Eigen Burger');
     if (available.length === 0) return;
     const randomP = available[Math.floor(Math.random() * available.length)];
     openKiosk(randomP);
@@ -744,29 +789,12 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
                 : 'bg-gradient-to-br from-blue-600 via-blue-500 to-cyan-400 text-white shadow-blue-500/30'
             }`}
           >
-            {brandConfig.logoEmoji}
+            {effectiveBranding.emoji}
           </div>
           <div>
-            <h2 className="text-xl sm:text-2xl font-black text-white">Welkom bij {brandConfig.name}</h2>
+            <h2 className="text-xl sm:text-2xl font-black text-white">Welkom bij {effectiveBranding.name}</h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1.5 leading-relaxed">
-              Log in met je medewerkers- of manager account, of bestel direct als klant.
-            </p>
-          </div>
-
-          {/* Pre-login small-screen WerkPin Mode Preview */}
-          <div className="md:hidden p-3.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/40 text-left space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-black text-cyan-300 flex items-center gap-1.5">
-                <span>📱</span>
-                <span>Speciale WerkPin Terminal Modus</span>
-              </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-500/30 font-bold">
-                Klein scherm
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-300 leading-relaxed">
-              Op dit kleine scherm opent na het inloggen als medewerker automatisch de compacte{' '}
-              <strong className="text-white">WerkPin Terminal App</strong> (direct afrekenen, bestellingen, NFC passen &amp; Pi flasher).
+              Bestel als klant of log in als medewerker.
             </p>
           </div>
 
@@ -783,7 +811,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               }`}
             >
               <ShoppingBag className="w-5 h-5 text-slate-950" />
-              <span>{isKoekploeg ? '🧇 Direct Bestellen (Klant Kassa)' : '🍔 Direct Bestellen (Bestel Account)'}</span>
+              <span>Bestellen</span>
             </button>
 
             <button
@@ -792,13 +820,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               className="w-full py-3.5 px-5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
             >
               <Lock className="w-4 h-4 text-amber-400" />
-              <span>🔑 Inloggen als Medewerker / Manager (WerkPin)</span>
+              <span>Personeel inloggen</span>
             </button>
           </div>
-
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            Veilige authenticatie via Firebase Cloud. Er worden nergens inloggegevens publiekelijk getoond.
-          </p>
 
           {showLoginModal && (
             <PosLoginModal onClose={() => setShowLoginModal(false)} />
@@ -912,7 +936,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder={isKoekploeg ? "Zoek op #ID, stroopwafel, koek, koffie..." : "Zoek op #ID, burger, snack, drankje..."}
+              placeholder={!customBranding.realRestaurantMode ? "Zoek in Werkdonalds & Koekploeg (#ID, naam)..." : "Zoek op #ID of gerecht..."}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
             />
             {searchQuery && (
@@ -929,7 +953,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
             <button
               onClick={() => setShowGiftCardModal(true)}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500 text-purple-300 hover:text-white border border-purple-500/30 transition shadow-sm"
-              title="Cadeaukaart bestellen of saldo controleren"
+              title="Cadeaukaart"
             >
               <Gift className="w-4 h-4 text-purple-400" />
               <span>Cadeaukaart</span>
@@ -940,23 +964,25 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
             >
               <Plus className="w-4 h-4 text-amber-400" />
-              <span>Handmatig Bedrag</span>
+              <span>Vrij bedrag</span>
             </button>
 
-            <button
-              onClick={() => {
-                resetProductsToDefault();
-              }}
-              title="Herlaad de complete productencatalogus"
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
-                isKoekploeg 
-                  ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-amber-500/30' 
-                  : 'bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border-blue-500/30'
-              }`}
-            >
-              <RefreshCw className="w-4 h-4" />
-              <span>Menu Herladen ({displayProducts.length})</span>
-            </button>
+            {!customBranding.realRestaurantMode && (
+              <button
+                onClick={() => {
+                  resetProductsToDefault();
+                }}
+                title="Menu herladen"
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                  isKoekploeg 
+                    ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-amber-500/30' 
+                    : 'bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border-blue-500/30'
+                }`}
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Herladen ({displayProducts.length})</span>
+              </button>
+            )}
 
             <button
               onClick={handleSurpriseMe}
@@ -967,7 +993,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               }`}
             >
               <Sparkles className="w-4 h-4" />
-              <span>Verras Me!</span>
+              <span>Verras me</span>
             </button>
           </div>
         </div>
@@ -992,10 +1018,33 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         </div>
 
         {/* Products Grid */}
-        <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
-          {filteredProducts.map(prod => (
-            <ProductGridCard key={prod.id} prod={prod} onSelect={handleSelectProduct} />
-          ))}
+        <div className="flex-1 overflow-y-auto p-4">
+          {filteredProducts.length === 0 ? (
+            <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-6 text-slate-400 space-y-2">
+              <span className="text-4xl">{effectiveBranding.emoji}</span>
+              <p className="font-black text-base text-white">
+                {customBranding.realRestaurantMode && displayProducts.length === 0
+                  ? 'Nog geen eigen producten toegevoegd'
+                  : 'Geen producten gevonden'}
+              </p>
+              <p className="text-xs text-slate-400 max-w-sm">
+                {customBranding.realRestaurantMode && displayProducts.length === 0
+                  ? 'Echt Restaurant Modus staat aan. Voeg je eigen producten toe bij Manager → Menulijst.'
+                  : 'Pas je zoekterm of categorie aan.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {filteredProducts.map(prod => (
+                <ProductGridCard
+                  key={prod.id}
+                  prod={prod}
+                  onSelect={handleSelectProduct}
+                  showBrandBadge={Boolean(searchQuery.trim()) && !customBranding.realRestaurantMode}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2432,7 +2481,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       {showCustomItemModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4">
-            <h3 className="font-bold text-base text-white">➕ Handmatig Bedrag Toevoegen</h3>
+            <h3 className="font-bold text-base text-white">Vrij bedrag</h3>
             <div>
               <label className="text-xs text-slate-400 font-bold block mb-1">Omschrijving</label>
               <input

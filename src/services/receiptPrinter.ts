@@ -1,4 +1,9 @@
-import type { Order, ReceiptPrinterConfig } from '../types';
+import type {
+  Order,
+  PosUser,
+  ReceiptPrinterConfig,
+  ReceiptStyleType,
+} from '../types';
 
 export type ReceiptSizeId = '44mm' | '58mm' | '76mm' | '80mm' | 'a4';
 
@@ -35,18 +40,18 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     previewMaxWidthPx: 280,
     escPosCols: 32,
     pageCssSize: '58mm auto',
-    description: '32 kolommen · Bluetooth/mobiele rol',
+    description: '32 kolommen · USB/BT rol',
   },
   '76mm': {
     id: '76mm',
-    label: 'Middel 76mm (Matrix/Keuken)',
+    label: 'Middel 76mm (Keuken)',
     shortLabel: '76mm',
     paperWidthMm: 76,
     printableWidthMm: 68,
     previewMaxWidthPx: 340,
     escPosCols: 42,
     pageCssSize: '76mm auto',
-    description: '42 kolommen · Keuken & horeca rol',
+    description: '42 kolommen · Horeca rol',
   },
   '80mm': {
     id: '80mm',
@@ -57,7 +62,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     previewMaxWidthPx: 370,
     escPosCols: 48,
     pageCssSize: '80mm auto',
-    description: '48 kolommen · Standaard thermische bon',
+    description: '48 kolommen · Standaard rol',
   },
   a4: {
     id: 'a4',
@@ -68,7 +73,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     previewMaxWidthPx: 540,
     escPosCols: 48,
     pageCssSize: 'A4 portrait',
-    description: 'Volledige pagina voor A4 printer of PDF',
+    description: 'Volledige pagina / PDF',
   },
 };
 
@@ -100,23 +105,47 @@ export function setSavedReceiptSize(size: ReceiptSizeId): void {
 
 export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   receiptSize: '80mm',
-  printMode: 'ask',
-  connectionType: 'browser',
+  receiptStyle: 'compact',
+  printMode: 'auto_escpos',
+  connectionType: 'serial',
   baudRate: 9600,
+  serialDataBits: 8,
+  serialFlowControl: 'none',
+  characterSet: 'ascii',
+  autoReconnectSerial: true,
+  feedLines: 2,
+  cutPaper: true,
+  compactText: true,
   autoPrintOnOrder: false,
   openCashDrawer: false,
   showReceiptPopup: true,
+  hidePopupForBlockedAccounts: false,
   copies: 1,
-  headerSubtitle: 'Filiaal #1 · Kassa Systeem',
-  footerText: 'Bedankt voor je bestelling!',
+  headerSubtitle: 'Filiaal #1',
+  footerText: 'Bedankt!',
+  showHeader: true,
+  showFooter: false,
+  showOrderType: true,
+  showItemNotes: true,
   showCustomerInfo: true,
-  showPaymentDetails: true,
+  showPaymentDetails: false,
+  printerHostMode: 'auto',
+  preferredPrinterDeviceId: '',
+  accountFilterMode: 'all',
+  selectedAccounts: [],
+  allowedPaymentMethods: ['workpay', 'cash', 'giftcard'],
 };
 
 export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
   const src = raw && typeof raw === 'object' ? raw : {};
   const receiptSize: ReceiptSizeId =
-    src.receiptSize && src.receiptSize in RECEIPT_SIZE_PRESETS ? src.receiptSize : DEFAULT_RECEIPT_PRINTER_CONFIG.receiptSize;
+    src.receiptSize && src.receiptSize in RECEIPT_SIZE_PRESETS
+      ? src.receiptSize
+      : DEFAULT_RECEIPT_PRINTER_CONFIG.receiptSize;
+  const receiptStyle: ReceiptStyleType =
+    src.receiptStyle === 'ultra_compact' || src.receiptStyle === 'compact' || src.receiptStyle === 'normal'
+      ? src.receiptStyle
+      : DEFAULT_RECEIPT_PRINTER_CONFIG.receiptStyle;
   const printMode =
     src.printMode === 'auto_escpos' || src.printMode === 'browser' || src.printMode === 'ask'
       ? src.printMode
@@ -130,30 +159,137 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
       : DEFAULT_RECEIPT_PRINTER_CONFIG.connectionType;
   const rawBaud = Number(src.baudRate);
   const baudRate = [9600, 19200, 38400, 57600, 115200].includes(rawBaud) ? rawBaud : 9600;
+  const serialDataBits: 7 | 8 = Number(src.serialDataBits) === 7 ? 7 : 8;
+  const serialFlowControl: 'none' | 'hardware' = src.serialFlowControl === 'hardware' ? 'hardware' : 'none';
+  const characterSet: 'ascii' | 'pc858' = src.characterSet === 'pc858' ? 'pc858' : 'ascii';
+  const rawFeed = Number(src.feedLines);
+  const feedLines = Number.isFinite(rawFeed) ? Math.max(0, Math.min(5, Math.round(rawFeed))) : 2;
   const rawCopies = Number(src.copies);
   const copies = rawCopies >= 2 ? 2 : 1;
 
+  const printerHostMode =
+    src.printerHostMode === 'auto' || src.printerHostMode === 'specific' || src.printerHostMode === 'local_only'
+      ? src.printerHostMode
+      : 'auto';
+
+  const accountFilterMode =
+    src.accountFilterMode === 'all' ||
+    src.accountFilterMode === 'only_selected' ||
+    src.accountFilterMode === 'except_selected'
+      ? src.accountFilterMode
+      : 'all';
+
+  const selectedAccounts: string[] = Array.isArray(src.selectedAccounts)
+    ? Array.from(
+        new Set<string>(
+          src.selectedAccounts
+            .map((a: any) => String(a || '').trim().toLowerCase())
+            .filter(Boolean)
+        )
+      ).slice(0, 100)
+    : [];
+
+  const validMethods = new Set(['workpay', 'cash', 'giftcard']);
+  const allowedPaymentMethods = Array.isArray(src.allowedPaymentMethods)
+    ? (Array.from(
+        new Set(src.allowedPaymentMethods.filter((m: any) => validMethods.has(m)))
+      ) as Array<'workpay' | 'cash' | 'giftcard'>)
+    : DEFAULT_RECEIPT_PRINTER_CONFIG.allowedPaymentMethods;
+
   return {
     receiptSize,
+    receiptStyle,
     printMode,
     connectionType,
     baudRate,
+    serialDataBits,
+    serialFlowControl,
+    characterSet,
+    autoReconnectSerial: src.autoReconnectSerial !== undefined ? Boolean(src.autoReconnectSerial) : true,
+    feedLines,
+    cutPaper: src.cutPaper !== undefined ? Boolean(src.cutPaper) : true,
+    compactText: src.compactText !== undefined ? Boolean(src.compactText) : true,
     autoPrintOnOrder: Boolean(src.autoPrintOnOrder),
     openCashDrawer: Boolean(src.openCashDrawer),
     showReceiptPopup: src.showReceiptPopup !== undefined ? Boolean(src.showReceiptPopup) : true,
+    hidePopupForBlockedAccounts: Boolean(src.hidePopupForBlockedAccounts),
     copies,
     headerSubtitle:
-      typeof src.headerSubtitle === 'string' && src.headerSubtitle.trim()
+      typeof src.headerSubtitle === 'string'
         ? src.headerSubtitle.trim().slice(0, 120)
         : DEFAULT_RECEIPT_PRINTER_CONFIG.headerSubtitle,
     footerText:
-      typeof src.footerText === 'string' && src.footerText.trim()
+      typeof src.footerText === 'string'
         ? src.footerText.trim().slice(0, 160)
         : DEFAULT_RECEIPT_PRINTER_CONFIG.footerText,
+    showHeader: src.showHeader !== undefined ? Boolean(src.showHeader) : true,
+    showFooter: src.showFooter !== undefined ? Boolean(src.showFooter) : false,
+    showOrderType: src.showOrderType !== undefined ? Boolean(src.showOrderType) : true,
+    showItemNotes: src.showItemNotes !== undefined ? Boolean(src.showItemNotes) : true,
     showCustomerInfo: src.showCustomerInfo !== undefined ? Boolean(src.showCustomerInfo) : true,
-    showPaymentDetails: src.showPaymentDetails !== undefined ? Boolean(src.showPaymentDetails) : true,
+    showPaymentDetails: src.showPaymentDetails !== undefined ? Boolean(src.showPaymentDetails) : false,
+    printerHostMode,
+    preferredPrinterDeviceId:
+      typeof src.preferredPrinterDeviceId === 'string' ? src.preferredPrinterDeviceId.trim().slice(0, 128) : '',
+    accountFilterMode,
+    selectedAccounts,
+    allowedPaymentMethods:
+      allowedPaymentMethods.length > 0
+        ? allowedPaymentMethods
+        : DEFAULT_RECEIPT_PRINTER_CONFIG.allowedPaymentMethods,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : undefined,
   };
+}
+
+export function getAccountPrintKey(user: PosUser | null): string {
+  const uname = user?.username?.trim().toLowerCase();
+  return uname || 'gast';
+}
+
+export function canAccountPrintWithConfig(
+  user: PosUser | null,
+  paymentMethod: string | undefined,
+  cfg: ReceiptPrinterConfig
+): boolean {
+  if (paymentMethod && Array.isArray(cfg.allowedPaymentMethods) && cfg.allowedPaymentMethods.length > 0) {
+    if (!cfg.allowedPaymentMethods.includes(paymentMethod as any)) {
+      return false;
+    }
+  }
+
+  const key = getAccountPrintKey(user);
+  const selected = new Set((cfg.selectedAccounts || []).map((a) => String(a || '').trim().toLowerCase()));
+
+  if (cfg.accountFilterMode === 'only_selected') {
+    return selected.has(key);
+  }
+  if (cfg.accountFilterMode === 'except_selected') {
+    return !selected.has(key);
+  }
+  return true;
+}
+
+const USB_VENDOR_NAMES: Record<number, string> = {
+  0x1a86: 'CH340 USB-Serieel',
+  0x0403: 'FTDI USB-Serieel',
+  0x10c4: 'CP210x USB-Serieel',
+  0x067b: 'Prolific USB-Serieel',
+  0x04b8: 'Epson Bonprinter',
+  0x0519: 'Star Micronics',
+  0x1d90: 'Citizen Bonprinter',
+  0x1504: 'Bixolon Bonprinter',
+  0x0fe6: 'ICS/POS Bonprinter',
+  0x28e9: 'GD32 Thermische Printer',
+  0x2e8a: 'Raspberry Pi Pico',
+  0x2341: 'Arduino',
+};
+
+function describeUsbInfo(info?: { usbVendorId?: number; usbProductId?: number } | null): string {
+  if (!info || !info.usbVendorId) return 'USB-Serieel Poort';
+  const known = USB_VENDOR_NAMES[info.usbVendorId];
+  const vidHex = info.usbVendorId.toString(16).toUpperCase().padStart(4, '0');
+  const pidHex = (info.usbProductId || 0).toString(16).toUpperCase().padStart(4, '0');
+  return known ? `${known} (${vidHex}:${pidHex})` : `USB-Serieel (${vidHex}:${pidHex})`;
 }
 
 function sanitizeAscii(text: string): string {
@@ -170,9 +306,50 @@ function sanitizeAscii(text: string): string {
     .trim();
 }
 
-function formatEurPlain(val: number): string {
+function encodeCp858Bytes(text: string): number[] {
+  const cleaned = String(text || '').replace(/×/g, 'x').replace(/\s+/g, ' ').trim();
+  const cpMap: Record<string, number> = {
+    '€': 0xd5,
+    é: 0x82,
+    è: 0x8a,
+    ê: 0x88,
+    ë: 0x89,
+    á: 0xa0,
+    à: 0x85,
+    â: 0x83,
+    ä: 0x84,
+    í: 0xa1,
+    ì: 0x8d,
+    î: 0x8c,
+    ï: 0x8b,
+    ó: 0xa2,
+    ò: 0x95,
+    ô: 0x93,
+    ö: 0x94,
+    ú: 0xa3,
+    ù: 0x97,
+    û: 0x96,
+    ü: 0x81,
+    ç: 0x87,
+    ñ: 0xa4,
+    '°': 0xf8,
+  };
+  const out: number[] = [];
+  for (const ch of cleaned) {
+    if (ch in cpMap) {
+      out.push(cpMap[ch]);
+    } else {
+      const code = ch.charCodeAt(0);
+      out.push(code >= 0x20 && code <= 0x7e ? code : 0x3f);
+    }
+  }
+  return out;
+}
+
+function formatEurPlain(val: number, characterSet: 'ascii' | 'pc858' = 'ascii'): string {
   const num = Number(val || 0);
-  return `EUR ${num.toFixed(2).replace('.', ',')}`;
+  const formatted = num.toFixed(2).replace('.', ',');
+  return characterSet === 'pc858' ? `€${formatted}` : `EUR ${formatted}`;
 }
 
 function formatTwoColLine(left: string, right: string, cols: number): string {
@@ -188,8 +365,21 @@ function formatTwoColLine(left: string, right: string, cols: number): string {
   return truncLeft + ' '.repeat(pad) + cleanR;
 }
 
-function wrapTextLines(text: string, cols: number): string[] {
-  const clean = sanitizeAscii(text);
+function formatTwoColRaw(left: string, right: string, cols: number): string {
+  const cleanL = String(left || '').replace(/\s+/g, ' ').trim();
+  const cleanR = String(right || '').replace(/\s+/g, ' ').trim();
+  const minGap = 1;
+  if (cleanL.length + cleanR.length + minGap <= cols) {
+    return cleanL + ' '.repeat(cols - cleanL.length - cleanR.length) + cleanR;
+  }
+  const maxLeft = Math.max(4, cols - cleanR.length - minGap);
+  const truncLeft = cleanL.slice(0, maxLeft);
+  const pad = Math.max(1, cols - truncLeft.length - cleanR.length);
+  return truncLeft + ' '.repeat(pad) + cleanR;
+}
+
+function wrapTextLines(text: string, cols: number, keepUnicode = false): string[] {
+  const clean = keepUnicode ? String(text || '').replace(/\s+/g, ' ').trim() : sanitizeAscii(text);
   if (!clean) return [];
   const words = clean.split(' ');
   const lines: string[] = [];
@@ -210,6 +400,11 @@ function wrapTextLines(text: string, cols: number): string[] {
 
 class EscPosBuilder {
   private bytes: number[] = [];
+  private usePc858: boolean = false;
+
+  constructor(characterSet: 'ascii' | 'pc858' = 'ascii') {
+    this.usePc858 = characterSet === 'pc858';
+  }
 
   public raw(...vals: number[]): this {
     this.bytes.push(...vals);
@@ -217,41 +412,57 @@ class EscPosBuilder {
   }
 
   public init(): this {
-    return this.raw(0x1b, 0x40); // ESC @
+    this.raw(0x1b, 0x40); // ESC @
+    if (this.usePc858) {
+      this.raw(0x1b, 0x74, 19); // ESC t 19 (PC858 Euro)
+    }
+    return this;
+  }
+
+  public tightLineSpacing(tight: boolean): this {
+    return tight ? this.raw(0x1b, 0x33, 22) : this.raw(0x1b, 0x32);
   }
 
   public align(mode: 'left' | 'center' | 'right'): this {
     const n = mode === 'center' ? 1 : mode === 'right' ? 2 : 0;
-    return this.raw(0x1b, 0x61, n); // ESC a n
+    return this.raw(0x1b, 0x61, n);
   }
 
   public bold(on: boolean): this {
-    return this.raw(0x1b, 0x45, on ? 1 : 0); // ESC E n
+    return this.raw(0x1b, 0x45, on ? 1 : 0);
   }
 
   public size(doubleWidth: boolean, doubleHeight: boolean): this {
     const val = (doubleWidth ? 0x10 : 0) | (doubleHeight ? 0x01 : 0);
-    return this.raw(0x1d, 0x21, val); // GS ! n
+    return this.raw(0x1d, 0x21, val);
   }
 
   public line(text: string = ''): this {
-    const clean = sanitizeAscii(text);
-    for (let i = 0; i < clean.length; i++) {
-      this.bytes.push(clean.charCodeAt(i) & 0x7f);
+    if (this.usePc858) {
+      this.bytes.push(...encodeCp858Bytes(text));
+    } else {
+      const clean = sanitizeAscii(text);
+      for (let i = 0; i < clean.length; i++) {
+        this.bytes.push(clean.charCodeAt(i) & 0x7f);
+      }
     }
-    this.bytes.push(0x0a); // LF
+    this.bytes.push(0x0a);
     return this;
   }
 
-  public feedAndCut(lines = 4): this {
-    for (let i = 0; i < lines; i++) {
+  public feedAndCut(lines = 2, cutPaper = true): this {
+    const safeLines = Math.max(0, Math.min(8, Math.round(lines)));
+    for (let i = 0; i < safeLines; i++) {
       this.bytes.push(0x0a);
     }
-    return this.raw(0x1d, 0x56, 66, 0); // GS V 66 0 (partial cut)
+    if (cutPaper) {
+      this.raw(0x1d, 0x56, 66, 0); // GS V 66 0 (partial cut)
+    }
+    return this;
   }
 
   public openCashDrawer(): this {
-    return this.raw(0x1b, 0x70, 0x00, 0x19, 0xfa); // ESC p 0 25 250
+    return this.raw(0x1b, 0x70, 0x00, 0x19, 0xfa);
   }
 
   public toUint8Array(): Uint8Array {
@@ -262,68 +473,103 @@ class EscPosBuilder {
 export function buildEscPosReceiptBytes(
   order: Order,
   size: ReceiptSizeId = '80mm',
-  options?: {
-    openCashDrawer?: boolean;
-    headerSubtitle?: string;
-    footerText?: string;
-    showCustomerInfo?: boolean;
-    showPaymentDetails?: boolean;
-  }
+  options?: Partial<ReceiptPrinterConfig>
 ): Uint8Array {
   const preset = RECEIPT_SIZE_PRESETS[size] || RECEIPT_SIZE_PRESETS['80mm'];
   const cols = preset.escPosCols;
   const sep = '-'.repeat(cols);
   const dblSep = '='.repeat(cols);
-  const brand = sanitizeAscii(order.paymentMeta?.brandName || 'WERKDONALDS').toUpperCase();
-  const subtitle = sanitizeAscii(options?.headerSubtitle || 'Filiaal #1 · Kassa Bon');
-  const footer = sanitizeAscii(options?.footerText || `Bedankt voor je bestelling bij ${brand}!`);
-  const showCustomerInfo = options?.showCustomerInfo !== false;
-  const showPaymentDetails = options?.showPaymentDetails !== false;
 
-  const b = new EscPosBuilder().init();
+  const style: ReceiptStyleType = options?.receiptStyle || 'compact';
+  const isUltra = style === 'ultra_compact';
+  const isNormal = style === 'normal';
+  const charSet = options?.characterSet || 'ascii';
+  const keepUnicode = charSet === 'pc858';
+  const compactText = options?.compactText !== false;
+  const feedLines = options?.feedLines !== undefined ? options.feedLines : isUltra ? 1 : isNormal ? 3 : 2;
+  const cutPaper = options?.cutPaper !== false;
+
+  const showHeader = options?.showHeader !== false;
+  const showFooter = options?.showFooter !== undefined ? options.showFooter : isNormal;
+  const showOrderType = options?.showOrderType !== false;
+  const showItemNotes = options?.showItemNotes !== false;
+  const showCustomerInfo = options?.showCustomerInfo !== false;
+  const showPaymentDetails = options?.showPaymentDetails !== undefined ? options.showPaymentDetails : isNormal;
+
+  const brandRaw = order.paymentMeta?.brandName || 'WERKDONALDS';
+  const brand = (keepUnicode ? brandRaw : sanitizeAscii(brandRaw)).toUpperCase();
+  const subtitle = keepUnicode ? (options?.headerSubtitle || '').trim() : sanitizeAscii(options?.headerSubtitle || '');
+  const footer = keepUnicode
+    ? (options?.footerText || `Bedankt!`).trim()
+    : sanitizeAscii(options?.footerText || 'Bedankt!');
+
+  const orderTypeShort =
+    order.orderType === 'dine_in' ? 'OPETEN' : order.orderType === 'delivery' ? 'BEZORG' : 'MEENEMEN';
+
+  const b = new EscPosBuilder(charSet).init();
 
   if (options?.openCashDrawer) {
     b.openCashDrawer();
   }
 
-  // Header
-  b.align('center')
-    .bold(true)
-    .size(cols >= 32, true)
-    .line(brand)
-    .size(false, false)
-    .bold(false)
-    .line(subtitle)
-    .line(`${order.time || ''} ${new Date(order.timestamp || Date.now()).toLocaleDateString('nl-NL')}`)
-    .line(dblSep);
+  b.tightLineSpacing(isUltra);
 
-  // Order meta
-  b.align('left')
-    .bold(true)
-    .line(
-      formatTwoColLine(
-        `BON #${order.no}`,
-        order.orderType === 'dine_in' ? 'OPETEN' : order.orderType === 'delivery' ? 'BEZORG' : 'MEENEMEN',
-        cols
-      )
-    )
-    .bold(false);
-
-  if (showCustomerInfo && order.identifier) {
-    for (const l of wrapTextLines(`Klant: ${order.identifier}`, cols)) {
-      b.line(l);
+  if (isUltra) {
+    // Super korte bon: 1 kopregel + directe artikelen + totaal, ~4-6 cm papier
+    if (showHeader) {
+      b.align('left').bold(true).line(
+        formatTwoColRaw(
+          `${brand} #${order.no}`,
+          showOrderType ? `${orderTypeShort} ${order.time || ''}`.trim() : order.time || '',
+          cols
+        )
+      ).bold(false);
+    } else {
+      b.align('left').bold(true).line(
+        formatTwoColRaw(`#${order.no}`, showOrderType ? orderTypeShort : order.time || '', cols)
+      ).bold(false);
     }
+    if (showCustomerInfo && order.identifier) {
+      b.line(`Klant: ${order.identifier}`);
+    }
+    b.line(sep);
+  } else {
+    // Compact of Normaal
+    if (showHeader) {
+      b.align('center')
+        .bold(true)
+        .size(!compactText && cols >= 32, !compactText)
+        .line(brand)
+        .size(false, false)
+        .bold(false);
+      if (subtitle && isNormal) {
+        b.line(subtitle);
+      }
+      b.line(`${order.time || ''} ${new Date(order.timestamp || Date.now()).toLocaleDateString('nl-NL')}`);
+      b.line(isNormal ? dblSep : sep);
+    }
+
+    b.align('left')
+      .bold(true)
+      .line(formatTwoColRaw(`BON #${order.no}`, showOrderType ? orderTypeShort : '', cols))
+      .bold(false);
+
+    if (showCustomerInfo && order.identifier) {
+      for (const l of wrapTextLines(`Klant: ${order.identifier}`, cols, keepUnicode)) {
+        b.line(l);
+      }
+    }
+    b.line(sep);
   }
-  b.line(sep);
 
   // Items
   for (const item of order.items) {
     const qtyName = `${item.qty}x ${item.name}`;
-    const linePrice = formatEurPlain(item.price * item.qty);
-    b.bold(true).line(formatTwoColLine(qtyName, linePrice, cols)).bold(false);
+    const linePrice = formatEurPlain(item.price * item.qty, charSet);
+    b.bold(true).line(formatTwoColRaw(qtyName, linePrice, cols)).bold(false);
 
-    if (item.itemNote) {
-      for (const noteLine of wrapTextLines(`  > ${item.itemNote}`, cols)) {
+    if (showItemNotes && item.itemNote) {
+      for (const noteLine of wrapTextLines(` > ${item.itemNote}`, cols, keepUnicode)) {
         b.line(noteLine);
       }
     }
@@ -332,74 +578,70 @@ export function buildEscPosReceiptBytes(
   b.line(sep);
 
   if (order.discount > 0) {
-    b.line(formatTwoColLine('Korting:', `-${formatEurPlain(order.discount)}`, cols));
+    b.line(formatTwoColRaw('Korting:', `-${formatEurPlain(order.discount, charSet)}`, cols));
   }
 
   b.bold(true)
-    .size(false, true)
-    .line(formatTwoColLine('TOTAAL', formatEurPlain(order.total), cols))
+    .size(false, !compactText && !isUltra)
+    .line(formatTwoColRaw('TOTAAL', formatEurPlain(order.total, charSet), cols))
     .size(false, false)
-    .bold(false)
-    .line(sep);
+    .bold(false);
 
-  // Payment breakdown
   if (showPaymentDetails) {
+    b.line(sep);
     const methodLabel =
       order.paymentMethod === 'workpay'
-        ? 'WerkPay Bank'
+        ? 'WerkPay'
         : order.paymentMethod === 'cash'
         ? 'Contant'
         : 'Cadeaubon';
-
-    b.line(formatTwoColLine('Betaald via:', methodLabel, cols));
+    b.line(formatTwoColRaw('Betaald:', methodLabel, cols));
     if (order.paymentMeta?.account) {
-      b.line(formatTwoColLine('Rekening:', `@${order.paymentMeta.account}`, cols));
+      b.line(formatTwoColRaw('Rekening:', `@${order.paymentMeta.account}`, cols));
     }
     if (order.paymentMeta?.balance_after !== undefined) {
-      b.line(formatTwoColLine('Nieuw saldo:', formatEurPlain(order.paymentMeta.balance_after), cols));
-    }
-    if (order.paymentMeta?.received > 0) {
-      b.line(formatTwoColLine('Ontvangen:', formatEurPlain(order.paymentMeta.received), cols));
+      b.line(formatTwoColRaw('Saldo:', formatEurPlain(order.paymentMeta.balance_after, charSet), cols));
     }
     if (order.paymentMeta?.change > 0) {
-      b.line(formatTwoColLine('Wisselgeld:', formatEurPlain(order.paymentMeta.change), cols));
-    }
-    if (order.paymentMeta?.tipAmount > 0) {
-      b.line(formatTwoColLine('Waarvan fooi:', formatEurPlain(order.paymentMeta.tipAmount), cols));
+      b.line(formatTwoColRaw('Wisselgeld:', formatEurPlain(order.paymentMeta.change, charSet), cols));
     }
   }
 
-  b.line(dblSep).align('center');
-  for (const fLine of wrapTextLines(footer, cols)) {
-    b.line(fLine);
+  if (showFooter && footer) {
+    b.line(isNormal ? dblSep : sep).align('center');
+    for (const fLine of wrapTextLines(footer, cols, keepUnicode)) {
+      b.line(fLine);
+    }
   }
-  b.line(`[Formaat: ${preset.shortLabel}]`).feedAndCut(4);
 
+  b.feedAndCut(feedLines, cutPaper);
   return b.toUint8Array();
 }
 
-export function buildEscPosTestPageBytes(size: ReceiptSizeId = '80mm'): Uint8Array {
+export function buildEscPosTestPageBytes(
+  size: ReceiptSizeId = '80mm',
+  options?: Partial<ReceiptPrinterConfig>
+): Uint8Array {
   const preset = RECEIPT_SIZE_PRESETS[size] || RECEIPT_SIZE_PRESETS['80mm'];
   const cols = preset.escPosCols;
-  const b = new EscPosBuilder().init();
+  const charSet = options?.characterSet || 'ascii';
+  const feedLines = options?.feedLines !== undefined ? options.feedLines : 2;
+  const cutPaper = options?.cutPaper !== false;
+
+  const b = new EscPosBuilder(charSet).init().tightLineSpacing(options?.receiptStyle === 'ultra_compact');
 
   b.align('center')
     .bold(true)
-    .size(cols >= 32, true)
-    .line('WERKDONALDS POS')
-    .size(false, false)
+    .line('WERKDONALDS POS - TEST')
     .bold(false)
-    .line('Testbon Thermische Printer')
-    .line('='.repeat(cols))
     .align('left')
-    .line(formatTwoColLine('Formaat:', preset.label, cols))
-    .line(formatTwoColLine('Kolommen:', `${cols} tekens`, cols))
-    .line('-'.repeat(cols))
-    .line('123456789012345678901234567890123456789012345678'.slice(0, cols))
+    .line(formatTwoColLine('Formaat:', preset.shortLabel, cols))
+    .line(formatTwoColLine('Stijl:', options?.receiptStyle || 'compact', cols))
+    .line(formatTwoColLine('USB Baud:', `${options?.baudRate || 9600}`, cols))
     .line('-'.repeat(cols))
     .align('center')
-    .line('Printkwaliteit OK!')
-    .feedAndCut(4);
+    .line('Kort & scherp OK!')
+    .feedAndCut(feedLines, cutPaper);
 
   return b.toUint8Array();
 }
@@ -418,6 +660,18 @@ export interface PrinterCapabilities {
   hasWebBluetooth: boolean;
 }
 
+export interface LocalHardwareScanResult {
+  supportsWebSerial: boolean;
+  supportsWebUsb: boolean;
+  supportsWebBle: boolean;
+  hasPairedSerial: boolean;
+  hasPairedUsb: boolean;
+  pairedSerialLabel: string;
+  connected: boolean;
+  transport: ThermalTransportType;
+  deviceName: string;
+}
+
 const THERMAL_BLE_SERVICES = [
   '000018f0-0000-1000-8000-00805f9b34fb',
   '49535343-fe7d-4ae5-8fa9-9fafd205e455',
@@ -429,6 +683,14 @@ const THERMAL_BLE_SERVICES = [
 class ReceiptPrinterManager {
   private transport: ThermalTransportType = null;
   private deviceName: string = '';
+  private isConnecting: boolean = false;
+  private listeners: Set<(info: ThermalPrinterConnectionInfo) => void> = new Set();
+  private serialListenersAttached: boolean = false;
+  private lastSerialConfig: {
+    baudRate: number;
+    dataBits: 7 | 8;
+    flowControl: 'none' | 'hardware';
+  } = { baudRate: 9600, dataBits: 8, flowControl: 'none' };
 
   // Web Serial
   private serialPort: any = null;
@@ -441,6 +703,22 @@ class ReceiptPrinterManager {
   // Web Bluetooth
   private bleDevice: any = null;
   private bleCharacteristic: any = null;
+
+  public onConnectionChange(cb: (info: ThermalPrinterConnectionInfo) => void): () => void {
+    this.listeners.add(cb);
+    return () => {
+      this.listeners.delete(cb);
+    };
+  }
+
+  private emitChange(): void {
+    const info = this.getConnectionInfo();
+    this.listeners.forEach((cb) => {
+      try {
+        cb(info);
+      } catch {}
+    });
+  }
 
   public getCapabilities(): PrinterCapabilities {
     if (typeof navigator === 'undefined') {
@@ -459,6 +737,131 @@ class ReceiptPrinterManager {
       transport: this.transport,
       deviceName: this.deviceName,
     };
+  }
+
+  public initSerialWatchers(
+    autoReconnect: boolean,
+    serialOpts?: { baudRate?: number; dataBits?: 7 | 8; flowControl?: 'none' | 'hardware' }
+  ): void {
+    this.lastSerialConfig = {
+      baudRate: serialOpts?.baudRate || 9600,
+      dataBits: serialOpts?.dataBits === 7 ? 7 : 8,
+      flowControl: serialOpts?.flowControl === 'hardware' ? 'hardware' : 'none',
+    };
+
+    if (typeof navigator === 'undefined' || !('serial' in navigator)) return;
+    const serial = (navigator as any).serial;
+    if (!serial) return;
+
+    if (!this.serialListenersAttached) {
+      this.serialListenersAttached = true;
+      try {
+        serial.addEventListener('connect', async () => {
+          if (!this.transport && this.lastSerialConfig) {
+            await this.autoConnectKnownSerial(this.lastSerialConfig).catch(() => {});
+          }
+        });
+        serial.addEventListener('disconnect', (ev: any) => {
+          const discPort = ev?.target || ev?.port;
+          if (this.transport === 'serial' && (!discPort || discPort === this.serialPort)) {
+            this.serialPort = null;
+            this.transport = null;
+            this.deviceName = '';
+            this.emitChange();
+          }
+        });
+      } catch {}
+    }
+
+    if (autoReconnect && !this.transport) {
+      this.autoConnectKnownSerial(this.lastSerialConfig).catch(() => {});
+    }
+  }
+
+  public async scanHardware(): Promise<LocalHardwareScanResult> {
+    const caps = this.getCapabilities();
+    let hasPairedSerial = false;
+    let hasPairedUsb = false;
+    let pairedSerialLabel = '';
+
+    try {
+      if (caps.hasWebSerial) {
+        const ports = await (navigator as any).serial.getPorts();
+        if (Array.isArray(ports) && ports.length > 0) {
+          hasPairedSerial = true;
+          const info = typeof ports[0].getInfo === 'function' ? ports[0].getInfo() : null;
+          pairedSerialLabel = describeUsbInfo(info);
+        }
+      }
+    } catch {}
+
+    try {
+      if (caps.hasWebUsb) {
+        const devices = await (navigator as any).usb.getDevices();
+        if (Array.isArray(devices) && devices.length > 0) {
+          hasPairedUsb = true;
+        }
+      }
+    } catch {}
+
+    const conn = this.getConnectionInfo();
+    return {
+      supportsWebSerial: caps.hasWebSerial,
+      supportsWebUsb: caps.hasWebUsb,
+      supportsWebBle: caps.hasWebBluetooth,
+      hasPairedSerial,
+      hasPairedUsb,
+      pairedSerialLabel,
+      connected: conn.connected,
+      transport: conn.transport,
+      deviceName: conn.deviceName,
+    };
+  }
+
+  public async autoConnectKnownSerial(opts?: {
+    baudRate?: number;
+    dataBits?: 7 | 8;
+    flowControl?: 'none' | 'hardware';
+  }): Promise<ThermalPrinterConnectionInfo | null> {
+    if (typeof navigator === 'undefined' || !('serial' in navigator)) return null;
+    if (this.transport === 'serial' && this.serialPort?.writable) {
+      return this.getConnectionInfo();
+    }
+    if (this.isConnecting) return null;
+
+    const baudRate = opts?.baudRate || this.lastSerialConfig.baudRate || 9600;
+    const dataBits = opts?.dataBits === 7 ? 7 : (this.lastSerialConfig.dataBits || 8);
+    const flowControl = opts?.flowControl || this.lastSerialConfig.flowControl || 'none';
+    this.lastSerialConfig = { baudRate, dataBits, flowControl };
+
+    const serial = (navigator as any).serial;
+    if (!serial || typeof serial.getPorts !== 'function') return null;
+
+    this.isConnecting = true;
+    try {
+      const ports = await serial.getPorts();
+      if (!Array.isArray(ports) || ports.length === 0) return null;
+      const port = ports[0];
+      if (!port.readable && !port.writable) {
+        await port.open({
+          baudRate,
+          dataBits,
+          stopBits: 1,
+          parity: 'none',
+          flowControl,
+        });
+      }
+      const info = typeof port.getInfo === 'function' ? port.getInfo() : null;
+      this.serialPort = port;
+      this.transport = 'serial';
+      this.deviceName = `${describeUsbInfo(info)} (${baudRate} baud)`;
+      this.emitChange();
+      return this.getConnectionInfo();
+    } catch {
+      return null;
+    } finally {
+      this.isConnecting = false;
+    }
   }
 
   public async disconnect(): Promise<void> {
@@ -484,19 +887,35 @@ class ReceiptPrinterManager {
     this.bleCharacteristic = null;
     this.transport = null;
     this.deviceName = '';
+    this.emitChange();
   }
 
-  public async connectSerial(baudRate: number = 9600): Promise<ThermalPrinterConnectionInfo> {
+  public async connectSerial(
+    baudRate: number = 9600,
+    serialOpts?: { dataBits?: 7 | 8; flowControl?: 'none' | 'hardware' }
+  ): Promise<ThermalPrinterConnectionInfo> {
     const serial = (navigator as any).serial;
     if (!serial) {
-      throw new Error('Web Serial wordt alleen ondersteund in Chrome / Edge / Android Chromium.');
+      throw new Error('USB-Serieel (Web Serial) werkt in Chrome / Edge / Android Chromium.');
     }
+    const dataBits = serialOpts?.dataBits === 7 ? 7 : 8;
+    const flowControl = serialOpts?.flowControl === 'hardware' ? 'hardware' : 'none';
+    this.lastSerialConfig = { baudRate, dataBits, flowControl };
+
     await this.disconnect();
     const port = await serial.requestPort();
-    await port.open({ baudRate });
+    await port.open({
+      baudRate,
+      dataBits,
+      stopBits: 1,
+      parity: 'none',
+      flowControl,
+    });
+    const info = typeof port.getInfo === 'function' ? port.getInfo() : null;
     this.serialPort = port;
     this.transport = 'serial';
-    this.deviceName = `COM / USB-Serieel (${baudRate} baud)`;
+    this.deviceName = `${describeUsbInfo(info)} (${baudRate} baud)`;
+    this.emitChange();
     return this.getConnectionInfo();
   }
 
@@ -537,6 +956,7 @@ class ReceiptPrinterManager {
     this.usbEndpointOut = chosenEndpointOut;
     this.transport = 'usb';
     this.deviceName = device.productName || 'USB Thermische Printer';
+    this.emitChange();
     return this.getConnectionInfo();
   }
 
@@ -574,21 +994,20 @@ class ReceiptPrinterManager {
       try {
         device.gatt.disconnect();
       } catch {}
-      throw new Error(
-        'Geen standaard ESC/POS Bluetooth schrijf-kanaal gevonden. Probeer eventueel Systeem Print.'
-      );
+      throw new Error('Geen Bluetooth ESC/POS kanaal gevonden.');
     }
 
     this.bleDevice = device;
     this.bleCharacteristic = writableChar;
     this.transport = 'ble';
     this.deviceName = device.name || 'Bluetooth Bonprinter';
+    this.emitChange();
     return this.getConnectionInfo();
   }
 
   public async writeRaw(bytes: Uint8Array): Promise<void> {
     if (!this.transport) {
-      throw new Error('Geen thermische printer verbonden. Verbind eerst via USB, Serieel of Bluetooth.');
+      throw new Error('Geen bonprinter verbonden. Koppel eerst via USB-Serieel, WebUSB of Bluetooth.');
     }
 
     if (this.transport === 'serial' && this.serialPort?.writable) {
@@ -626,33 +1045,30 @@ class ReceiptPrinterManager {
   public async printOrder(
     order: Order,
     size: ReceiptSizeId = '80mm',
-    options?: {
-      openCashDrawer?: boolean;
-      copies?: number;
-      headerSubtitle?: string;
-      footerText?: string;
-      showCustomerInfo?: boolean;
-      showPaymentDetails?: boolean;
-    }
+    options?: Partial<ReceiptPrinterConfig>
   ): Promise<void> {
     const copies = options?.copies && options.copies >= 2 ? 2 : 1;
     for (let i = 0; i < copies; i++) {
       const bytes = buildEscPosReceiptBytes(order, size, {
+        ...options,
         openCashDrawer: i === 0 ? options?.openCashDrawer : false,
-        headerSubtitle: options?.headerSubtitle,
-        footerText: options?.footerText,
-        showCustomerInfo: options?.showCustomerInfo,
-        showPaymentDetails: options?.showPaymentDetails,
       });
       await this.writeRaw(bytes);
     }
   }
 
-  public async printTestPage(size: ReceiptSizeId = '80mm'): Promise<void> {
-    const bytes = buildEscPosTestPageBytes(size);
+  public async printTestPage(
+    size: ReceiptSizeId = '80mm',
+    options?: Partial<ReceiptPrinterConfig>
+  ): Promise<void> {
+    const bytes = buildEscPosTestPageBytes(size, options);
+    await this.writeRaw(bytes);
+  }
+
+  public async openCashDrawerOnly(): Promise<void> {
+    const bytes = new EscPosBuilder().init().openCashDrawer().toUint8Array();
     await this.writeRaw(bytes);
   }
 }
 
 export const receiptPrinter = new ReceiptPrinterManager();
-

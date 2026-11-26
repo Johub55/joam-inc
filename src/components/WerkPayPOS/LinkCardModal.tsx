@@ -12,6 +12,7 @@ import {
   setHardwareTerminalResult,
   setHardwareTerminalIdle,
   subscribeHardwareTerminal,
+  unregisterInTabClaimToken,
 } from '../../services/firebase';
 import { getAllBankAccountsFromFirestore } from '../../services/firestoreSync';
 import { TerminalSelector } from './TerminalSelector';
@@ -38,6 +39,9 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
   const [status, setStatus] = useState('Terminal activeren via Firebase Cloud...');
   const [linkedUid, setLinkedUid] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [notFoundError, setNotFoundError] = useState<boolean>(false);
+  const [retryTrigger, setRetryTrigger] = useState<number>(0);
+  const [forceCreateTrigger, setForceCreateTrigger] = useState<boolean>(false);
   const [linkMode, setLinkMode] = useState<'primary' | 'extra'>(defaultMode);
   const [tagLabel, setTagLabel] = useState<string>('');
   const [manualUid, setManualUid] = useState<string>('');
@@ -183,17 +187,34 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
 
     const startLinkMode = async () => {
       setSaveError(null);
+      setNotFoundError(false);
       if (!currentTerminal) {
         setStatus('Stel hierboven eerst zelf een pinapparaat in om te scannen, of vul handmatig een UID in.');
         setShowManual(true);
         return;
       }
-      setStatus(`Terminal (${currentTerminal}) activeren via Firebase Cloud...`);
+      setStatus(`Terminal (${currentTerminal}) controleren in Firebase Cloud...`);
       try {
-        const claimRes = await claimHardwareTerminalLinkMode(username, claimTokenRef.current, currentTerminal);
+        const claimRes = await claimHardwareTerminalLinkMode(
+          username,
+          claimTokenRef.current,
+          currentTerminal,
+          { requireExisting: !forceCreateTrigger }
+        );
         if (!active) return;
 
         if (!claimRes.acquired) {
+          unregisterInTabClaimToken(claimTokenRef.current);
+          if (claimRes.notFound) {
+            setNotFoundError(true);
+            setSaveError(
+              claimRes.busyMessage ||
+                `Pinapparaat "${currentTerminal}" niet gevonden in Firebase Cloud.`
+            );
+            setStatus('Pinapparaat niet gevonden.');
+            setShowManual(true);
+            return;
+          }
           setSaveError(
             claimRes.busyMessage ||
               'Het pinapparaat is momenteel bezig met een betaling. Je kunt nog wel handmatig een UID invullen.'
@@ -220,6 +241,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
             }
             if (terminalState.status === 'CARD_SCANNED' && terminalState.scannedUid && belongsToUs && !handledRef.current) {
               handledRef.current = true;
+              unregisterInTabClaimToken(claimTokenRef.current);
               await commitScannedUid(terminalState.scannedUid, true);
             } else if (
               terminalState.status === 'IDLE' &&
@@ -228,6 +250,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
             ) {
               if (active) {
                 lockAcquiredRef.current = false;
+                unregisterInTabClaimToken(claimTokenRef.current);
                 setStatus('Koppelen geannuleerd op de terminal.');
               }
             }
@@ -258,7 +281,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
         releaseHardwareTerminalIfOwned(claimTokenRef.current, currentTerminal).catch(() => {});
       }
     };
-  }, [username, terminalId]);
+  }, [username, terminalId, retryTrigger, forceCreateTrigger]);
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -385,7 +408,25 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
             <Loader2 className="w-7 h-7 animate-spin text-purple-400" />
           )}
           <span>{saveError || status}</span>
-          {saveError && (saveError.toLowerCase().includes('bezig') || saveError.toLowerCase().includes('bezet')) && (
+          {saveError && notFoundError && (
+            <div className="flex flex-wrap gap-2 justify-center mt-1 font-sans">
+              <button
+                type="button"
+                onClick={() => setRetryTrigger((n) => n + 1)}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs"
+              >
+                Zoek opnieuw
+              </button>
+              <button
+                type="button"
+                onClick={() => setForceCreateTrigger(true)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs"
+              >
+                Toch klaarzetten
+              </button>
+            </div>
+          )}
+          {saveError && !notFoundError && (saveError.toLowerCase().includes('bezig') || saveError.toLowerCase().includes('bezet')) && (
             <button
               type="button"
               onClick={async () => {

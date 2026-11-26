@@ -21,7 +21,9 @@ import type {
   OrderStopConfig,
   CustomBrandingConfig,
   LinkedNfcTag,
-  ReceiptPrinterConfig
+  ReceiptPrinterConfig,
+  PrinterHostInfo,
+  RemotePrintJob
 } from '../types';
 import { showToast } from '../services/appToast';
 import {
@@ -60,7 +62,10 @@ import {
   DEFAULT_RECEIPT_PRINTER_CONFIG,
   normalizeReceiptPrinterConfig,
   setSavedReceiptSize,
-  receiptPrinter
+  receiptPrinter,
+  canAccountPrintWithConfig,
+  ThermalPrinterConnectionInfo,
+  LocalHardwareScanResult
 } from '../services/receiptPrinter';
 import {
   enqueueOfflineMutation,
@@ -105,7 +110,10 @@ import {
   saveAuditLogToFirestore,
   savePosSessionToFirestore,
   getAllBankAccountsFromFirestore,
-  getPosSettingsFromFirestore
+  getPosSettingsFromFirestore,
+  updatePrinterHostInHub,
+  enqueueRemotePrintJobInHub,
+  updateRemotePrintJobStatusInHub
 } from '../services/firestoreSync';
 
 const getMajorityStatus = (items: any[]): OrderStatus => {
@@ -187,6 +195,8 @@ interface AppContextType {
   orderStopConfig: OrderStopConfig;
   customBranding: CustomBrandingConfig;
   updateCustomBranding: (config: Partial<CustomBrandingConfig>) => Promise<void>;
+  setRealRestaurantMode: (enabled: boolean, restaurantInfo?: Partial<Pick<CustomBrandingConfig, 'storeName' | 'tagline' | 'logoEmoji' | 'primaryColor' | 'headerGradient'>>) => Promise<void>;
+  clearRealRestaurantProducts: () => Promise<void>;
   managerOverride: boolean;
   activateManagerOverride: (pin: string) => { success: boolean; message: string };
   deactivateManagerOverride: () => void;
@@ -313,6 +323,14 @@ interface AppContextType {
   setActiveReceiptOrder: (order: Order | null) => void;
   receiptPrinterConfig: ReceiptPrinterConfig;
   updateReceiptPrinterConfig: (next: ReceiptPrinterConfig) => Promise<{ success: boolean; message: string }>;
+  printerConnectionInfo: ThermalPrinterConnectionInfo;
+  localPrinterHardware: LocalHardwareScanResult | null;
+  printerHosts: PrinterHostInfo[];
+  activePrinterHost: PrinterHostInfo | null;
+  canAccountPrint: (user: PosUser | null, paymentMethod?: string) => boolean;
+  canCurrentAccountPrint: boolean;
+  scanAndSyncPrinterHost: (tryAutoConnect?: boolean) => Promise<void>;
+  printOrderSmart: (order: Order) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
 
   // Order Tracking & User Orders
   myOrderNumbers: number[];
@@ -1132,18 +1150,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return ALL_DEFAULT_PRODUCTS;
   });
 
-  // Filtered products for active brand (respects explicit product.brand: 'werkpay' | 'koekploeg' | 'both')
-  const brandProducts = useMemo(() => {
-    return products.filter(p => {
-      if (p.brand) {
-        return p.brand === 'both' || p.brand === activeBrand;
-      }
-      if (activeBrand === 'koekploeg') {
-        return p.id >= 200;
-      }
-      return p.id < 200;
-    });
-  }, [products, activeBrand]);
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [orders, setOrders] = useState<Order[]>(() => {
@@ -1249,9 +1255,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         prep: true, ready: true, menu: true, ticker: true, deal: true, waitTime: true, stats: true
       },
       tvLayout: 'split_50',
-      nosCategory: 'general'
+      nosCategory: 'general',
+      realRestaurantMode: false,
+      realRestaurantProducts: []
     };
   });
+
+  // Filtered products for active brand (or temporary Real Restaurant catalog when enabled)
+  const brandProducts = useMemo(() => {
+    if (customBranding.realRestaurantMode) {
+      return Array.isArray(customBranding.realRestaurantProducts) ? customBranding.realRestaurantProducts : [];
+    }
+    return products.filter(p => {
+      if (p.brand) {
+        return p.brand === 'both' || p.brand === activeBrand;
+      }
+      if (activeBrand === 'koekploeg') {
+        return p.id >= 200;
+      }
+      return p.id < 200;
+    });
+  }, [products, activeBrand, customBranding.realRestaurantMode, customBranding.realRestaurantProducts]);
 
   const [managerOverride, setManagerOverride] = useState<boolean>(false);
 
@@ -1336,12 +1360,225 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch {}
     return DEFAULT_RECEIPT_PRINTER_CONFIG;
   });
+  const receiptPrinterConfigRef = useRef<ReceiptPrinterConfig>(receiptPrinterConfig);
+  useEffect(() => {
+    receiptPrinterConfigRef.current = receiptPrinterConfig;
+  }, [receiptPrinterConfig]);
+
+  const [printerConnectionInfo, setPrinterConnectionInfo] = useState<ThermalPrinterConnectionInfo>(() =>
+    receiptPrinter.getConnectionInfo()
+  );
+  const [localPrinterHardware, setLocalPrinterHardware] = useState<LocalHardwareScanResult | null>(null);
+  const [printerHostsRaw, setPrinterHostsRaw] = useState<Record<string, PrinterHostInfo>>({});
+  const processedPrintJobsRef = useRef<Set<string>>(new Set());
+
+  const printerHosts = useMemo(() => {
+    const now = Date.now();
+    return Object.values(printerHostsRaw)
+      .filter((h): h is PrinterHostInfo => {
+        const item = h as Partial<PrinterHostInfo> | null | undefined;
+        if (!item || typeof item !== 'object' || !item.deviceId || !item.lastSeen) return false;
+        const t = new Date(item.lastSeen).getTime();
+        return Number.isFinite(t) && (now - t) < 180_000;
+      })
+      .sort((a, b) => {
+        if (a.connected !== b.connected) return Number(b.connected) - Number(a.connected);
+        if (a.hasPairedSerial !== b.hasPairedSerial) return Number(b.hasPairedSerial) - Number(a.hasPairedSerial);
+        return new Date(b.lastSeen).getTime() - new Date(a.lastSeen).getTime();
+      });
+  }, [printerHostsRaw]);
+
+  const activePrinterHost = useMemo(() => {
+    const mode = receiptPrinterConfig.printerHostMode || 'auto';
+    if (mode === 'local_only') {
+      return printerHosts.find((h) => h.deviceId === deviceId && h.connected) || null;
+    }
+    if (mode === 'specific' && receiptPrinterConfig.preferredPrinterDeviceId) {
+      const specific = printerHosts.find(
+        (h) => h.deviceId === receiptPrinterConfig.preferredPrinterDeviceId && h.connected
+      );
+      if (specific) return specific;
+    }
+    const localConnected = printerHosts.find((h) => h.deviceId === deviceId && h.connected);
+    if (localConnected) return localConnected;
+    return printerHosts.find((h) => h.connected) || null;
+  }, [printerHosts, deviceId, receiptPrinterConfig.printerHostMode, receiptPrinterConfig.preferredPrinterDeviceId]);
+
+  const canAccountPrint = useCallback((user: PosUser | null, paymentMethod?: string) => {
+    return canAccountPrintWithConfig(user, paymentMethod, receiptPrinterConfigRef.current);
+  }, []);
+
+  const canCurrentAccountPrint = useMemo(() => {
+    return canAccountPrintWithConfig(currentPosUser, undefined, receiptPrinterConfig);
+  }, [currentPosUser, receiptPrinterConfig]);
+
+  const publishLocalPrinterHost = useCallback(async () => {
+    if (!deviceId) return;
+    try {
+      const scan = await receiptPrinter.scanHardware();
+      setLocalPrinterHardware(scan);
+      setPrinterConnectionInfo(receiptPrinter.getConnectionInfo());
+
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      let deviceType = 'Desktop';
+      if (/mobile/i.test(ua)) deviceType = 'Mobiel';
+      else if (/tablet|ipad/i.test(ua)) deviceType = 'Tablet';
+      if (currentPosUserRef.current?.username === 'rpi') deviceType = 'Raspberry Pi';
+
+      const userPart = currentPosUserRef.current
+        ? `${currentPosUserRef.current.name} (@${currentPosUserRef.current.username})`
+        : 'Gast / Kiosk';
+
+      const hostEntry: PrinterHostInfo = {
+        deviceId,
+        deviceLabel: `${deviceType} · ${currentPosUserRef.current?.name || 'Apparaat'}`,
+        userName: userPart,
+        posScreen,
+        connected: scan.connected,
+        hasPairedSerial: scan.hasPairedSerial,
+        hasPairedUsb: scan.hasPairedUsb,
+        supportsWebSerial: scan.supportsWebSerial,
+        transport: scan.transport,
+        printerName: scan.connected
+          ? scan.deviceName
+          : scan.hasPairedSerial
+          ? `${scan.pairedSerialLabel || 'USB-Serieel'} (klaar)`
+          : 'Geen printer',
+        lastSeen: new Date().toISOString()
+      };
+
+      setPrinterHostsRaw((prev) => ({
+        ...prev,
+        [deviceId]: hostEntry
+      }));
+
+      await updatePrinterHostInHub(hostEntry);
+    } catch {
+      // silent
+    }
+  }, [deviceId, posScreen]);
+
+  const scanAndSyncPrinterHost = useCallback(async (tryAutoConnect: boolean = true) => {
+    const cfg = receiptPrinterConfigRef.current;
+    receiptPrinter.initSerialWatchers(
+      tryAutoConnect || cfg.autoReconnectSerial !== false,
+      {
+        baudRate: cfg.baudRate || 9600,
+        dataBits: cfg.serialDataBits || 8,
+        flowControl: cfg.serialFlowControl || 'none'
+      }
+    );
+    if (tryAutoConnect) {
+      await receiptPrinter.autoConnectKnownSerial({
+        baudRate: cfg.baudRate || 9600,
+        dataBits: cfg.serialDataBits || 8,
+        flowControl: cfg.serialFlowControl || 'none'
+      });
+    }
+    await publishLocalPrinterHost();
+  }, [publishLocalPrinterHost]);
+
+  // Keep local USB-Serial printer watcher & Hub heartbeat alive
+  useEffect(() => {
+    const unsubConn = receiptPrinter.onConnectionChange((info) => {
+      setPrinterConnectionInfo(info);
+      publishLocalPrinterHost();
+    });
+
+    scanAndSyncPrinterHost(receiptPrinterConfig.autoReconnectSerial !== false);
+
+    const t = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      publishLocalPrinterHost();
+    }, 30000);
+
+    return () => {
+      unsubConn();
+      clearInterval(t);
+    };
+  }, [
+    publishLocalPrinterHost,
+    scanAndSyncPrinterHost,
+    receiptPrinterConfig.autoReconnectSerial,
+    receiptPrinterConfig.baudRate,
+    receiptPrinterConfig.serialDataBits,
+    receiptPrinterConfig.serialFlowControl
+  ]);
+
+  const printOrderSmart = useCallback(async (order: Order): Promise<{
+    success: boolean;
+    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none';
+    message: string;
+    targetLabel?: string;
+  }> => {
+    const cfg = receiptPrinterConfigRef.current;
+    const allowed = canAccountPrintWithConfig(currentPosUserRef.current, order.paymentMethod, cfg);
+    if (!allowed) {
+      return { success: false, mode: 'blocked', message: 'Printen is uitgeschakeld voor dit account.' };
+    }
+
+    const localConn = receiptPrinter.getConnectionInfo();
+    const useLocalDirect =
+      localConn.connected &&
+      (cfg.printerHostMode !== 'specific' ||
+        !cfg.preferredPrinterDeviceId ||
+        cfg.preferredPrinterDeviceId === deviceId);
+
+    if (useLocalDirect && cfg.receiptSize !== 'a4') {
+      await receiptPrinter.printOrder(order, cfg.receiptSize, cfg);
+      return {
+        success: true,
+        mode: 'local',
+        message: `Bon #${order.no} geprint op dit apparaat (${localConn.deviceName})`,
+        targetLabel: localConn.deviceName
+      };
+    }
+
+    if (cfg.printerHostMode !== 'local_only' && cfg.receiptSize !== 'a4') {
+      const targetHost =
+        cfg.printerHostMode === 'specific' && cfg.preferredPrinterDeviceId
+          ? printerHosts.find((h) => h.deviceId === cfg.preferredPrinterDeviceId && h.connected)
+          : printerHosts.find((h) => h.connected);
+
+      if (targetHost && targetHost.deviceId !== deviceId) {
+        const job: RemotePrintJob = {
+          jobId: `job_${order.no}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          orderNo: order.no,
+          order,
+          targetDeviceId: targetHost.deviceId,
+          requestedBy: currentPosUserRef.current?.name || 'Kassa',
+          requestedByUsername: currentPosUserRef.current?.username || 'gast',
+          createdAt: Date.now(),
+          status: 'pending'
+        };
+        await enqueueRemotePrintJobInHub(job);
+        return {
+          success: true,
+          mode: 'remote',
+          message: `Bon #${order.no} doorgestuurd naar ${targetHost.deviceLabel} (${targetHost.printerName})`,
+          targetLabel: `${targetHost.deviceLabel}`
+        };
+      }
+    }
+
+    return {
+      success: false,
+      mode: 'none',
+      message: 'Geen actieve USB-Serieel/bonprinter gevonden op de verbonden apparaten.'
+    };
+  }, [deviceId, printerHosts]);
 
   const updateReceiptPrinterConfig = useCallback(async (next: ReceiptPrinterConfig): Promise<{ success: boolean; message: string }> => {
+    const actorUsername = currentPosUserRef.current?.username?.trim().toLowerCase() || '';
+    if (actorUsername !== 'joas') {
+      return { success: false, message: 'Alleen Joas kan de bonprinter instellingen aanpassen.' };
+    }
+
     const normalized: ReceiptPrinterConfig = {
       ...normalizeReceiptPrinterConfig(next),
       updatedAt: new Date().toISOString()
     };
+    receiptPrinterConfigRef.current = normalized;
     setReceiptPrinterConfigState(normalized);
     setSavedReceiptSize(normalized.receiptSize);
     try {
@@ -1356,9 +1593,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       await savePosSettingsToFirestore({ receipt_printer_config: normalized });
       logAuditAction(
         'BONPRINTER_INSTELLINGEN_GEWIJZIGD',
-        `Globale bonprinter instellingen opgeslagen (${normalized.receiptSize}, modus: ${normalized.printMode}, auto-print: ${normalized.autoPrintOnOrder ? 'aan' : 'uit'}).`
+        `Bonprinter instellingen opgeslagen (${normalized.receiptSize}, stijl: ${normalized.receiptStyle}, host: ${normalized.printerHostMode}).`
       );
-      return { success: true, message: 'Bonprinter instellingen opgeslagen in Firebase Cloud voor iedereen!' };
+      return { success: true, message: 'Bonprinter instellingen opgeslagen!' };
     } catch (err: any) {
       console.error('Firestore updateReceiptPrinterConfig error:', err);
       const errMsg = err?.message || 'Opslaan in Firebase mislukt.';
@@ -1634,6 +1871,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   currentPosUserRef.current = currentPosUser;
   const currentBankAccountRef = useRef(currentBankAccount);
   currentBankAccountRef.current = currentBankAccount;
+  const customBrandingRef = useRef(customBranding);
+  customBrandingRef.current = customBranding;
   const ordersRef = useRef(orders);
   ordersRef.current = orders;
   const bankAccountsRef = useRef(bankAccounts);
@@ -2615,6 +2854,55 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }, (err) => console.warn('POS settings listener error:', err))
     );
 
+    // 8b. Printer Hub Realtime (auto device detection & remote print queue)
+    unsubs.push(
+      fsSubscribeDoc('pos_settings', 'printer_hub', async (hubDoc) => {
+        if (!isMounted || !hubDoc) return;
+        const hub = (hubDoc as any).receipt_printer_config;
+        if (!hub || typeof hub !== 'object') return;
+
+        if (hub.hosts && typeof hub.hosts === 'object') {
+          setPrinterHostsRaw(hub.hosts);
+        }
+
+        const localConn = receiptPrinter.getConnectionInfo();
+        const cfg = receiptPrinterConfigRef.current;
+        if (
+          localConn.connected &&
+          cfg.receiptSize !== 'a4' &&
+          hub.printJobs &&
+          typeof hub.printJobs === 'object'
+        ) {
+          const now = Date.now();
+          const jobs = Object.values(hub.printJobs) as RemotePrintJob[];
+          for (const job of jobs) {
+            if (!job || typeof job !== 'object') continue;
+            if (job.status !== 'pending') continue;
+            if (!job.createdAt || now - job.createdAt > 90_000) continue;
+            if (job.targetDeviceId !== deviceId && job.targetDeviceId !== 'auto') continue;
+            if (processedPrintJobsRef.current.has(job.jobId)) continue;
+
+            processedPrintJobsRef.current.add(job.jobId);
+            updateRemotePrintJobStatusInHub(job.jobId, {
+              status: 'printed',
+              printedByDeviceId: deviceId,
+              printedAt: Date.now()
+            }).catch(() => {});
+
+            try {
+              await receiptPrinter.printOrder(job.order, cfg.receiptSize, cfg);
+              showToast(`🖨️ Bon #${job.orderNo} geprint (vanaf ${job.requestedBy})`, 'success');
+            } catch (err: any) {
+              updateRemotePrintJobStatusInHub(job.jobId, {
+                status: 'error',
+                errorMessage: err?.message || 'Printen mislukt'
+              }).catch(() => {});
+            }
+          }
+        }
+      }, (err) => console.warn('Printer hub listener error:', err))
+    );
+
     // 9. Loyalty Customers Realtime
     unsubs.push(
       fsSubscribeCollection('loyalty_customers', (rawLoyalty) => {
@@ -2909,7 +3197,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const updateCustomBranding = async (config: Partial<CustomBrandingConfig>) => {
-    const nextBranding = { ...customBranding, ...config };
+    const nextBranding = { ...customBrandingRef.current, ...config };
+    customBrandingRef.current = nextBranding;
     setCustomBranding(nextBranding);
     localStorage.setItem('wd_custom_branding', JSON.stringify(nextBranding));
 
@@ -2918,10 +3207,63 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         branding_config: nextBranding,
         custom_branding: nextBranding
       });
-      showToast('Branding instellingen succesvol opgeslagen!', 'success');
+      showToast('Instellingen opgeslagen!', 'success');
     } catch (e) {
       console.error('Fout bij opslaan branding_config:', e);
-      showToast('Fout bij opslaan branding in database.', 'error');
+      showToast('Fout bij opslaan in database.', 'error');
+    }
+  };
+
+  const setRealRestaurantMode = async (
+    enabled: boolean,
+    restaurantInfo?: Partial<Pick<CustomBrandingConfig, 'storeName' | 'tagline' | 'logoEmoji' | 'primaryColor' | 'headerGradient'>>
+  ) => {
+    const cur = customBrandingRef.current;
+    const nextBranding: CustomBrandingConfig = {
+      ...cur,
+      ...(restaurantInfo || {}),
+      realRestaurantMode: enabled,
+      useCustomBranding: enabled ? true : false,
+      realRestaurantProducts: Array.isArray(cur.realRestaurantProducts) ? cur.realRestaurantProducts : []
+    };
+    customBrandingRef.current = nextBranding;
+    setCustomBranding(nextBranding);
+    localStorage.setItem('wd_custom_branding', JSON.stringify(nextBranding));
+
+    try {
+      await savePosSettingsToFirestore({
+        branding_config: nextBranding,
+        custom_branding: nextBranding
+      });
+      showToast(
+        enabled
+          ? `Echt Restaurant Modus actief: ${nextBranding.storeName}`
+          : 'Terug naar Werkdonalds & De Koekploeg',
+        'success'
+      );
+    } catch (e) {
+      console.error('Fout bij opslaan realRestaurantMode:', e);
+      showToast('Lokaal bijgewerkt, cloud sync mislukt.', 'error');
+    }
+  };
+
+  const clearRealRestaurantProducts = async () => {
+    const nextBranding: CustomBrandingConfig = {
+      ...customBrandingRef.current,
+      realRestaurantProducts: []
+    };
+    customBrandingRef.current = nextBranding;
+    setCustomBranding(nextBranding);
+    localStorage.setItem('wd_custom_branding', JSON.stringify(nextBranding));
+
+    try {
+      await savePosSettingsToFirestore({
+        branding_config: nextBranding,
+        custom_branding: nextBranding
+      });
+      showToast('Eigen restaurantproducten gewist.', 'success');
+    } catch (e) {
+      console.error('Fout bij wissen eigen producten:', e);
     }
   };
 
@@ -3324,23 +3666,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     emptyCart();
 
-    // 5. Audio chime & print receipt (volgt globale Manager bonprinter-instellingen)
+    // 5. Audio chime & print receipt (volgt account-regels & auto apparaat-detectie)
     AudioFX.bell();
-    if (receiptPrinterConfig.showReceiptPopup !== false) {
+    const allowedToPrint = canAccountPrintWithConfig(currentPosUserRef.current, method, receiptPrinterConfig);
+    const shouldShowPopup =
+      receiptPrinterConfig.showReceiptPopup !== false &&
+      !(receiptPrinterConfig.hidePopupForBlockedAccounts && !allowedToPrint);
+
+    if (shouldShowPopup) {
       setActiveReceiptOrder(newOrder);
-    } else if (receiptPrinterConfig.autoPrintOnOrder && receiptPrinter.getConnectionInfo().connected) {
-      receiptPrinter
-        .printOrder(newOrder, receiptPrinterConfig.receiptSize, {
-          openCashDrawer: receiptPrinterConfig.openCashDrawer,
-          copies: receiptPrinterConfig.copies,
-          headerSubtitle: receiptPrinterConfig.headerSubtitle,
-          footerText: receiptPrinterConfig.footerText,
-          showCustomerInfo: receiptPrinterConfig.showCustomerInfo,
-          showPaymentDetails: receiptPrinterConfig.showPaymentDetails,
-        })
-        .catch(() => {});
+    } else {
+      if (receiptPrinterConfig.autoPrintOnOrder && allowedToPrint) {
+        printOrderSmart(newOrder).catch(() => {});
+      }
+      setTrackedOrderNo(newOrder.no);
     }
-    setTrackedOrderNo(newOrder.no);
     addMyOrderNumber(newOrder.no);
 
     // 6. Push to Firebase Cloud Firestore (with Offline Queue fallback)
@@ -5536,8 +5876,16 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   // Products (synced inclusief keuzemenu's / options, brand en recepten!)
+  // When realRestaurantMode is active, product CRUD operates exclusively on customBranding.realRestaurantProducts
   const createProduct = async (p: Omit<Product, 'id'>) => {
     const newP: Product = { ...p, id: Date.now() };
+    if (customBrandingRef.current.realRestaurantMode) {
+      const curList = Array.isArray(customBrandingRef.current.realRestaurantProducts)
+        ? customBrandingRef.current.realRestaurantProducts
+        : [];
+      await updateCustomBranding({ realRestaurantProducts: [...curList, newP] });
+      return;
+    }
     setProducts(prev => [...prev, newP]);
     if (shouldBlockTableWrite(`Product "${p.name}" aanmaken`)) return;
     try {
@@ -5548,6 +5896,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const updateProduct = async (p: Product) => {
+    if (customBrandingRef.current.realRestaurantMode) {
+      const curList = Array.isArray(customBrandingRef.current.realRestaurantProducts)
+        ? customBrandingRef.current.realRestaurantProducts
+        : [];
+      await updateCustomBranding({ realRestaurantProducts: curList.map(x => (x.id === p.id ? p : x)) });
+      return;
+    }
     setProducts(prev => prev.map(x => x.id === p.id ? p : x));
     if (shouldBlockTableWrite(`Product "${p.name}" wijzigen naar €${p.price}`)) return;
     try {
@@ -5558,6 +5913,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const deleteProduct = async (id: number) => {
+    if (customBrandingRef.current.realRestaurantMode) {
+      const curList = Array.isArray(customBrandingRef.current.realRestaurantProducts)
+        ? customBrandingRef.current.realRestaurantProducts
+        : [];
+      await updateCustomBranding({ realRestaurantProducts: curList.filter(x => x.id !== id) });
+      return;
+    }
     const prod = products.find(x => x.id === id);
     if (shouldBlockTableWrite(`Product "${prod?.name || id}" verwijderen`)) {
       setProducts(prev => prev.filter(x => x.id !== id));
@@ -5573,6 +5935,15 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const toggleProductSale = async (id: number) => {
+    if (customBrandingRef.current.realRestaurantMode) {
+      const curList = Array.isArray(customBrandingRef.current.realRestaurantProducts)
+        ? customBrandingRef.current.realRestaurantProducts
+        : [];
+      await updateCustomBranding({
+        realRestaurantProducts: curList.map(p => (p.id === id ? { ...p, onSale: !p.onSale } : p))
+      });
+      return;
+    }
     const prod = products.find(p => p.id === id);
     if (!prod) return;
     const updatedProd: Product = { ...prod, onSale: !prod.onSale };
@@ -5845,6 +6216,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setOrderStopActiveWithText,
         customBranding,
         updateCustomBranding,
+        setRealRestaurantMode,
+        clearRealRestaurantProducts,
         managerOverride: managerOverride || canAccess('manager_override'),
         activateManagerOverride,
         deactivateManagerOverride,
@@ -5918,6 +6291,14 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setActiveReceiptOrder,
         receiptPrinterConfig,
         updateReceiptPrinterConfig,
+        printerConnectionInfo,
+        localPrinterHardware,
+        printerHosts,
+        activePrinterHost,
+        canAccountPrint,
+        canCurrentAccountPrint,
+        scanAndSyncPrinterHost,
+        printOrderSmart,
         myOrderNumbers,
         addMyOrderNumber,
         isUserOrder,

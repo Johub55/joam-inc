@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   getActiveHardwareTerminalId,
   getConfiguredHardwareTerminals,
   HARDWARE_TERMINAL_EVENT,
+  HardwareTerminalProbeResult,
   HardwareTerminalProfile,
+  isHardwareTerminalBusy,
   normalizeHardwareTerminalId,
+  probeHardwareTerminal,
   removeCustomHardwareTerminal,
   saveCustomHardwareTerminal,
   setActiveHardwareTerminalId,
+  subscribeHardwareTerminal,
 } from '../../services/firebase';
-import { Cpu, Plus, Trash2, Check } from 'lucide-react';
+import { Cpu, Plus, Trash2, Check, RefreshCw, Loader2, CheckCircle2, AlertTriangle, WifiOff } from 'lucide-react';
 
 interface TerminalSelectorProps {
   value?: string;
@@ -37,9 +41,27 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
   const [showAdd, setShowAdd] = useState<boolean>(() => getConfiguredHardwareTerminals().length === 0);
   const [newId, setNewId] = useState('');
   const [newLabel, setNewLabel] = useState('');
+  const [probing, setProbing] = useState<boolean>(false);
+  const [probe, setProbe] = useState<HardwareTerminalProbeResult | null>(null);
 
   const selectedId =
     value !== undefined ? normalizeHardwareTerminalId(value) : internalId;
+
+  const runProbe = useCallback(async (id: string) => {
+    if (!id) {
+      setProbe(null);
+      setProbing(false);
+      return;
+    }
+    setProbing(true);
+    const res = await probeHardwareTerminal(id);
+    setProbe((prev) => {
+      // Negeer verouderd antwoord als selectie ondertussen veranderd is
+      if (res.terminalId !== id) return prev;
+      return res;
+    });
+    setProbing(false);
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -57,6 +79,55 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     window.addEventListener(HARDWARE_TERMINAL_EVENT, sync);
     return () => window.removeEventListener(HARDWARE_TERMINAL_EVENT, sync);
   }, [value, onChange]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setProbe(null);
+      return;
+    }
+    let mounted = true;
+    setProbing(true);
+    probeHardwareTerminal(selectedId).then((res) => {
+      if (!mounted) return;
+      setProbe(res);
+      setProbing(false);
+    });
+
+    const unsub = subscribeHardwareTerminal(
+      (st) => {
+        if (!mounted) return;
+        setProbe((prev) => {
+          if (!st) {
+            if (!prev || prev.terminalId !== selectedId) return prev;
+            return {
+              ...prev,
+              exists: false,
+              busy: false,
+              state: null,
+              errorMessage: `Pinapparaat "${selectedId}" niet gevonden in Firebase Cloud.`
+            };
+          }
+          const busyCheck = isHardwareTerminalBusy(st);
+          return {
+            terminalId: selectedId,
+            configured: true,
+            reachable: true,
+            exists: true,
+            busy: busyCheck.busy,
+            busyReason: busyCheck.reason,
+            state: st
+          };
+        });
+      },
+      undefined,
+      selectedId
+    );
+
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, [selectedId]);
 
   const handleSelect = (id: string) => {
     const norm = setActiveHardwareTerminalId(id);
@@ -102,7 +173,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
             value={selectedId}
             disabled={disabled}
             onChange={(e) => handleSelect(e.target.value)}
-            className="flex-1 min-w-[160px] bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+            className="flex-1 min-w-[150px] bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-cyan-500 disabled:opacity-50"
             title="Kies welk zelf ingesteld Pico W pinapparaat gebruikt wordt"
           >
             {terminals.map((t) => (
@@ -112,9 +183,21 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
             ))}
           </select>
         ) : (
-          <div className="flex-1 min-w-[160px] bg-amber-950/30 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-amber-200">
+          <div className="flex-1 min-w-[150px] bg-amber-950/30 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-amber-200">
             Nog geen pinapparaat ingesteld
           </div>
+        )}
+
+        {selectedId && (
+          <button
+            type="button"
+            disabled={probing}
+            onClick={() => runProbe(selectedId)}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-cyan-300 disabled:opacity-50 transition"
+            title="Controleer opnieuw of het pinapparaat gevonden kan worden"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin text-cyan-400' : ''}`} />
+          </button>
         )}
 
         {!disabled && (
@@ -141,6 +224,37 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
         )}
       </div>
 
+      {selectedId && (
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold px-0.5">
+          {probing && !probe ? (
+            <span className="inline-flex items-center gap-1 text-cyan-300">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Pinapparaat zoeken in Cloud...</span>
+            </span>
+          ) : probe && !probe.reachable ? (
+            <span className="inline-flex items-center gap-1 text-rose-300">
+              <WifiOff className="w-3 h-3 text-rose-400" />
+              <span>Geen Cloud verbinding</span>
+            </span>
+          ) : probe && !probe.exists ? (
+            <span className="inline-flex items-center gap-1 text-rose-300">
+              <AlertTriangle className="w-3 h-3 text-rose-400" />
+              <span>Niet gevonden ({selectedId}) · check stroom/wifi/ID</span>
+            </span>
+          ) : probe && probe.busy ? (
+            <span className="inline-flex items-center gap-1 text-amber-300">
+              <AlertTriangle className="w-3 h-3 text-amber-400" />
+              <span>Gevonden · Bezig ({probe.state?.status || 'ACTIEF'})</span>
+            </span>
+          ) : probe && probe.exists ? (
+            <span className="inline-flex items-center gap-1 text-emerald-300">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+              <span>Gevonden · Klaar voor gebruik</span>
+            </span>
+          ) : null}
+        </div>
+      )}
+
       {showAdd && !disabled && (
         <form
           onSubmit={handleAddTerminal}
@@ -150,7 +264,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
             type="text"
             value={newId}
             onChange={(e) => setNewId(e.target.value)}
-            placeholder="Eigen Terminal-ID (bijv. kassa_1)"
+            placeholder="Eigen Terminal-ID (bijv. pin01)"
             required
             className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono text-xs focus:outline-none focus:border-cyan-500"
           />
@@ -173,3 +287,4 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     </div>
   );
 };
+

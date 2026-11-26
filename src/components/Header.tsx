@@ -142,8 +142,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
   };
 
   const isKoekploeg = activeBrand === 'koekploeg';
+  const hasCustomBrand = Boolean(customBranding && (customBranding.useCustomBranding || customBranding.realRestaurantMode));
 
-  const displayBranding = (customBranding && customBranding.useCustomBranding) ? {
+  const displayBranding = hasCustomBrand ? {
     name: customBranding.storeName,
     tagline: customBranding.tagline,
     logoEmoji: customBranding.logoEmoji,
@@ -184,7 +185,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
         <div className="flex items-center gap-3">
           <div 
             className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-2xl shadow-lg transition-all ${
-              (customBranding && customBranding.useCustomBranding)
+              hasCustomBrand
                 ? `bg-gradient-to-r ${customBranding.headerGradient} text-white shadow-lg`
                 : isKoekploeg 
                 ? 'bg-gradient-to-br from-amber-500 via-yellow-400 to-amber-600 text-slate-950 shadow-amber-500/30'
@@ -203,7 +204,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
                 </span>
               )}
               <span className={`text-xs px-2 py-0.5 rounded-full font-bold border ${
-                (customBranding && customBranding.useCustomBranding)
+                hasCustomBrand
                   ? 'bg-blue-500/20 text-blue-300 border-blue-500/30'
                   : brandConfig.accentBadgeClass
               }`}>
@@ -220,33 +221,39 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
             </p>
           </div>
 
-          {/* Quick Brand Switcher Toggle */}
-          <div className="ml-2 flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-slate-800">
-            <button
-              onClick={() => setActiveBrand('koekploeg')}
-              className={`px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all ${
-                isKoekploeg 
-                  ? 'bg-amber-500 text-slate-950 shadow-sm' 
-                  : 'text-slate-400 hover:text-amber-300'
-              }`}
-              title="Wissel naar De Koekploeg (Stroopwafels & Geel thema)"
-            >
-              <span>🧇</span>
-              <span className="hidden md:inline">Koekploeg</span>
-            </button>
-            <button
-              onClick={() => setActiveBrand('werkpay')}
-              className={`px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all ${
-                !isKoekploeg 
-                  ? 'bg-blue-600 text-white shadow-sm' 
-                  : 'text-slate-400 hover:text-blue-300'
-              }`}
-              title="Wissel naar Werkdonalds (Burgers & Blauw thema)"
-            >
-              <span>🍔</span>
-              <span className="hidden md:inline">Werkdonalds</span>
-            </button>
-          </div>
+          {/* Quick Brand Switcher Toggle (verborgen in Echt Restaurant Modus) */}
+          {customBranding?.realRestaurantMode ? (
+            <span className="ml-2 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+              🍽️ Echt Restaurant
+            </span>
+          ) : (
+            <div className="ml-2 flex items-center bg-slate-900/90 p-0.5 rounded-lg border border-slate-800">
+              <button
+                onClick={() => setActiveBrand('koekploeg')}
+                className={`px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all ${
+                  isKoekploeg 
+                    ? 'bg-amber-500 text-slate-950 shadow-sm' 
+                    : 'text-slate-400 hover:text-amber-300'
+                }`}
+                title="Wissel naar De Koekploeg"
+              >
+                <span>🧇</span>
+                <span className="hidden md:inline">Koekploeg</span>
+              </button>
+              <button
+                onClick={() => setActiveBrand('werkpay')}
+                className={`px-2 py-1 rounded-md text-xs font-bold flex items-center gap-1 transition-all ${
+                  !isKoekploeg 
+                    ? 'bg-blue-600 text-white shadow-sm' 
+                    : 'text-slate-400 hover:text-blue-300'
+                }`}
+                title="Wissel naar Werkdonalds"
+              >
+                <span>🍔</span>
+                <span className="hidden md:inline">Werkdonalds</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Primary App Switcher (POS vs WerkPay) */}
@@ -262,7 +269,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
             }`}
           >
             <Utensils className="w-4 h-4" />
-            <span>{isKoekploeg ? 'De Koekploeg Kassa' : 'Werkdonalds POS'}</span>
+            <span>{customBranding?.realRestaurantMode ? `${displayBranding.name} Kassa` : isKoekploeg ? 'De Koekploeg Kassa' : 'Werkdonalds POS'}</span>
             {activeKitchenCount > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-600 text-white animate-pulse">
                 {activeKitchenCount}

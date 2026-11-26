@@ -4,9 +4,9 @@ import { euro } from '../../services/store';
 import { Product, ProductOption, Coupon, GiftCard, PosUser, ReceiptPrinterConfig } from '../../types';
 import {
   RECEIPT_SIZE_LIST,
-  receiptPrinter,
-  ThermalPrinterConnectionInfo
+  receiptPrinter
 } from '../../services/receiptPrinter';
+import { FOOD_PHOTO_PRESETS, getProductPhoto } from '../../services/productImages';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { LinkCardModal } from './LinkCardModal';
 import { UidManagerPanel } from './UidManagerPanel';
@@ -66,7 +66,12 @@ import {
   Usb,
   Bluetooth,
   Cable,
-  Receipt
+  Receipt,
+  RefreshCw,
+  Users,
+  Wifi,
+  CheckCircle2,
+  Scissors
 } from 'lucide-react';
 
 const COMMON_POS_EMOJIS = ['🍔', '🍟', '🥤', '🍦', '🍩', '🧇', '🍕', '🌮', '🥩', '🍱', '☕', '🧁', '🍪', '🍎', '🥗', '🥘', '🥡', '🍴', '🍳', '🛑', '⚠️', '🚨', '🚫', '⛔', '🔧', '⚙️', '💻', '📢', '🔥', '✨', '💎', '👑', '✅', '❌'];
@@ -172,8 +177,20 @@ export const ManagerScreen: React.FC = () => {
     auditLogs,
     logAuditAction,
     receiptPrinterConfig,
-    updateReceiptPrinterConfig
+    updateReceiptPrinterConfig,
+    printerConnectionInfo,
+    localPrinterHardware,
+    printerHosts,
+    activePrinterHost,
+    scanAndSyncPrinterHost,
+    brandProducts,
+    setRealRestaurantMode,
+    clearRealRestaurantProducts
   } = useApp();
+
+  const isJoas = currentPosUser?.username?.trim().toLowerCase() === 'joas';
+  const isRealRestaurant = Boolean(customBranding?.realRestaurantMode);
+  const activeMenuProducts = isRealRestaurant ? brandProducts : products;
 
   // Master PIN Security Modal State & 2FA Setup State
   const [setup2FAUser, setSetup2FAUser] = useState<string | null>(null);
@@ -213,6 +230,17 @@ export const ManagerScreen: React.FC = () => {
   });
   const [nosCategory, setNosCategory] = useState<'general' | 'sport' | 'tech' | 'binnenland'>(customBranding?.nosCategory || 'general');
 
+  // Tijdelijke "Echt Restaurant" modus instellingen
+  const [realRestName, setRealRestName] = useState<string>(() =>
+    customBranding?.realRestaurantMode && customBranding?.storeName ? customBranding.storeName : 'Mijn Restaurant'
+  );
+  const [realRestTagline, setRealRestTagline] = useState<string>(() =>
+    customBranding?.realRestaurantMode && customBranding?.tagline ? customBranding.tagline : 'Dagvers • Eigen Menukaart'
+  );
+  const [realRestEmoji, setRealRestEmoji] = useState<string>(() =>
+    customBranding?.realRestaurantMode && customBranding?.logoEmoji ? customBranding.logoEmoji : '🍽️'
+  );
+
   // Sync local states if global orderStopConfig changes
   useEffect(() => {
     if (orderStopConfig) {
@@ -236,14 +264,16 @@ export const ManagerScreen: React.FC = () => {
       setUseCustomBranding(customBranding.useCustomBranding);
       setTvAutoStart(customBranding.tvAutoStart);
       setTvStartTime(customBranding.tvStartTime);
+      if (customBranding.realRestaurantMode) {
+        if (customBranding.storeName) setRealRestName(customBranding.storeName);
+        if (customBranding.tagline) setRealRestTagline(customBranding.tagline);
+        if (customBranding.logoEmoji) setRealRestEmoji(customBranding.logoEmoji);
+      }
     }
   }, [customBranding]);
 
   // Global Receipt Printer Settings Draft (Synchronizes to Firestore pos_settings/default for everyone)
   const [printerDraft, setPrinterDraft] = useState<ReceiptPrinterConfig>(receiptPrinterConfig);
-  const [printerConnInfo, setPrinterConnInfo] = useState<ThermalPrinterConnectionInfo>(() =>
-    receiptPrinter.getConnectionInfo()
-  );
   const [printerHardwareBusy, setPrinterHardwareBusy] = useState<boolean>(false);
   const [savingPrinterConfig, setSavingPrinterConfig] = useState<boolean>(false);
 
@@ -276,14 +306,33 @@ export const ManagerScreen: React.FC = () => {
     setManagerUnlocked(sessionStorage.getItem(sessionKey) === 'true');
   }, [currentPosUser?.username, currentPosUser?.is_2fa_enabled]);
 
+  const availableCategories = useMemo(() => {
+    const defaults = isRealRestaurant
+      ? ['Voorgerechten', 'Hoofdgerechten', 'Bijgerechten', 'Dranken', 'Desserts']
+      : [
+          'Burgers & Wraps',
+          'Chicken & Snacks',
+          'Friet & Sides',
+          'Koude Dranken & WerkShakes',
+          'Warme Dranken & Koffie',
+          'Desserts & IJs',
+          'WerkMeal Kids',
+          'Sauzen & Dips',
+          'Stroopwafels & Koeken',
+          'Bakkerij Specialiteiten'
+        ];
+    const fromProds = activeMenuProducts.map(p => p.cat).filter(Boolean);
+    return Array.from(new Set([...defaults, ...fromProds]));
+  }, [isRealRestaurant, activeMenuProducts]);
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return products;
+    if (!q) return activeMenuProducts;
     const idQ = q.replace(/^#/, '');
-    return products.filter(p =>
+    return activeMenuProducts.filter(p =>
       p.name.toLowerCase().includes(q) || (idQ.length > 0 && p.id.toString().includes(idQ))
     );
-  }, [products, searchQuery]);
+  }, [activeMenuProducts, searchQuery]);
 
   const markManagerUnlocked = (method: string) => {
     setManagerUnlocked(true);
@@ -407,6 +456,7 @@ export const ManagerScreen: React.FC = () => {
   const [newProdEmoji, setNewProdEmoji] = useState<string>('🍔');
   const [newProdBrand, setNewProdBrand] = useState<'werkpay' | 'koekploeg' | 'both'>('both');
   const [newProdRecipe, setNewProdRecipe] = useState<string>('');
+  const [newProdImageUrl, setNewProdImageUrl] = useState<string>('');
   const [newProdOptions, setNewProdOptions] = useState<ProductOption[]>([]);
 
   // Edit Product Modal State
@@ -590,8 +640,9 @@ export const ManagerScreen: React.FC = () => {
       price: pr,
       salePrice: sale,
       onSale: sale > 0,
-      cat: newProdCat,
+      cat: newProdCat.trim() || (isRealRestaurant ? 'Hoofdgerechten' : 'Burgers & Wraps'),
       emoji: newProdEmoji || '🍔',
+      imageUrl: newProdImageUrl.trim() || undefined,
       inStock: true,
       brand: newProdBrand,
       recipeDescription: newProdRecipe.trim() || undefined,
@@ -601,6 +652,7 @@ export const ManagerScreen: React.FC = () => {
     setNewProdPrice('');
     setNewProdSalePrice('');
     setNewProdRecipe('');
+    setNewProdImageUrl('');
     setNewProdOptions([]);
     showToast(`Product ${newProdName} toegevoegd!`, 'success');
   };
@@ -1616,306 +1668,7 @@ export const ManagerScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Global Receipt Printer Settings (Shared for everyone) */}
-          <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-5 shadow space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center">
-                  <Printer className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-white text-sm flex items-center gap-2 flex-wrap">
-                    <span>🖨️ Globale Bonprinter &amp; Bon-instellingen</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 font-bold">
-                      Geldt voor iedereen
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Alle opties voor het printen van een bon worden hier centraal opgeslagen in Firebase Cloud en gelden direct op elke kassa.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={savingPrinterConfig}
-                onClick={async () => {
-                  setSavingPrinterConfig(true);
-                  const res = await updateReceiptPrinterConfig(printerDraft);
-                  setSavingPrinterConfig(false);
-                  showToast(res.message, res.success ? 'success' : 'error');
-                }}
-                className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow flex items-center gap-1.5 transition"
-              >
-                <Database className="w-4 h-4" />
-                <span>{savingPrinterConfig ? 'Opslaan...' : 'Instellingen Opslaan voor Iedereen'}</span>
-              </button>
-            </div>
-
-            {/* Paper size & format */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                <Receipt className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Standaard Bonformaat (voor alle kassa&apos;s)</span>
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {RECEIPT_SIZE_LIST.map((sz) => (
-                  <button
-                    key={sz.id}
-                    type="button"
-                    onClick={() => setPrinterDraft(prev => ({ ...prev, receiptSize: sz.id }))}
-                    className={`p-2.5 rounded-xl border text-left transition ${
-                      printerDraft.receiptSize === sz.id
-                        ? 'bg-cyan-500/20 border-cyan-400 text-white shadow'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="font-black text-xs">{sz.shortLabel}</div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">{sz.description}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Print Mode, Connection Type, Baudrate, Copies */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Printmethode</label>
-                <select
-                  value={printerDraft.printMode}
-                  onChange={(e) => setPrinterDraft(prev => ({ ...prev, printMode: e.target.value as any }))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-semibold"
-                >
-                  <option value="ask">Handmatig kiezen in pop-up</option>
-                  <option value="auto_escpos">Direct Thermisch (ESC/POS)</option>
-                  <option value="browser">Browser / Systeem Print (LAN/PDF)</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Standaard Printer Type</label>
-                <select
-                  value={printerDraft.connectionType}
-                  onChange={(e) => setPrinterDraft(prev => ({ ...prev, connectionType: e.target.value as any }))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-semibold"
-                >
-                  <option value="browser">Systeem / Netwerk / LAN</option>
-                  <option value="serial">USB-Serieel (COM Poort)</option>
-                  <option value="usb">WebUSB (Direct USB)</option>
-                  <option value="ble">Bluetooth (BLE)</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Serieel Baudrate</label>
-                <select
-                  value={printerDraft.baudRate}
-                  onChange={(e) => setPrinterDraft(prev => ({ ...prev, baudRate: Number(e.target.value) }))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono"
-                >
-                  <option value={9600}>9600 baud (Standaard)</option>
-                  <option value={19200}>19200 baud</option>
-                  <option value={38400}>38400 baud</option>
-                  <option value={57600}>57600 baud</option>
-                  <option value={115200}>115200 baud</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Aantal Bon-kopieën</label>
-                <select
-                  value={printerDraft.copies}
-                  onChange={(e) => setPrinterDraft(prev => ({ ...prev, copies: Number(e.target.value) }))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-semibold"
-                >
-                  <option value={1}>1× Kopie (Standaard)</option>
-                  <option value={2}>2× Kopie (Klant + Keuken/Kassa)</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Header / Footer text */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Bon Ondertitel (Koptekst)</label>
-                <input
-                  value={printerDraft.headerSubtitle}
-                  onChange={(e) => setPrinterDraft(prev => ({ ...prev, headerSubtitle: e.target.value }))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                  placeholder="Filiaal #1 · Kassa Systeem"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Bon Voettekst (Onderaan)</label>
-                <input
-                  value={printerDraft.footerText}
-                  onChange={(e) => setPrinterDraft(prev => ({ ...prev, footerText: e.target.value }))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
-                  placeholder="Bedankt voor je bestelling!"
-                />
-              </div>
-            </div>
-
-            {/* Toggles */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
-              {[
-                { key: 'autoPrintOnOrder', label: 'Automatisch printen bij bestelling' },
-                { key: 'showReceiptPopup', label: 'Bon pop-up tonen na afrekenen' },
-                { key: 'openCashDrawer', label: 'Kassalade openen bij printen' },
-                { key: 'showCustomerInfo', label: 'Klantnaam / tafel op bon' },
-                { key: 'showPaymentDetails', label: 'Betaalmethode & saldo op bon' },
-              ].map((toggle) => {
-                const active = Boolean((printerDraft as any)[toggle.key]);
-                return (
-                  <button
-                    key={toggle.key}
-                    type="button"
-                    onClick={() =>
-                      setPrinterDraft(prev => ({
-                        ...prev,
-                        [toggle.key]: !active,
-                      }))
-                    }
-                    className={`p-2.5 rounded-xl border text-left font-bold flex items-center justify-between gap-2 transition ${
-                      active
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
-                        : 'bg-slate-950 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    <span className="text-[11px] leading-tight">{toggle.label}</span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
-                        active ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {active ? 'AAN' : 'UIT'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Hardware Printer Test & Pair Controls */}
-            <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2">
-                <Zap className={`w-4 h-4 ${printerConnInfo.connected ? 'text-emerald-400' : 'text-slate-400'}`} />
-                <span className={printerConnInfo.connected ? 'text-emerald-300 font-bold' : 'text-slate-300 font-semibold'}>
-                  {printerConnInfo.connected
-                    ? `Hardware bonprinter verbonden: ${printerConnInfo.deviceName}`
-                    : 'Optioneel: verbind fysieke thermische printer op dit apparaat om direct te testen'}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {printerConnInfo.connected ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={printerHardwareBusy}
-                      onClick={async () => {
-                        setPrinterHardwareBusy(true);
-                        try {
-                          await receiptPrinter.printTestPage(printerDraft.receiptSize);
-                          showToast(`Testbon (${printerDraft.receiptSize}) verstuurd!`, 'success');
-                        } catch (e: any) {
-                          showToast(e?.message || 'Testbon versturen mislukt.', 'error');
-                        } finally {
-                          setPrinterHardwareBusy(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px]"
-                    >
-                      Testbon ({printerDraft.receiptSize})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await receiptPrinter.disconnect();
-                        setPrinterConnInfo(receiptPrinter.getConnectionInfo());
-                        showToast('Bonprinter losgekoppeld.', 'info');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-500/30 font-bold text-[11px]"
-                    >
-                      Verbreken
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {receiptPrinter.getCapabilities().hasWebSerial && (
-                      <button
-                        type="button"
-                        disabled={printerHardwareBusy}
-                        onClick={async () => {
-                          setPrinterHardwareBusy(true);
-                          try {
-                            const info = await receiptPrinter.connectSerial(printerDraft.baudRate || 9600);
-                            setPrinterConnInfo(info);
-                            showToast(`Verbonden: ${info.deviceName}`, 'success');
-                          } catch (e: any) {
-                            if (!String(e?.message || '').toLowerCase().includes('no port selected')) {
-                              showToast(e?.message || 'Kon USB-Serieel printer niet verbinden.', 'error');
-                            }
-                          } finally {
-                            setPrinterHardwareBusy(false);
-                          }
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1"
-                      >
-                        <Cable className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>USB-Serieel</span>
-                      </button>
-                    )}
-                    {receiptPrinter.getCapabilities().hasWebUsb && (
-                      <button
-                        type="button"
-                        disabled={printerHardwareBusy}
-                        onClick={async () => {
-                          setPrinterHardwareBusy(true);
-                          try {
-                            const info = await receiptPrinter.connectUsb();
-                            setPrinterConnInfo(info);
-                            showToast(`Verbonden: ${info.deviceName}`, 'success');
-                          } catch (e: any) {
-                            if (!String(e?.message || '').toLowerCase().includes('no device selected')) {
-                              showToast(e?.message || 'Kon WebUSB printer niet verbinden.', 'error');
-                            }
-                          } finally {
-                            setPrinterHardwareBusy(false);
-                          }
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1"
-                      >
-                        <Usb className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>WebUSB</span>
-                      </button>
-                    )}
-                    {receiptPrinter.getCapabilities().hasWebBluetooth && (
-                      <button
-                        type="button"
-                        disabled={printerHardwareBusy}
-                        onClick={async () => {
-                          setPrinterHardwareBusy(true);
-                          try {
-                            const info = await receiptPrinter.connectBle();
-                            setPrinterConnInfo(info);
-                            showToast(`Verbonden: ${info.deviceName}`, 'success');
-                          } catch (e: any) {
-                            if (!String(e?.message || '').toLowerCase().includes('cancelled')) {
-                              showToast(e?.message || 'Kon Bluetooth printer niet verbinden.', 'error');
-                            }
-                          } finally {
-                            setPrinterHardwareBusy(false);
-                          }
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1"
-                      >
-                        <Bluetooth className="w-3.5 h-3.5 text-blue-400" />
-                        <span>Bluetooth</span>
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
+          {/* Bonprinter instellingen verplaatst naar Algemeen Overzicht (alleen zichtbaar voor Joas) */}
 
           {/* Store Ops Quick Actions */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4">
@@ -2577,6 +2330,997 @@ export const ManagerScreen: React.FC = () => {
         </div>
       </div>
 
+      {/* Tijdelijke Echt Restaurant Modus */}
+      <div className={`border rounded-2xl p-5 shadow space-y-4 ${
+        isRealRestaurant
+          ? 'bg-emerald-950/20 border-emerald-500/40'
+          : 'bg-slate-900 border-slate-800'
+      }`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-sm text-white flex items-center gap-2">
+              <span>🍽️ Echt Restaurant Modus (Tijdelijk)</span>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full font-black border ${
+                isRealRestaurant
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}>
+                {isRealRestaurant ? 'Actief' : 'Uit'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Gebruik tijdelijk je eigen restaurantnaam en eigen menu zonder Werkdonalds of Koekploeg items.
+            </p>
+          </div>
+          {isRealRestaurant && (
+            <button
+              type="button"
+              onClick={() => setRealRestaurantMode(false)}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs border border-slate-700 transition"
+            >
+              Terug naar Werkdonalds &amp; Koekploeg
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs items-end">
+          <div className="sm:col-span-4 space-y-1">
+            <label className="text-[11px] font-bold text-slate-400">Restaurantnaam</label>
+            <input
+              type="text"
+              value={realRestName}
+              onChange={e => setRealRestName(e.target.value)}
+              placeholder="Bijv. Bistro Het Plein"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
+            />
+          </div>
+          <div className="sm:col-span-4 space-y-1">
+            <label className="text-[11px] font-bold text-slate-400">Ondertitel</label>
+            <input
+              type="text"
+              value={realRestTagline}
+              onChange={e => setRealRestTagline(e.target.value)}
+              placeholder="Dagvers • Eigen Menukaart"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
+            />
+          </div>
+          <div className="sm:col-span-2 space-y-1">
+            <label className="text-[11px] font-bold text-slate-400">Icoon</label>
+            <input
+              type="text"
+              value={realRestEmoji}
+              onChange={e => setRealRestEmoji(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-center text-base text-white"
+            />
+          </div>
+          <div className="sm:col-span-2 flex gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setRealRestaurantMode(true, {
+                  storeName: realRestName.trim() || 'Mijn Restaurant',
+                  tagline: realRestTagline.trim() || 'Dagvers • Eigen Menukaart',
+                  logoEmoji: realRestEmoji.trim() || '🍽️'
+                })
+              }
+              className={`w-full py-2 px-3 rounded-xl font-black text-xs transition ${
+                isRealRestaurant
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+              }`}
+            >
+              {isRealRestaurant ? 'Bijwerken' : 'Starten'}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span>Snel icoon:</span>
+            {['🍽️', '🍕', '🍝', '🍔', '🌮', '🍣', '☕', '🥐'].map(em => (
+              <button
+                key={em}
+                type="button"
+                onClick={() => setRealRestEmoji(em)}
+                className={`w-7 h-7 rounded-lg border flex items-center justify-center transition ${
+                  realRestEmoji === em ? 'bg-blue-600/30 border-blue-400' : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+          {isRealRestaurant && (
+            <button
+              type="button"
+              onClick={() => {
+                if (confirm('Alle eigen restaurantproducten wissen?')) {
+                  clearRealRestaurantProducts();
+                }
+              }}
+              className="text-rose-400 hover:text-rose-300 font-bold"
+            >
+              Eigen menu wissen ({brandProducts.length})
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Bonprinter Instellingen (Alleen Joas, geldt voor iedereen) */}
+      {isJoas && (
+        <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-5 shadow space-y-5">
+          {/* Header + Opslaan */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center">
+                <Printer className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-white text-sm flex items-center gap-2 flex-wrap">
+                  <span>Bonprinter &amp; USB-Serieel Regie</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 font-bold">
+                    Alleen Joas • Voor iedereen
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Compacte bonnen, per-account regels en automatische apparaatdetectie over alle kassa&apos;s.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={savingPrinterConfig}
+              onClick={async () => {
+                setSavingPrinterConfig(true);
+                const res = await updateReceiptPrinterConfig(printerDraft);
+                setSavingPrinterConfig(false);
+                showToast(res.message, res.success ? 'success' : 'error');
+              }}
+              className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow flex items-center gap-1.5 transition"
+            >
+              <Database className="w-4 h-4" />
+              <span>{savingPrinterConfig ? 'Opslaan...' : 'Opslaan voor iedereen'}</span>
+            </button>
+          </div>
+
+          {/* 1. Auto Apparaat-Detectie & USB-Serieel Status */}
+          <div className="p-4 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center border ${
+                    activePrinterHost
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                  }`}
+                >
+                  <Wifi className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-black text-white">
+                    {activePrinterHost
+                      ? `Actieve printer: ${activePrinterHost.printerName || 'Thermische Printer'}`
+                      : 'Geen verbonden bonprinter gedetecteerd'}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {activePrinterHost
+                      ? `Host: ${activePrinterHost.deviceLabel} (${activePrinterHost.userName}) • ${
+                          activePrinterHost.deviceId === deviceId
+                            ? 'Dit apparaat'
+                            : 'Printopdrachten gaan automatisch naar dit apparaat'
+                        }`
+                      : 'Koppel op één kassa via USB-Serieel; andere kassa’s sturen bonnen dan automatisch daarheen.'}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={printerHardwareBusy}
+                onClick={async () => {
+                  setPrinterHardwareBusy(true);
+                  try {
+                    await scanAndSyncPrinterHost(true);
+                    showToast('Hardware & printer-netwerk opnieuw gescand.', 'info');
+                  } finally {
+                    setPrinterHardwareBusy(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-[11px] flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${printerHardwareBusy ? 'animate-spin' : ''}`} />
+                <span>Nu Scannen</span>
+              </button>
+            </div>
+
+            {/* Lokale koppeling acties */}
+            <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <Zap className={`w-4 h-4 ${printerConnectionInfo.connected ? 'text-emerald-400' : 'text-slate-400'}`} />
+                <span className={printerConnectionInfo.connected ? 'text-emerald-300 font-bold' : 'text-slate-300 font-semibold'}>
+                  {printerConnectionInfo.connected
+                    ? `Lokaal verbonden: ${printerConnectionInfo.deviceName}`
+                    : localPrinterHardware?.hasPairedSerial
+                    ? `Gekoppelde USB-Serieel poort klaar (${localPrinterHardware.pairedSerialLabel || 'Poort'})`
+                    : 'Dit apparaat heeft nog geen actieve USB-Serieel printer'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {printerConnectionInfo.connected ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={printerHardwareBusy}
+                      onClick={async () => {
+                        setPrinterHardwareBusy(true);
+                        try {
+                          await receiptPrinter.printTestPage(printerDraft.receiptSize, printerDraft);
+                          showToast(`Korte testbon (${printerDraft.receiptSize}) verstuurd!`, 'success');
+                        } catch (e: any) {
+                          showToast(e?.message || 'Testbon versturen mislukt.', 'error');
+                        } finally {
+                          setPrinterHardwareBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px]"
+                    >
+                      Korte Testbon
+                    </button>
+                    <button
+                      type="button"
+                      disabled={printerHardwareBusy}
+                      onClick={async () => {
+                        setPrinterHardwareBusy(true);
+                        try {
+                          await receiptPrinter.openCashDrawerOnly();
+                          showToast('Kassalade puls verstuurd!', 'success');
+                        } catch (e: any) {
+                          showToast(e?.message || 'Kassalade openen mislukt.', 'error');
+                        } finally {
+                          setPrinterHardwareBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-[11px]"
+                    >
+                      Kassalade Open
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await receiptPrinter.disconnect();
+                        await scanAndSyncPrinterHost(false);
+                        showToast('Bonprinter losgekoppeld.', 'info');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 border border-rose-500/30 font-bold text-[11px]"
+                    >
+                      Verbreken
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {receiptPrinter.getCapabilities().hasWebSerial && (
+                      <button
+                        type="button"
+                        disabled={printerHardwareBusy}
+                        onClick={async () => {
+                          setPrinterHardwareBusy(true);
+                          try {
+                            const info = await receiptPrinter.connectSerial(printerDraft.baudRate || 9600, {
+                              dataBits: printerDraft.serialDataBits,
+                              flowControl: printerDraft.serialFlowControl,
+                            });
+                            await scanAndSyncPrinterHost(false);
+                            showToast(`USB-Serieel verbonden: ${info.deviceName}`, 'success');
+                          } catch (e: any) {
+                            if (!String(e?.message || '').toLowerCase().includes('no port selected')) {
+                              showToast(e?.message || 'Kon USB-Serieel printer niet verbinden.', 'error');
+                            }
+                          } finally {
+                            setPrinterHardwareBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] flex items-center gap-1"
+                      >
+                        <Cable className="w-3.5 h-3.5" />
+                        <span>USB-Serieel Koppelen</span>
+                      </button>
+                    )}
+                    {receiptPrinter.getCapabilities().hasWebUsb && (
+                      <button
+                        type="button"
+                        disabled={printerHardwareBusy}
+                        onClick={async () => {
+                          setPrinterHardwareBusy(true);
+                          try {
+                            const info = await receiptPrinter.connectUsb();
+                            await scanAndSyncPrinterHost(false);
+                            showToast(`Verbonden: ${info.deviceName}`, 'success');
+                          } catch (e: any) {
+                            if (!String(e?.message || '').toLowerCase().includes('no device selected')) {
+                              showToast(e?.message || 'Kon WebUSB printer niet verbinden.', 'error');
+                            }
+                          } finally {
+                            setPrinterHardwareBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1"
+                      >
+                        <Usb className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>WebUSB</span>
+                      </button>
+                    )}
+                    {receiptPrinter.getCapabilities().hasWebBluetooth && (
+                      <button
+                        type="button"
+                        disabled={printerHardwareBusy}
+                        onClick={async () => {
+                          setPrinterHardwareBusy(true);
+                          try {
+                            const info = await receiptPrinter.connectBle();
+                            await scanAndSyncPrinterHost(false);
+                            showToast(`Verbonden: ${info.deviceName}`, 'success');
+                          } catch (e: any) {
+                            if (!String(e?.message || '').toLowerCase().includes('cancelled')) {
+                              showToast(e?.message || 'Kon Bluetooth printer niet verbinden.', 'error');
+                            }
+                          } finally {
+                            setPrinterHardwareBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1"
+                      >
+                        <Bluetooth className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Bluetooth</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Host Mode & Apparatenlijst */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold text-slate-400">Printer-routing over apparaten</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'auto', label: 'Automatisch', desc: 'Zoek verbonden PC' },
+                    { id: 'specific', label: 'Vast apparaat', desc: 'Kies host-apparaat' },
+                    { id: 'local_only', label: 'Alleen lokaal', desc: 'Geen netwerk-print' },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          printerHostMode: mode.id as any,
+                        }))
+                      }
+                      className={`p-2 rounded-xl border text-left transition ${
+                        printerDraft.printerHostMode === mode.id
+                          ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="font-bold text-[11px]">{mode.label}</div>
+                      <div className="text-[10px] text-slate-400 leading-tight mt-0.5">{mode.desc}</div>
+                    </button>
+                  ))}
+                </div>
+
+                {printerDraft.printerHostMode === 'specific' && (
+                  <select
+                    value={printerDraft.preferredPrinterDeviceId}
+                    onChange={(e) =>
+                      setPrinterDraft((prev) => ({ ...prev, preferredPrinterDeviceId: e.target.value }))
+                    }
+                    className="w-full mt-1.5 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs font-semibold"
+                  >
+                    <option value="">-- Kies voorkeursapparaat --</option>
+                    {printerHosts.map((h) => (
+                      <option key={h.deviceId} value={h.deviceId}>
+                        {h.deviceLabel} ({h.userName}) {h.connected ? `• ${h.printerName}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold text-slate-400">
+                  Online Apparaten ({printerHosts.length})
+                </label>
+                <div className="max-h-28 overflow-y-auto space-y-1.5 pr-1">
+                  {printerHosts.length === 0 ? (
+                    <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-500">
+                      Nog geen apparaten aangemeld. Klik op &quot;Nu Scannen&quot;.
+                    </div>
+                  ) : (
+                    printerHosts.map((h) => (
+                      <div
+                        key={h.deviceId}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-200 truncate flex items-center gap-1.5">
+                            <span>{h.deviceLabel}</span>
+                            {h.deviceId === deviceId && (
+                              <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-black">
+                                Dit apparaat
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {h.userName} · {h.posScreen}
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                            h.connected
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                              : h.hasPairedSerial || h.hasPairedUsb
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {h.connected
+                            ? `Printer (${h.transport?.toUpperCase() || 'OK'})`
+                            : h.hasPairedSerial
+                            ? 'Poort klaar'
+                            : 'Geen printer'}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Bon-lengte & Compactheid (Geen 15 meter bon!) */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2 space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Bon-lengte / Compactheid (voorkomt 15-meter bonnen)</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'ultra_compact',
+                      title: 'Extra Kort',
+                      desc: 'Alleen #nr, items & totaal (geen witruimte)',
+                    },
+                    {
+                      id: 'compact',
+                      title: 'Compact (Aanbevolen)',
+                      desc: 'Korte bon met besteltype & klantnaam',
+                    },
+                    {
+                      id: 'normal',
+                      title: 'Uitgebreid',
+                      desc: 'Met subtitel, alle betaaldetails & voettekst',
+                    },
+                  ].map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setPrinterDraft((prev) => ({ ...prev, receiptStyle: st.id as any }))}
+                      className={`p-2.5 rounded-xl border text-left transition ${
+                        printerDraft.receiptStyle === st.id
+                          ? 'bg-cyan-500/20 border-cyan-400 text-white shadow'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="font-black text-xs">{st.title}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{st.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                  <Receipt className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Papierbreedte / Rolformaat</span>
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {RECEIPT_SIZE_LIST.map((sz) => (
+                    <button
+                      key={sz.id}
+                      type="button"
+                      onClick={() => setPrinterDraft((prev) => ({ ...prev, receiptSize: sz.id }))}
+                      className={`p-2 rounded-xl border text-left transition ${
+                        printerDraft.receiptSize === sz.id
+                          ? 'bg-cyan-500/20 border-cyan-400 text-white shadow'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="font-black text-xs">{sz.shortLabel}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{sz.description}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400">Witregels voor afsnijden</label>
+                  <select
+                    value={printerDraft.feedLines}
+                    onChange={(e) => setPrinterDraft((prev) => ({ ...prev, feedLines: Number(e.target.value) }))}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
+                  >
+                    <option value={0}>0 regels (super kort)</option>
+                    <option value={1}>1 regel</option>
+                    <option value={2}>2 regels (standaard)</option>
+                    <option value={3}>3 regels</option>
+                    <option value={4}>4 regels</option>
+                    <option value={5}>5 regels</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400">Kopieën</label>
+                  <select
+                    value={printerDraft.copies}
+                    onChange={(e) => setPrinterDraft((prev) => ({ ...prev, copies: Number(e.target.value) }))}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
+                  >
+                    <option value={1}>1× Bon</option>
+                    <option value={2}>2× Bon (dubbel)</option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setPrinterDraft((prev) => ({ ...prev, cutPaper: !prev.cutPaper }))}
+                  className={`p-2 rounded-xl border text-left flex items-center justify-between gap-2 ${
+                    printerDraft.cutPaper
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <span className="text-[11px] font-bold">Papier afsnijden</span>
+                  <span className="text-[10px] font-black">{printerDraft.cutPaper ? 'AAN' : 'UIT'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPrinterDraft((prev) => ({ ...prev, compactText: !prev.compactText }))}
+                  className={`p-2 rounded-xl border text-left flex items-center justify-between gap-2 ${
+                    printerDraft.compactText
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <span className="text-[11px] font-bold">Strakke regels</span>
+                  <span className="text-[10px] font-black">{printerDraft.compactText ? 'AAN' : 'UIT'}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {[
+                  { key: 'showHeader', label: 'Winkelkop tonen' },
+                  { key: 'showOrderType', label: 'Afhalen/Tafel tonen' },
+                  { key: 'showItemNotes', label: 'Extra opties/notities' },
+                  { key: 'showCustomerInfo', label: 'Klant op bon' },
+                  { key: 'showPaymentDetails', label: 'Betaalinfo op bon' },
+                  { key: 'showFooter', label: 'Voettekst tonen' },
+                ].map((toggle) => {
+                  const active = Boolean((printerDraft as any)[toggle.key]);
+                  return (
+                    <button
+                      key={toggle.key}
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          [toggle.key]: !active,
+                        }))
+                      }
+                      className={`px-2.5 py-2 rounded-xl border text-left font-bold flex items-center justify-between gap-2 transition ${
+                        active
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <span className="text-[11px] leading-tight">{toggle.label}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
+                          active ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+                        }`}
+                      >
+                        {active ? 'AAN' : 'UIT'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400">Koptekst (onder naam)</label>
+                  <input
+                    value={printerDraft.headerSubtitle}
+                    onChange={(e) => setPrinterDraft((prev) => ({ ...prev, headerSubtitle: e.target.value }))}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                    placeholder="Filiaal #1"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-400">Voettekst (alleen als voettekst AAN staat)</label>
+                  <input
+                    value={printerDraft.footerText}
+                    onChange={(e) => setPrinterDraft((prev) => ({ ...prev, footerText: e.target.value }))}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white"
+                    placeholder="Bedankt!"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Mini Bon Preview */}
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col justify-between">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2">
+                Live Bon Voorbeeld ({printerDraft.receiptSize})
+              </div>
+              <div className="bg-white text-slate-900 rounded-lg p-3 font-mono text-[10px] leading-tight shadow-inner mx-auto w-full max-w-[210px] space-y-1">
+                {printerDraft.showHeader && (
+                  <div className="text-center border-b border-dashed border-slate-400 pb-1">
+                    <div className="font-black text-xs">{brandName || 'Werkdonalds'}</div>
+                    {printerDraft.receiptStyle === 'normal' && printerDraft.headerSubtitle && (
+                      <div className="text-[9px] text-slate-600">{printerDraft.headerSubtitle}</div>
+                    )}
+                  </div>
+                )}
+                <div className="flex justify-between font-bold">
+                  <span>BON #104</span>
+                  <span>14:32</span>
+                </div>
+                {printerDraft.showOrderType && printerDraft.receiptStyle !== 'ultra_compact' && (
+                  <div className="text-[9px]">Afhalen · {printerDraft.showCustomerInfo ? 'Joas' : ''}</div>
+                )}
+                <div className="border-t border-dashed border-slate-400 pt-1 space-y-0.5">
+                  <div className="flex justify-between">
+                    <span>1x Cheeseburger</span>
+                    <span>€4,50</span>
+                  </div>
+                  {printerDraft.showItemNotes && printerDraft.receiptStyle !== 'ultra_compact' && (
+                    <div className="text-[9px] text-slate-500 pl-2">+ Extra saus</div>
+                  )}
+                  <div className="flex justify-between">
+                    <span>1x Friet Groot</span>
+                    <span>€3,00</span>
+                  </div>
+                </div>
+                <div className="border-t border-dashed border-slate-400 pt-1 flex justify-between font-black text-[11px]">
+                  <span>TOTAAL</span>
+                  <span>€7,50</span>
+                </div>
+                {printerDraft.showPaymentDetails && printerDraft.receiptStyle !== 'ultra_compact' && (
+                  <div className="text-[9px] text-slate-600">Betaald: WerkPay</div>
+                )}
+                {printerDraft.showFooter && printerDraft.footerText && (
+                  <div className="text-center text-[9px] text-slate-500 border-t border-dashed border-slate-300 pt-1">
+                    {printerDraft.footerText}
+                  </div>
+                )}
+              </div>
+              <div className="text-[10px] text-slate-500 text-center mt-2">
+                Feed: {printerDraft.feedLines} regel(s) · {printerDraft.cutPaper ? 'Snijden' : 'Niet snijden'}
+              </div>
+            </div>
+          </div>
+
+          {/* 3. USB-Serieel Hardware & Printmethode */}
+          <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+            <div className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+              <Cable className="w-3.5 h-3.5 text-cyan-400" />
+              <span>USB-Serieel &amp; Verbinding</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">Printmethode</label>
+                <select
+                  value={printerDraft.printMode}
+                  onChange={(e) => setPrinterDraft((prev) => ({ ...prev, printMode: e.target.value as any }))}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
+                >
+                  <option value="auto_escpos">Direct Thermisch</option>
+                  <option value="ask">Kiezen in pop-up</option>
+                  <option value="browser">Systeem / PDF</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">Type</label>
+                <select
+                  value={printerDraft.connectionType}
+                  onChange={(e) => setPrinterDraft((prev) => ({ ...prev, connectionType: e.target.value as any }))}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
+                >
+                  <option value="serial">USB-Serieel</option>
+                  <option value="usb">WebUSB</option>
+                  <option value="ble">Bluetooth</option>
+                  <option value="browser">Systeem / LAN</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">Baudrate</label>
+                <select
+                  value={printerDraft.baudRate}
+                  onChange={(e) => setPrinterDraft((prev) => ({ ...prev, baudRate: Number(e.target.value) }))}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-mono"
+                >
+                  <option value={9600}>9600</option>
+                  <option value={19200}>19200</option>
+                  <option value={38400}>38400</option>
+                  <option value={57600}>57600</option>
+                  <option value={115200}>115200</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">Databits</label>
+                <select
+                  value={printerDraft.serialDataBits}
+                  onChange={(e) =>
+                    setPrinterDraft((prev) => ({ ...prev, serialDataBits: Number(e.target.value) === 7 ? 7 : 8 }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-mono"
+                >
+                  <option value={8}>8N1 (Standaard)</option>
+                  <option value={7}>7N1</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">Flow Control</label>
+                <select
+                  value={printerDraft.serialFlowControl}
+                  onChange={(e) =>
+                    setPrinterDraft((prev) => ({
+                      ...prev,
+                      serialFlowControl: e.target.value === 'hardware' ? 'hardware' : 'none',
+                    }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
+                >
+                  <option value="none">Geen</option>
+                  <option value="hardware">Hardware (RTS/CTS)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-400">Tekenset</label>
+                <select
+                  value={printerDraft.characterSet}
+                  onChange={(e) =>
+                    setPrinterDraft((prev) => ({
+                      ...prev,
+                      characterSet: e.target.value === 'pc858' ? 'pc858' : 'ascii',
+                    }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
+                >
+                  <option value="ascii">ASCII (EUR)</option>
+                  <option value="pc858">PC858 (€ teken)</option>
+                </select>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                setPrinterDraft((prev) => ({ ...prev, autoReconnectSerial: !prev.autoReconnectSerial }))
+              }
+              className={`px-3 py-2 rounded-xl border text-left font-bold flex items-center justify-between gap-3 text-xs ${
+                printerDraft.autoReconnectSerial
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                  : 'bg-slate-900 border-slate-800 text-slate-400'
+              }`}
+            >
+              <span>USB-Serieel automatisch herverbinden bij openen of inpluggen</span>
+              <span className="text-[10px] font-black">{printerDraft.autoReconnectSerial ? 'AAN' : 'UIT'}</span>
+            </button>
+          </div>
+
+          {/* 4. Wie mag/moet printen? (Accounts & Betaalmethoden) */}
+          <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Welke accounts mogen een bon printen?</span>
+              </div>
+              <span className="text-[10px] text-slate-400">
+                Geldt voor auto-print én printknop
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              {[
+                { id: 'all', title: 'Alle accounts', desc: 'Iedereen (incl. gasten)' },
+                { id: 'only_selected', title: 'Alleen gekozen', desc: 'Whitelist van accounts' },
+                { id: 'except_selected', title: 'Iedereen behalve gekozen', desc: 'Blacklist van accounts' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setPrinterDraft((prev) => ({ ...prev, accountFilterMode: m.id as any }))}
+                  className={`p-2.5 rounded-xl border text-left transition ${
+                    printerDraft.accountFilterMode === m.id
+                      ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="font-black text-xs">{m.title}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">{m.desc}</div>
+                </button>
+              ))}
+            </div>
+
+            {printerDraft.accountFilterMode !== 'all' && (
+              <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    {printerDraft.accountFilterMode === 'only_selected'
+                      ? 'Aangevinkte accounts MOGEN printen:'
+                      : 'Aangevinkte accounts MOGEN NIET printen:'}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          accountFilterMode: 'only_selected',
+                          selectedAccounts: ['joas'],
+                        }))
+                      }
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-cyan-300"
+                    >
+                      Alleen Joas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          accountFilterMode: 'only_selected',
+                          selectedAccounts: posUsers.map((u) => u.username.trim().toLowerCase()),
+                        }))
+                      }
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-emerald-300"
+                    >
+                      Alleen Personeel (geen gast)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrinterDraft((prev) => ({ ...prev, selectedAccounts: [] }))}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-300"
+                    >
+                      Leegmaken
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { key: 'gast', label: 'Gast / Klant zonder login' },
+                    ...posUsers.map((u) => ({
+                      key: u.username.trim().toLowerCase(),
+                      label: `${u.name || u.username} (@${u.username})`,
+                    })),
+                  ].map((acc) => {
+                    const checked = (printerDraft.selectedAccounts || []).includes(acc.key);
+                    return (
+                      <button
+                        key={acc.key}
+                        type="button"
+                        onClick={() =>
+                          setPrinterDraft((prev) => {
+                            const cur = new Set(prev.selectedAccounts || []);
+                            if (cur.has(acc.key)) cur.delete(acc.key);
+                            else cur.add(acc.key);
+                            return { ...prev, selectedAccounts: Array.from(cur) };
+                          })
+                        }
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition ${
+                          checked
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {checked && <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />}
+                        <span>{acc.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Betaalmethodes */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px] font-bold text-slate-400 mr-1">Printen bij betaalmethode:</span>
+              {[
+                { id: 'workpay', label: 'WerkPay' },
+                { id: 'cash', label: 'Contant' },
+                { id: 'giftcard', label: 'Cadeaubon' },
+              ].map((pm) => {
+                const active = (printerDraft.allowedPaymentMethods || []).includes(pm.id as any);
+                return (
+                  <button
+                    key={pm.id}
+                    type="button"
+                    onClick={() =>
+                      setPrinterDraft((prev) => {
+                        const cur = new Set(prev.allowedPaymentMethods || []);
+                        if (cur.has(pm.id as any)) {
+                          if (cur.size > 1) cur.delete(pm.id as any);
+                        } else {
+                          cur.add(pm.id as any);
+                        }
+                        return { ...prev, allowedPaymentMethods: Array.from(cur) as any };
+                      })
+                    }
+                    className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                      active
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {pm.label} {active ? '✓' : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Gedrag toggles */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs pt-1">
+              {[
+                { key: 'autoPrintOnOrder', label: 'Auto printen na order' },
+                { key: 'showReceiptPopup', label: 'Bon pop-up tonen' },
+                { key: 'hidePopupForBlockedAccounts', label: 'Pop-up verbergen bij blok' },
+                { key: 'openCashDrawer', label: 'Kassalade openen' },
+              ].map((toggle) => {
+                const active = Boolean((printerDraft as any)[toggle.key]);
+                return (
+                  <button
+                    key={toggle.key}
+                    type="button"
+                    onClick={() =>
+                      setPrinterDraft((prev) => ({
+                        ...prev,
+                        [toggle.key]: !active,
+                      }))
+                    }
+                    className={`p-2.5 rounded-xl border text-left font-bold flex items-center justify-between gap-2 transition ${
+                      active
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <span className="text-[11px] leading-tight">{toggle.label}</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
+                        active ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {active ? 'AAN' : 'UIT'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Bestelstop Config Modal */}
       {showBestelstopModal && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
@@ -3119,41 +3863,68 @@ export const ManagerScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Menu & Product Management (50+ Items) */}
+      {/* Menu & Product Management */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-bold text-sm text-white flex items-center gap-2">
-              <span>🍔 Menulijst, Actieprijzen &amp; Items ({products.length} gerechten)</span>
+            <h2 className="font-bold text-sm text-white flex items-center gap-2 flex-wrap">
+              <span>{isRealRestaurant ? `${customBranding?.logoEmoji || '🍽️'} Eigen Menulijst` : '🍔 Menulijst'} ({activeMenuProducts.length})</span>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                isRealRestaurant
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
+              }`}>
+                {isRealRestaurant ? (customBranding?.storeName || 'Eigen Restaurant') : 'Werkdonalds & Koekploeg'}
+              </span>
             </h2>
-            <p className="text-xs text-slate-400">Prijzen aanpassen of actieprijzen tijdelijk activeren.</p>
+            <p className="text-xs text-slate-400">
+              {isRealRestaurant
+                ? 'Voeg eigen gerechten, prijzen en foto&apos;s toe voor dit restaurant.'
+                : 'Prijzen, actieprijzen en productfoto&apos;s beheren.'}
+            </p>
           </div>
-          <button
-            onClick={() => {
-              if (confirm('Menulijst herstellen naar de standaard Werkdonalds & Koekploeg gerechten?')) {
-                resetProductsToDefault();
-              }
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Herstel Standaardlijst</span>
-          </button>
-          <button
-            onClick={async () => {
-              await syncProducts();
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20"
-          >
-            <Database className="w-3.5 h-3.5" />
-            <span>Producten van online laden</span>
-          </button>
+          {!isRealRestaurant && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  if (confirm('Menulijst herstellen naar de standaard Werkdonalds & Koekploeg gerechten?')) {
+                    resetProductsToDefault();
+                  }
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Standaardlijst</span>
+              </button>
+              <button
+                onClick={async () => {
+                  await syncProducts();
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20"
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>Syncen</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        {isRealRestaurant && activeMenuProducts.length === 0 && (
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 font-semibold">
+            Eigen restaurant is actief en leeg. Voeg hieronder je eigen producten toe.
+          </div>
+        )}
+
+        <datalist id="pos-categories-list">
+          {availableCategories.map(cat => (
+            <option key={cat} value={cat} />
+          ))}
+        </datalist>
 
         {/* Add Product Form */}
         <form onSubmit={handleCreateProduct} className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3.5 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
-            <div className="sm:col-span-2">
+            <div className={isRealRestaurant ? 'sm:col-span-3' : 'sm:col-span-2'}>
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                 Productnaam
               </label>
@@ -3162,7 +3933,7 @@ export const ManagerScreen: React.FC = () => {
                 required
                 value={newProdName}
                 onChange={e => setNewProdName(e.target.value)}
-                placeholder="Bijv. Dubbele Kaasburger"
+                placeholder={isRealRestaurant ? 'Bijv. Pasta Carbonara' : 'Bijv. Dubbele Kaasburger'}
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white placeholder:text-slate-400/45"
               />
             </div>
@@ -3182,14 +3953,14 @@ export const ManagerScreen: React.FC = () => {
             </div>
             <div>
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                Actieprijs (optioneel)
+                Actieprijs
               </label>
               <input
                 type="number"
                 step="0.05"
                 value={newProdSalePrice}
                 onChange={e => setNewProdSalePrice(e.target.value)}
-                placeholder="Bijv. 3.95"
+                placeholder="Optioneel"
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white placeholder:text-slate-400/45"
               />
             </div>
@@ -3197,43 +3968,38 @@ export const ManagerScreen: React.FC = () => {
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                 Categorie
               </label>
-              <select
+              <input
+                type="text"
+                list="pos-categories-list"
+                required
                 value={newProdCat}
                 onChange={e => setNewProdCat(e.target.value)}
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white"
-              >
-                <option value="Burgers & Wraps">Burgers &amp; Wraps</option>
-                <option value="Chicken & Snacks">Chicken &amp; Snacks</option>
-                <option value="Friet & Sides">Friet &amp; Sides</option>
-                <option value="Koude Dranken & WerkShakes">Koude Dranken &amp; WerkShakes</option>
-                <option value="Warme Dranken & Koffie">Warme Dranken &amp; Koffie</option>
-                <option value="Desserts & IJs">Desserts &amp; IJs</option>
-                <option value="WerkMeal Kids">WerkMeal Kids</option>
-                <option value="Sauzen & Dips">Sauzen &amp; Dips</option>
-                <option value="Stroopwafels & Koeken">Stroopwafels &amp; Koeken</option>
-                <option value="Bakkerij Specialiteiten">Bakkerij Specialiteiten</option>
-              </select>
+                placeholder="Kies of typ categorie"
+                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white placeholder:text-slate-400/45"
+              />
             </div>
-            <div>
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                Merk / Winkel
-              </label>
-              <select
-                value={newProdBrand}
-                onChange={e => setNewProdBrand(e.target.value as any)}
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white"
-              >
-                <option value="both">Allebei (Werkdonalds + Koekploeg)</option>
-                <option value="werkpay">Alleen Werkdonalds</option>
-                <option value="koekploeg">Alleen Koekploeg</option>
-              </select>
-            </div>
+            {!isRealRestaurant && (
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                  Winkel
+                </label>
+                <select
+                  value={newProdBrand}
+                  onChange={e => setNewProdBrand(e.target.value as any)}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white"
+                >
+                  <option value="both">Allebei</option>
+                  <option value="werkpay">Werkdonalds</option>
+                  <option value="koekploeg">Koekploeg</option>
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
             <div className="sm:col-span-2">
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                Icoon (Emoji)
+                Emoji
               </label>
               <input
                 type="text"
@@ -3245,13 +4011,13 @@ export const ManagerScreen: React.FC = () => {
             </div>
             <div className="sm:col-span-7">
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
-                Recept / Ingrediënten (optioneel)
+                Recept / Ingrediënten
               </label>
               <input
                 type="text"
                 value={newProdRecipe}
                 onChange={e => setNewProdRecipe(e.target.value)}
-                placeholder="Bijv. 1x Sesam Bun, 1x Burger, 1x Cheddar Kaas"
+                placeholder="Optioneel"
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white placeholder:text-slate-400/45"
               />
             </div>
@@ -3259,8 +4025,59 @@ export const ManagerScreen: React.FC = () => {
               type="submit"
               className="sm:col-span-3 py-2 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center gap-1"
             >
-              <Plus className="w-3.5 h-3.5" /> Product Toevoegen
+              <Plus className="w-3.5 h-3.5" /> Product toevoegen
             </button>
+          </div>
+
+          {/* Productfoto selector */}
+          <div className="space-y-1.5 pt-1">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+              Foto (optioneel)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setNewProdImageUrl('')}
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                  !newProdImageUrl
+                    ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                }`}
+              >
+                Auto
+              </button>
+              {FOOD_PHOTO_PRESETS.map(preset => {
+                const token = `preset:${preset.id}`;
+                const selected = newProdImageUrl === token;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setNewProdImageUrl(token)}
+                    className={`flex items-center gap-1.5 pr-2.5 p-1 rounded-lg border transition ${
+                      selected
+                        ? 'bg-amber-400/20 border-amber-400 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <img
+                      src={preset.src}
+                      alt={preset.label}
+                      referrerPolicy="no-referrer"
+                      className="w-8 h-6 rounded object-cover"
+                    />
+                    <span className="text-[10px] font-semibold">{preset.label.split(' & ')[0]}</span>
+                  </button>
+                );
+              })}
+              <input
+                type="url"
+                value={newProdImageUrl.startsWith('preset:') ? '' : newProdImageUrl}
+                onChange={e => setNewProdImageUrl(e.target.value)}
+                placeholder="Of eigen foto URL (https://...)"
+                className="flex-1 min-w-[180px] bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white placeholder:text-slate-500 text-[11px]"
+              />
+            </div>
           </div>
 
           {/* Optional Keuzemenu Builder with Presets for New Product */}
@@ -3276,13 +4093,13 @@ export const ManagerScreen: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <input
             type="text"
-            placeholder="🔍 Zoek product op #ID of naam..."
+            placeholder="🔍 Zoek product..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="flex-1 min-w-[220px] bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
           />
           <span className="text-[11px] text-slate-400 font-mono">
-            {filteredProducts.length} / {products.length} producten
+            {filteredProducts.length} / {activeMenuProducts.length} producten
           </span>
         </div>
 
@@ -3292,12 +4109,12 @@ export const ManagerScreen: React.FC = () => {
             <thead className="bg-slate-950 text-slate-400 font-mono text-[11px] sticky top-0 border-b border-slate-800">
               <tr>
                 <th className="p-2.5">ID</th>
-                <th className="p-2.5">Emoji</th>
+                <th className="p-2.5">Foto</th>
                 <th className="p-2.5">Product</th>
-                <th className="p-2.5">Categorie &amp; Merk</th>
-                <th className="p-2.5">Regulier</th>
+                <th className="p-2.5">Categorie</th>
+                <th className="p-2.5">Prijs</th>
                 <th className="p-2.5">Actieprijs</th>
-                <th className="p-2.5">Actie Status</th>
+                <th className="p-2.5">Actie</th>
                 <th className="p-2.5 text-right">Beheer</th>
               </tr>
             </thead>
@@ -3305,13 +4122,23 @@ export const ManagerScreen: React.FC = () => {
               {filteredProducts.map(p => (
                 <tr key={p.id} className="hover:bg-slate-800/30">
                   <td className="p-2.5 text-xs text-slate-500 font-mono">#{p.id}</td>
-                  <td className="p-2.5 text-base">{p.emoji}</td>
+                  <td className="p-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <img
+                        src={getProductPhoto(p)}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-8 rounded-lg object-cover border border-slate-700 shrink-0"
+                      />
+                      <span className="text-sm">{p.emoji}</span>
+                    </div>
+                  </td>
                   <td className="p-2.5 font-bold text-white">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span>{p.name}</span>
                       {p.options && p.options.length > 0 && (
                         <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-bold">
-                          Keuzemenu ({p.options.length})
+                          Opties ({p.options.length})
                         </span>
                       )}
                     </div>
@@ -3319,15 +4146,17 @@ export const ManagerScreen: React.FC = () => {
                   <td className="p-2.5 text-slate-400">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span>{p.cat}</span>
-                      <span className={`text-[9px] px-1.5 py-0.2 rounded border font-bold ${
-                        p.brand === 'koekploeg'
-                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                          : p.brand === 'werkpay'
-                          ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
-                          : 'bg-slate-800 text-slate-400 border-slate-700'
-                      }`}>
-                        {p.brand === 'koekploeg' ? 'Koekploeg' : p.brand === 'werkpay' ? 'Werkdonalds' : 'Beide'}
-                      </span>
+                      {!isRealRestaurant && (
+                        <span className={`text-[9px] px-1.5 py-0.2 rounded border font-bold ${
+                          p.brand === 'koekploeg'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : p.brand === 'werkpay'
+                            ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}>
+                          {p.brand === 'koekploeg' ? 'Koekploeg' : p.brand === 'werkpay' ? 'Werkdonalds' : 'Beide'}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="p-2.5 font-mono">{euro(p.price)}</td>
@@ -3339,7 +4168,7 @@ export const ManagerScreen: React.FC = () => {
                         p.onSale ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'bg-slate-800 text-slate-400'
                       }`}
                     >
-                      {p.onSale ? '🔥 Actie Aan' : 'Uit'}
+                      {p.onSale ? '🔥 Actie' : 'Uit'}
                     </button>
                   </td>
                   <td className="p-2.5 text-right flex items-center justify-end gap-1">
@@ -4020,37 +4849,87 @@ export const ManagerScreen: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <div>
+                <div className={isRealRestaurant ? 'col-span-2' : ''}>
                   <label className="text-slate-400 block mb-1">Categorie</label>
-                  <select
+                  <input
+                    type="text"
+                    list="pos-categories-list"
+                    required
                     value={editingProduct.cat}
                     onChange={e => setEditingProduct({ ...editingProduct, cat: e.target.value })}
                     className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white"
-                  >
-                    <option value="Burgers & Wraps">Burgers &amp; Wraps</option>
-                    <option value="Chicken & Snacks">Chicken &amp; Snacks</option>
-                    <option value="Friet & Sides">Friet &amp; Sides</option>
-                    <option value="Koude Dranken & WerkShakes">Koude Dranken &amp; WerkShakes</option>
-                    <option value="Warme Dranken & Koffie">Warme Dranken &amp; Koffie</option>
-                    <option value="Desserts & IJs">Desserts &amp; IJs</option>
-                    <option value="WerkMeal Kids">WerkMeal Kids</option>
-                    <option value="Sauzen & Dips">Sauzen &amp; Dips</option>
-                    <option value="Stroopwafels & Koeken">Stroopwafels &amp; Koeken</option>
-                    <option value="Bakkerij Specialiteiten">Bakkerij Specialiteiten</option>
-                  </select>
+                  />
                 </div>
-                <div>
-                  <label className="text-slate-400 block mb-1">Beschikbaar in</label>
-                  <select
-                    value={editingProduct.brand || 'both'}
-                    onChange={e => setEditingProduct({ ...editingProduct, brand: e.target.value as any })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white"
-                  >
-                    <option value="werkpay">Werkdonalds</option>
-                    <option value="koekploeg">Koekploeg</option>
-                    <option value="both">Allebei (Werkdonalds + Koekploeg)</option>
-                  </select>
+                {!isRealRestaurant && (
+                  <div>
+                    <label className="text-slate-400 block mb-1">Beschikbaar in</label>
+                    <select
+                      value={editingProduct.brand || 'both'}
+                      onChange={e => setEditingProduct({ ...editingProduct, brand: e.target.value as any })}
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white"
+                    >
+                      <option value="werkpay">Werkdonalds</option>
+                      <option value="koekploeg">Koekploeg</option>
+                      <option value="both">Allebei</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                <label className="text-slate-400 block">Productfoto</label>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={getProductPhoto(editingProduct)}
+                    alt={editingProduct.name}
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-12 rounded-xl object-cover border border-slate-700 shrink-0"
+                  />
+                  <div className="flex-1 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingProduct({ ...editingProduct, imageUrl: '' })}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-bold ${
+                        !editingProduct.imageUrl
+                          ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Auto
+                    </button>
+                    {FOOD_PHOTO_PRESETS.map(preset => {
+                      const token = `preset:${preset.id}`;
+                      const selected = editingProduct.imageUrl === token;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setEditingProduct({ ...editingProduct, imageUrl: token })}
+                          className={`flex items-center gap-1 pr-2 p-0.5 rounded-lg border ${
+                            selected
+                              ? 'bg-amber-400/20 border-amber-400 text-white'
+                              : 'bg-slate-950 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          <img
+                            src={preset.src}
+                            alt={preset.label}
+                            referrerPolicy="no-referrer"
+                            className="w-7 h-5 rounded object-cover"
+                          />
+                          <span className="text-[10px] font-semibold">{preset.label.split(' & ')[0]}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+                <input
+                  type="url"
+                  value={(editingProduct.imageUrl || '').startsWith('preset:') ? '' : (editingProduct.imageUrl || '')}
+                  onChange={e => setEditingProduct({ ...editingProduct, imageUrl: e.target.value })}
+                  placeholder="Of eigen foto URL (https://...)"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white text-[11px]"
+                />
               </div>
 
               <label className="flex items-center gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800 cursor-pointer">
@@ -4060,7 +4939,7 @@ export const ManagerScreen: React.FC = () => {
                   onChange={e => setEditingProduct({ ...editingProduct, onSale: e.target.checked })}
                   className="rounded border-slate-700 bg-slate-900 text-amber-400"
                 />
-                <span className="font-bold text-slate-300">🔥 Actieprijs Activeren</span>
+                <span className="font-bold text-slate-300">🔥 Actieprijs</span>
               </label>
 
               {/* Product Opties Aanpassen (Volledig Keuzemenu Editor + Presets) */}

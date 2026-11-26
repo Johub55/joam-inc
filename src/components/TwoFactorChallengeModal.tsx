@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { getActiveHardwareTerminalId } from '../services/firebase';
 import { ShieldCheck, AlertCircle, X, Smartphone, Hash, Radio, KeyRound } from 'lucide-react';
 import { showToast } from '../services/appToast';
 import { PicoCardLoginPanel } from './PicoCardLoginPanel';
+
+const TWOFA_METHOD_KEY = 'wp_2fa_method';
 
 interface TwoFactorChallengeModalProps {
   username: string;
@@ -25,7 +28,14 @@ export const TwoFactorChallengeModal: React.FC<TwoFactorChallengeModalProps> = (
     pending2FALogin,
   } = useApp();
 
-  const [method, setMethod] = useState<'code' | 'card'>('code');
+  const [method, setMethod] = useState<'code' | 'card'>(() => {
+    try {
+      if (getActiveHardwareTerminalId() && localStorage.getItem(TWOFA_METHOD_KEY) === 'card') {
+        return 'card';
+      }
+    } catch {}
+    return 'code';
+  });
   const [code, setCode] = useState<string>('');
   const [useBackupCode, setUseBackupCode] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -129,6 +139,7 @@ export const TwoFactorChallengeModal: React.FC<TwoFactorChallengeModalProps> = (
             type="button"
             onClick={() => {
               setMethod('code');
+              try { localStorage.setItem(TWOFA_METHOD_KEY, 'code'); } catch {}
               setErrorMsg(null);
             }}
             className={`py-2 px-2.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${
@@ -144,6 +155,7 @@ export const TwoFactorChallengeModal: React.FC<TwoFactorChallengeModalProps> = (
             type="button"
             onClick={() => {
               setMethod('card');
+              try { localStorage.setItem(TWOFA_METHOD_KEY, 'card'); } catch {}
               setErrorMsg(null);
             }}
             className={`py-2 px-2.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition ${

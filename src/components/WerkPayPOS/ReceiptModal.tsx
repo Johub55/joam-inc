@@ -2,50 +2,56 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { showToast } from '../../services/appToast';
-import {
-  RECEIPT_SIZE_PRESETS,
-  receiptPrinter,
-  ThermalPrinterConnectionInfo
-} from '../../services/receiptPrinter';
-import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock } from 'lucide-react';
+import { RECEIPT_SIZE_PRESETS, receiptPrinter } from '../../services/receiptPrinter';
+import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock, Wifi } from 'lucide-react';
 
 export const ReceiptModal: React.FC = () => {
-  const { activeReceiptOrder, setActiveReceiptOrder, setTrackedOrderNo, receiptPrinterConfig } = useApp();
-  const [printerInfo, setPrinterInfo] = useState<ThermalPrinterConnectionInfo>(() =>
-    receiptPrinter.getConnectionInfo()
-  );
+  const {
+    activeReceiptOrder,
+    setActiveReceiptOrder,
+    setTrackedOrderNo,
+    receiptPrinterConfig,
+    currentPosUser,
+    printerConnectionInfo,
+    activePrinterHost,
+    canAccountPrint,
+    printOrderSmart,
+    scanAndSyncPrinterHost,
+    deviceId
+  } = useApp();
+
+  const isJoas = currentPosUser?.username?.trim().toLowerCase() === 'joas';
   const [printerBusy, setPrinterBusy] = useState<boolean>(false);
   const lastAutoPrintedOrderRef = useRef<number | null>(null);
 
   const receiptSize = receiptPrinterConfig.receiptSize || '80mm';
   const preset = RECEIPT_SIZE_PRESETS[receiptSize] || RECEIPT_SIZE_PRESETS['80mm'];
   const caps = receiptPrinter.getCapabilities();
+  const receiptStyle = receiptPrinterConfig.receiptStyle || 'compact';
+  const isUltra = receiptStyle === 'ultra_compact';
+  const isNormal = receiptStyle === 'normal';
   const isNarrow = receiptSize === '44mm';
   const isCompactRoll = receiptSize === '44mm' || receiptSize === '58mm';
   const isA4 = receiptSize === 'a4';
 
-  // Automatisch printen zodra bestelling in pop-up opent (indien ingeschakeld in Manager Instellingen)
+  const allowedToPrint = activeReceiptOrder
+    ? canAccountPrint(currentPosUser, activeReceiptOrder.paymentMethod)
+    : false;
+
   useEffect(() => {
     if (!activeReceiptOrder) return;
-    setPrinterInfo(receiptPrinter.getConnectionInfo());
-
-    if (!receiptPrinterConfig.autoPrintOnOrder) return;
+    if (!receiptPrinterConfig.autoPrintOnOrder || !allowedToPrint) return;
     if (lastAutoPrintedOrderRef.current === activeReceiptOrder.no) return;
     lastAutoPrintedOrderRef.current = activeReceiptOrder.no;
 
-    const conn = receiptPrinter.getConnectionInfo();
-    if ((receiptPrinterConfig.printMode === 'auto_escpos' || conn.connected) && conn.connected && !isA4) {
-      receiptPrinter
-        .printOrder(activeReceiptOrder, receiptSize, {
-          openCashDrawer: receiptPrinterConfig.openCashDrawer,
-          copies: receiptPrinterConfig.copies,
-          headerSubtitle: receiptPrinterConfig.headerSubtitle,
-          footerText: receiptPrinterConfig.footerText,
-          showCustomerInfo: receiptPrinterConfig.showCustomerInfo,
-          showPaymentDetails: receiptPrinterConfig.showPaymentDetails,
-        })
-        .then(() => {
-          showToast(`Bon #${activeReceiptOrder.no} (${preset.shortLabel}) automatisch geprint!`, 'success');
+    if (!isA4 && activePrinterHost) {
+      printOrderSmart(activeReceiptOrder)
+        .then((res) => {
+          if (res.success) {
+            showToast(res.message, 'success');
+          } else if (receiptPrinterConfig.printMode === 'browser') {
+            window.print();
+          }
         })
         .catch(() => {});
     } else if (receiptPrinterConfig.printMode === 'browser') {
@@ -56,9 +62,23 @@ export const ReceiptModal: React.FC = () => {
       }, 250);
       return () => window.clearTimeout(t);
     }
-  }, [activeReceiptOrder, receiptPrinterConfig, receiptSize, preset.shortLabel, isA4]);
+  }, [
+    activeReceiptOrder,
+    receiptPrinterConfig,
+    allowedToPrint,
+    activePrinterHost,
+    printOrderSmart,
+    isA4
+  ]);
 
   if (!activeReceiptOrder) return null;
+
+  const showHeader = receiptPrinterConfig.showHeader !== false;
+  const showFooter = receiptPrinterConfig.showFooter !== undefined ? receiptPrinterConfig.showFooter : isNormal;
+  const showOrderType = receiptPrinterConfig.showOrderType !== false;
+  const showItemNotes = receiptPrinterConfig.showItemNotes !== false;
+  const showCustomerInfo = receiptPrinterConfig.showCustomerInfo !== false;
+  const showPaymentDetails = receiptPrinterConfig.showPaymentDetails !== undefined ? receiptPrinterConfig.showPaymentDetails : isNormal;
 
   const handlePrintSystem = () => {
     window.print();
@@ -67,9 +87,12 @@ export const ReceiptModal: React.FC = () => {
   const handleConnectSerial = async () => {
     setPrinterBusy(true);
     try {
-      const info = await receiptPrinter.connectSerial(receiptPrinterConfig.baudRate || 9600);
-      setPrinterInfo(info);
-      showToast(`Bonprinter verbonden (${info.deviceName})`, 'success');
+      const info = await receiptPrinter.connectSerial(receiptPrinterConfig.baudRate || 9600, {
+        dataBits: receiptPrinterConfig.serialDataBits || 8,
+        flowControl: receiptPrinterConfig.serialFlowControl || 'none'
+      });
+      await scanAndSyncPrinterHost(false);
+      showToast(`USB-Serieel verbonden (${info.deviceName})`, 'success');
     } catch (e: any) {
       if (!String(e?.message || '').toLowerCase().includes('no port selected')) {
         showToast(e?.message || 'Kon USB-Serieel printer niet verbinden.', 'error');
@@ -83,7 +106,7 @@ export const ReceiptModal: React.FC = () => {
     setPrinterBusy(true);
     try {
       const info = await receiptPrinter.connectUsb();
-      setPrinterInfo(info);
+      await scanAndSyncPrinterHost(false);
       showToast(`USB Bonprinter verbonden (${info.deviceName})`, 'success');
     } catch (e: any) {
       if (!String(e?.message || '').toLowerCase().includes('no device selected')) {
@@ -98,7 +121,7 @@ export const ReceiptModal: React.FC = () => {
     setPrinterBusy(true);
     try {
       const info = await receiptPrinter.connectBle();
-      setPrinterInfo(info);
+      await scanAndSyncPrinterHost(false);
       showToast(`Bluetooth Bonprinter verbonden (${info.deviceName})`, 'success');
     } catch (e: any) {
       if (!String(e?.message || '').toLowerCase().includes('cancelled')) {
@@ -111,24 +134,23 @@ export const ReceiptModal: React.FC = () => {
 
   const handleDisconnectPrinter = async () => {
     await receiptPrinter.disconnect();
-    setPrinterInfo(receiptPrinter.getConnectionInfo());
+    await scanAndSyncPrinterHost(false);
     showToast('Bonprinter losgekoppeld.', 'info');
   };
 
-  const handleEscPosPrint = async () => {
+  const handleSmartPrint = async () => {
     setPrinterBusy(true);
     try {
-      await receiptPrinter.printOrder(activeReceiptOrder, receiptSize, {
-        openCashDrawer: receiptPrinterConfig.openCashDrawer,
-        copies: receiptPrinterConfig.copies,
-        headerSubtitle: receiptPrinterConfig.headerSubtitle,
-        footerText: receiptPrinterConfig.footerText,
-        showCustomerInfo: receiptPrinterConfig.showCustomerInfo,
-        showPaymentDetails: receiptPrinterConfig.showPaymentDetails,
-      });
-      showToast(`Bon #${activeReceiptOrder.no} (${preset.shortLabel}) direct geprint!`, 'success');
+      const res = await printOrderSmart(activeReceiptOrder);
+      if (res.success) {
+        showToast(res.message, 'success');
+      } else if (res.mode === 'blocked') {
+        showToast(res.message, 'warning');
+      } else {
+        showToast(res.message, 'info');
+      }
     } catch (e: any) {
-      showToast(e?.message || 'Direct ESC/POS printen mislukt.', 'error');
+      showToast(e?.message || 'Printen mislukt.', 'error');
     } finally {
       setPrinterBusy(false);
     }
@@ -140,9 +162,11 @@ export const ReceiptModal: React.FC = () => {
     setTrackedOrderNo(num);
   };
 
+  const isRemoteHost = Boolean(activePrinterHost && activePrinterHost.deviceId !== deviceId);
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <style>{`@page { size: ${preset.pageCssSize}; margin: ${isA4 ? '12mm' : '2mm'}; }`}</style>
+      <style>{`@page { size: ${preset.pageCssSize}; margin: ${isA4 ? '12mm' : '1mm'}; }`}</style>
 
       <div
         className={`bg-slate-900 border border-slate-700 rounded-3xl w-full ${
@@ -164,27 +188,32 @@ export const ReceiptModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Read-only Global Printer Profile Bar (Beheerd via Manager Instellingen) */}
-        <div className="no-print px-4 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px] flex-wrap">
-          <span className="font-bold text-slate-300 flex items-center gap-1.5">
-            <Receipt className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Formaat: <strong className="text-cyan-300">{preset.shortLabel}</strong></span>
-            <span className="text-slate-600">·</span>
-            <span className="text-slate-400">{receiptPrinterConfig.copies || 1}× kopie</span>
-            {receiptPrinterConfig.openCashDrawer && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-emerald-400 font-bold">Kassalade open</span>
-              </>
-            )}
-          </span>
-          <span className="text-[10px] text-slate-400 flex items-center gap-1 font-semibold">
-            <Lock className="w-3 h-3 text-amber-400" />
-            <span>Ingesteld in Manager</span>
-          </span>
-        </div>
+        {/* Joas Read-only Profile Bar */}
+        {isJoas && (
+          <div className="no-print px-4 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px] flex-wrap">
+            <span className="font-bold text-slate-300 flex items-center gap-1.5">
+              <Receipt className="w-3.5 h-3.5 text-cyan-400" />
+              <span>
+                {preset.shortLabel} · {isUltra ? 'Extra Kort' : isNormal ? 'Uitgebreid' : 'Compact'}
+              </span>
+              {activePrinterHost && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-emerald-400 font-bold flex items-center gap-1">
+                    <Wifi className="w-3 h-3" />
+                    {isRemoteHost ? activePrinterHost.deviceLabel : 'Lokaal verbonden'}
+                  </span>
+                </>
+              )}
+            </span>
+            <span className="text-[10px] text-slate-400 flex items-center gap-1 font-semibold">
+              <Lock className="w-3 h-3 text-amber-400" />
+              <span>Alleen Joas</span>
+            </span>
+          </div>
+        )}
 
-        {/* Live Paper Preview Container */}
+        {/* Live Paper Preview */}
         <div className="flex-1 overflow-y-auto bg-slate-800/40 p-3 sm:p-4 flex justify-center">
           <div
             style={
@@ -194,62 +223,80 @@ export const ReceiptModal: React.FC = () => {
               } as React.CSSProperties
             }
             className={`printable-receipt-sheet w-full bg-white text-slate-900 font-mono shadow-xl select-text rounded-lg ${
-              isNarrow
-                ? 'p-2.5 text-[10px] leading-snug'
+              isUltra || isNarrow
+                ? 'p-2.5 text-[10px] leading-tight'
                 : isCompactRoll
-                ? 'p-3.5 text-[11px] leading-snug'
+                ? 'p-3 text-[11px] leading-snug'
                 : isA4
                 ? 'p-7 text-sm leading-relaxed'
-                : 'p-5 text-xs'
+                : 'p-4 text-xs leading-snug'
             }`}
           >
-            <div className="text-center pb-3 border-b-2 border-dashed border-slate-300">
-              <div
-                className={`${
-                  isNarrow ? 'w-6 h-6 text-sm' : isA4 ? 'w-11 h-11 text-2xl' : 'w-8 h-8 text-xl'
-                } mx-auto rounded-lg bg-amber-400 font-black text-slate-950 flex items-center justify-center mb-1`}
-              >
-                W
-              </div>
-              <h2 className={`font-extrabold tracking-wider uppercase ${isA4 ? 'text-lg' : isNarrow ? 'text-xs' : 'text-sm'}`}>
-                {activeReceiptOrder.paymentMeta?.brandName || 'WERKDONALDS'}
-              </h2>
-              <p className={`${isA4 ? 'text-xs' : 'text-[10px]'} text-slate-500`}>
-                {receiptPrinterConfig.headerSubtitle || 'Filiaal #1 · Kassa Systeem'}
-              </p>
-              <p className={`${isA4 ? 'text-xs' : 'text-[10px]'} text-slate-500`}>
-                {activeReceiptOrder.time} · {new Date().toLocaleDateString('nl-NL')}
-              </p>
-            </div>
+            {isUltra ? (
+              showHeader && (
+                <div className="pb-1.5 border-b border-dashed border-slate-400 flex items-center justify-between font-black gap-1">
+                  <span className="uppercase">
+                    {(activeReceiptOrder.paymentMeta?.brandName || 'WERKDONALDS').slice(0, 14)} #{activeReceiptOrder.no}
+                  </span>
+                  <span className="text-[10px] font-bold">
+                    {showOrderType
+                      ? activeReceiptOrder.orderType === 'dine_in'
+                        ? 'OPETEN'
+                        : activeReceiptOrder.orderType === 'delivery'
+                        ? 'BEZORG'
+                        : 'MEENEMEN'
+                      : activeReceiptOrder.time}
+                  </span>
+                </div>
+              )
+            ) : (
+              <>
+                {showHeader && (
+                  <div className="text-center pb-2 border-b border-dashed border-slate-300">
+                    <h2 className={`font-extrabold tracking-wider uppercase ${isA4 ? 'text-lg' : isNarrow ? 'text-xs' : 'text-sm'}`}>
+                      {activeReceiptOrder.paymentMeta?.brandName || 'WERKDONALDS'}
+                    </h2>
+                    {isNormal && receiptPrinterConfig.headerSubtitle && (
+                      <p className="text-[10px] text-slate-500">{receiptPrinterConfig.headerSubtitle}</p>
+                    )}
+                    <p className="text-[10px] text-slate-500">
+                      {activeReceiptOrder.time} · {new Date().toLocaleDateString('nl-NL')}
+                    </p>
+                  </div>
+                )}
 
-            <div className="py-2.5 border-b-2 border-dashed border-slate-300 flex justify-between items-center font-bold gap-1 flex-wrap">
-              <span className={`${isA4 ? 'text-base' : isNarrow ? 'text-xs' : 'text-sm'} text-slate-950`}>
-                BON #{activeReceiptOrder.no}
-              </span>
-              <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 border border-slate-200">
-                {activeReceiptOrder.orderType === 'dine_in'
-                  ? '🍽️ Opeten'
-                  : activeReceiptOrder.orderType === 'delivery'
-                  ? '🛵 Bezorg'
-                  : '🛍️ Meenemen'}
-              </span>
-            </div>
+                <div className="py-1.5 border-b border-dashed border-slate-300 flex justify-between items-center font-bold gap-1 flex-wrap">
+                  <span className={`${isA4 ? 'text-base' : isNarrow ? 'text-xs' : 'text-sm'} text-slate-950`}>
+                    BON #{activeReceiptOrder.no}
+                  </span>
+                  {showOrderType && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 border border-slate-200">
+                      {activeReceiptOrder.orderType === 'dine_in'
+                        ? 'Opeten'
+                        : activeReceiptOrder.orderType === 'delivery'
+                        ? 'Bezorg'
+                        : 'Meenemen'}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
 
-            {receiptPrinterConfig.showCustomerInfo !== false && activeReceiptOrder.identifier && (
-              <div className="py-1 text-[11px] text-slate-600">
-                Klant/Tafel: <strong className="text-slate-950">{activeReceiptOrder.identifier}</strong>
+            {showCustomerInfo && activeReceiptOrder.identifier && (
+              <div className="py-1 text-[10px] text-slate-700">
+                Klant: <strong className="text-slate-950">{activeReceiptOrder.identifier}</strong>
               </div>
             )}
 
             {/* Items */}
-            <div className="py-2.5 space-y-1.5 border-b-2 border-dashed border-slate-300">
+            <div className={`${isUltra ? 'py-1.5 space-y-0.5' : 'py-2 space-y-1'} border-b border-dashed border-slate-300`}>
               {activeReceiptOrder.items.map((item, idx) => (
-                <div key={idx} className="space-y-0.5">
+                <div key={idx}>
                   <div className="flex justify-between font-bold gap-2">
-                    <span className="break-words">{item.qty}× {item.name}</span>
+                    <span className="break-words">{item.qty}x {item.name}</span>
                     <span className="shrink-0">{euro(item.price * item.qty)}</span>
                   </div>
-                  {item.itemNote && (
+                  {showItemNotes && item.itemNote && (
                     <div className="text-[10px] text-slate-500 pl-2 italic break-words">
                       ↳ {item.itemNote}
                     </div>
@@ -258,75 +305,77 @@ export const ReceiptModal: React.FC = () => {
               ))}
             </div>
 
-            {/* Breakdown */}
-            <div className="py-2.5 space-y-1">
+            {/* Total */}
+            <div className={isUltra ? 'pt-1.5 space-y-0.5' : 'py-2 space-y-1'}>
               {activeReceiptOrder.discount > 0 && (
                 <div className="flex justify-between text-rose-600 font-bold">
-                  <span>Korting:</span>
-                  <span>- {euro(activeReceiptOrder.discount)}</span>
+                  <span>Korting</span>
+                  <span>-{euro(activeReceiptOrder.discount)}</span>
                 </div>
               )}
-              <div className={`flex justify-between font-black pt-1 border-t border-slate-200 ${isA4 ? 'text-lg' : isNarrow ? 'text-xs' : 'text-sm'}`}>
-                <span>TOTAAL:</span>
+              <div className={`flex justify-between font-black ${isUltra ? 'text-xs' : isA4 ? 'text-lg' : 'text-sm'}`}>
+                <span>TOTAAL</span>
                 <span>{euro(activeReceiptOrder.total)}</span>
               </div>
             </div>
 
-            {/* Payment Method Details */}
-            <div className="pt-2 border-t border-slate-200 text-[10px] text-slate-600 space-y-0.5">
-              {receiptPrinterConfig.showPaymentDetails !== false && (
-                <>
+            {showPaymentDetails && (
+              <div className="pt-1.5 border-t border-slate-200 text-[10px] text-slate-600 space-y-0.5">
+                <div className="flex justify-between gap-2">
+                  <span>Betaald:</span>
+                  <strong className="uppercase text-slate-900">
+                    {activeReceiptOrder.paymentMethod === 'workpay'
+                      ? 'WerkPay'
+                      : activeReceiptOrder.paymentMethod === 'cash'
+                      ? 'Contant'
+                      : 'Cadeaubon'}
+                  </strong>
+                </div>
+                {activeReceiptOrder.paymentMeta?.account && (
                   <div className="flex justify-between gap-2">
-                    <span>Betaald via:</span>
-                    <strong className="uppercase text-slate-900">
-                      {activeReceiptOrder.paymentMethod === 'workpay'
-                        ? '💳 WerkPay Bank'
-                        : activeReceiptOrder.paymentMethod === 'cash'
-                        ? '💵 Contant'
-                        : '🎁 Cadeaubon'}
-                    </strong>
+                    <span>Rekening:</span>
+                    <span>@{activeReceiptOrder.paymentMeta.account}</span>
                   </div>
-                  {activeReceiptOrder.paymentMeta?.account && (
-                    <div className="flex justify-between gap-2">
-                      <span>WerkPay Rekening:</span>
-                      <span>@{activeReceiptOrder.paymentMeta.account}</span>
-                    </div>
-                  )}
-                  {activeReceiptOrder.paymentMeta?.balance_after !== undefined && (
-                    <div className="flex justify-between gap-2">
-                      <span>Nieuw Saldo:</span>
-                      <span>{euro(activeReceiptOrder.paymentMeta.balance_after)}</span>
-                    </div>
-                  )}
-                  {activeReceiptOrder.paymentMeta?.change > 0 && (
-                    <div className="flex justify-between gap-2">
-                      <span>Wisselgeld:</span>
-                      <span>{euro(activeReceiptOrder.paymentMeta.change)}</span>
-                    </div>
-                  )}
-                </>
-              )}
-              <div className="text-center pt-2 text-[10px] text-slate-400">
-                {receiptPrinterConfig.footerText || `Bedankt bij ${activeReceiptOrder.paymentMeta?.brandName || 'Werkdonalds'}!`} ({preset.shortLabel})
+                )}
+                {activeReceiptOrder.paymentMeta?.balance_after !== undefined && (
+                  <div className="flex justify-between gap-2">
+                    <span>Saldo:</span>
+                    <span>{euro(activeReceiptOrder.paymentMeta.balance_after)}</span>
+                  </div>
+                )}
+                {activeReceiptOrder.paymentMeta?.change > 0 && (
+                  <div className="flex justify-between gap-2">
+                    <span>Wisselgeld:</span>
+                    <span>{euro(activeReceiptOrder.paymentMeta.change)}</span>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+
+            {showFooter && receiptPrinterConfig.footerText && (
+              <div className="text-center pt-1.5 border-t border-dashed border-slate-300 mt-1.5 text-[10px] text-slate-500">
+                {receiptPrinterConfig.footerText}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Printer Action Bar */}
+        {/* Action Bar */}
         <div className="no-print p-3.5 sm:p-4 bg-slate-950 border-t border-slate-800 space-y-2.5 text-xs">
-          {!isA4 && (
+          {isJoas && !isA4 && (
             <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 font-bold text-[11px]">
-                  <Zap className={`w-3.5 h-3.5 ${printerInfo.connected ? 'text-emerald-400' : 'text-slate-400'}`} />
-                  <span className={printerInfo.connected ? 'text-emerald-300' : 'text-slate-300'}>
-                    {printerInfo.connected
-                      ? `Verbonden: ${printerInfo.deviceName}`
-                      : `Printer koppelen (${receiptPrinterConfig.baudRate || 9600} baud)`}
+                  <Zap className={`w-3.5 h-3.5 ${printerConnectionInfo.connected ? 'text-emerald-400' : activePrinterHost ? 'text-cyan-400' : 'text-slate-400'}`} />
+                  <span className={printerConnectionInfo.connected ? 'text-emerald-300' : activePrinterHost ? 'text-cyan-300' : 'text-slate-300'}>
+                    {printerConnectionInfo.connected
+                      ? `Lokaal: ${printerConnectionInfo.deviceName}`
+                      : activePrinterHost
+                      ? `Printer gevonden op: ${activePrinterHost.deviceLabel}`
+                      : `USB-Serieel (${receiptPrinterConfig.baudRate || 9600} baud)`}
                   </span>
                 </div>
-                {printerInfo.connected && (
+                {printerConnectionInfo.connected && (
                   <button
                     type="button"
                     onClick={handleDisconnectPrinter}
@@ -337,17 +386,17 @@ export const ReceiptModal: React.FC = () => {
                 )}
               </div>
 
-              {!printerInfo.connected && (
+              {!printerConnectionInfo.connected && (
                 <div className="flex flex-wrap gap-1.5">
                   {caps.hasWebSerial && (
                     <button
                       type="button"
                       disabled={printerBusy}
                       onClick={handleConnectSerial}
-                      className="flex-1 min-w-[90px] py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] flex items-center justify-center gap-1"
+                      className="flex-1 min-w-[100px] py-1.5 px-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-bold text-[11px] flex items-center justify-center gap-1"
                     >
                       <Cable className="w-3 h-3 text-cyan-400" />
-                      <span>USB-Serieel</span>
+                      <span>USB-Serieel Koppelen</span>
                     </button>
                   )}
                   {caps.hasWebUsb && (
@@ -355,7 +404,7 @@ export const ReceiptModal: React.FC = () => {
                       type="button"
                       disabled={printerBusy}
                       onClick={handleConnectUsb}
-                      className="flex-1 min-w-[85px] py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] flex items-center justify-center gap-1"
+                      className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] flex items-center justify-center gap-1"
                     >
                       <Usb className="w-3 h-3 text-emerald-400" />
                       <span>WebUSB</span>
@@ -366,19 +415,20 @@ export const ReceiptModal: React.FC = () => {
                       type="button"
                       disabled={printerBusy}
                       onClick={handleConnectBle}
-                      className="flex-1 min-w-[95px] py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] flex items-center justify-center gap-1"
+                      className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] flex items-center justify-center gap-1"
                     >
                       <Bluetooth className="w-3 h-3 text-blue-400" />
-                      <span>Bluetooth</span>
+                      <span>BT</span>
                     </button>
-                  )}
-                  {!caps.hasWebSerial && !caps.hasWebUsb && !caps.hasWebBluetooth && (
-                    <span className="text-[10px] text-slate-400">
-                      Gebruik Systeem Print / PDF hieronder. Instellingen wijzigen kan in Manager → Instellingen.
-                    </span>
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {!allowedToPrint && (
+            <div className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-400 text-center">
+              Bon printen is uitgeschakeld voor dit account.
             </div>
           )}
 
@@ -388,29 +438,31 @@ export const ReceiptModal: React.FC = () => {
             className="w-full py-2.5 rounded-xl text-xs font-black bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center gap-1.5 transition shadow"
           >
             <Clock className="w-4 h-4" />
-            <span>🔔 Volg Bereiding Live Status (Pop-up)</span>
+            <span>Bestelling volgen</span>
           </button>
 
           <div className="flex gap-2">
-            {printerInfo.connected && !isA4 && (
+            {(allowedToPrint || isJoas) && activePrinterHost && !isA4 && (
               <button
                 type="button"
                 disabled={printerBusy}
-                onClick={handleEscPosPrint}
+                onClick={handleSmartPrint}
                 className="flex-1 py-2 rounded-xl text-xs font-black bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center gap-1.5 transition"
               >
                 <Zap className="w-4 h-4" />
-                <span>Direct Printen ({preset.shortLabel})</span>
+                <span>{isRemoteHost ? 'Naar bonprinter' : 'Direct printen'}</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={handlePrintSystem}
-              className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center gap-1.5 transition"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Systeem Print ({preset.shortLabel})</span>
-            </button>
+            {(allowedToPrint || isJoas) && (
+              <button
+                type="button"
+                onClick={handlePrintSystem}
+                className="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center gap-1.5 transition"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Printen</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveReceiptOrder(null)}

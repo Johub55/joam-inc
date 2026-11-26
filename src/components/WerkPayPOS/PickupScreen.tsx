@@ -420,10 +420,11 @@ export const PickupScreen: React.FC = () => {
   const [diagnostics, setDiagnostics] = useState<AudioDiagnosticStatus>(() => AudioFX.getDiagnostics());
 
   const isKoekploeg = activeBrand === 'koekploeg';
-  const brandTitle = customBranding.useCustomBranding ? customBranding.storeName : (isKoekploeg ? 'De Koekploeg' : 'Werkdonalds');
-  const brandEmoji = customBranding.useCustomBranding ? customBranding.logoEmoji : (isKoekploeg ? '🧇' : '🍔');
-  const brandTagline = customBranding.useCustomBranding ? customBranding.tagline : (isKoekploeg ? 'Vers Bereid • Snelle Service' : 'Vers Bereid • Snelle Kassa & Keuken');
-  const brandGradient = customBranding.useCustomBranding ? customBranding.headerGradient : (isKoekploeg ? 'from-amber-600 to-amber-400' : 'from-blue-700 to-blue-500');
+  const hasCustomBrand = Boolean(customBranding.useCustomBranding || customBranding.realRestaurantMode);
+  const brandTitle = hasCustomBrand ? customBranding.storeName : (isKoekploeg ? 'De Koekploeg' : 'Werkdonalds');
+  const brandEmoji = hasCustomBrand ? customBranding.logoEmoji : (isKoekploeg ? '🧇' : '🍔');
+  const brandTagline = hasCustomBrand ? customBranding.tagline : (isKoekploeg ? 'Vers Bereid • Snelle Service' : 'Vers Bereid • Snelle Kassa & Keuken');
+  const brandGradient = hasCustomBrand ? customBranding.headerGradient : (isKoekploeg ? 'from-amber-600 to-amber-400' : 'from-blue-700 to-blue-500');
 
   // Real-time clock for fastfood TV screen
   useEffect(() => {
@@ -1272,7 +1273,7 @@ export const PickupScreen: React.FC = () => {
                       <span className="text-xl animate-bounce">🔥</span>
                       <div>
                         <span className="text-[10px] font-black uppercase tracking-wider block opacity-90">DAGDEAL / PROMO van de DAG</span>
-                        <span className="text-xs font-black block">🍔 Werkdonalds Super Deal Menu + Vers Gekoelde Drank</span>
+                        <span className="text-xs font-black block">{hasCustomBrand ? `${brandEmoji} ${brandTitle} Special Deal` : '🍔 Werkdonalds Super Deal Menu + Vers Gekoelde Drank'}</span>
                       </div>
                     </div>
                     <span className="bg-amber-400 text-slate-950 font-mono font-black text-xs px-2.5 py-1 rounded-xl shadow">
@@ -1283,7 +1284,7 @@ export const PickupScreen: React.FC = () => {
 
                 <div className="pb-2.5 border-b border-slate-800 flex items-center justify-between shrink-0 mb-3">
                   <div className="flex items-center gap-2">
-                    <span className="text-xl">🍔</span>
+                    <span className="text-xl">{brandEmoji}</span>
                     <div>
                       <h3 className={`text-lg font-black uppercase tracking-tight ${
                         clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-widest' : 'text-amber-400'
@@ -1302,75 +1303,84 @@ export const PickupScreen: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="flex-1 grid grid-cols-2 gap-4 overflow-hidden">
-                  {/* Category Column 1: Burgers & Snacks */}
-                  <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden ${
-                    clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
-                  }`}>
-                    <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 flex items-center justify-between ${
-                      clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
-                    }`}>
-                      <span>🍔 Burgers &amp; Snacks</span>
-                    </h4>
-                    <AutoScrollingColumn className="flex-1 space-y-2.5">
-                      {products.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Snack') || p.cat.includes('Meal'))).map(p => (
-                        <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
-                          <div className="min-w-0">
-                            <p className={`text-xs font-bold truncate ${
-                              !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
-                            }`}>
-                              {p.emoji || '🍔'} {p.name}
-                            </p>
-                            {!p.inStock ? (
-                              <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
-                                TIJDELIJK UITVERKOCHT
-                              </span>
-                            ) : (
-                              <span className={`text-[9px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>Vers bereid</span>
-                            )}
-                          </div>
-                          <span className={`font-mono text-xs font-black shrink-0 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
-                            €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
-                          </span>
-                        </div>
-                      ))}
-                    </AutoScrollingColumn>
-                  </div>
+                {(() => {
+                  const splitCol1 = customBranding.realRestaurantMode
+                    ? brandProducts.slice(0, Math.ceil(brandProducts.length / 2))
+                    : products.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Snack') || p.cat.includes('Meal')));
+                  const splitCol2 = customBranding.realRestaurantMode
+                    ? brandProducts.slice(Math.ceil(brandProducts.length / 2))
+                    : products.filter(p => p.id >= 200 || p.cat.includes('Friet') || p.cat.includes('Drank') || p.cat.includes('Dessert'));
 
-                  {/* Category Column 2: Frites, Dranken & Koekploeg */}
-                  <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden ${
-                    clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
-                  }`}>
-                    <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 flex items-center justify-between ${
-                      clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
-                    }`}>
-                      <span>🥤 Frites &amp; Dranken</span>
-                    </h4>
-                    <AutoScrollingColumn className="flex-1 space-y-2.5">
-                      {products.filter(p => p.id >= 200 || p.cat.includes('Friet') || p.cat.includes('Drank') || p.cat.includes('Dessert')).map(p => (
-                        <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
-                          <div className="min-w-0">
-                            <p className={`text-xs font-bold truncate ${
-                              !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
-                            }`}>
-                              {p.emoji || '🥤'} {p.name}
-                            </p>
-                            {!p.inStock ? (
-                              <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
-                                TIJDELIJK UITVERKOCHT
+                  return (
+                    <div className="flex-1 grid grid-cols-2 gap-4 overflow-hidden">
+                      <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden ${
+                        clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
+                      }`}>
+                        <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 flex items-center justify-between ${
+                          clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
+                        }`}>
+                          <span>{customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 1)` : '🍔 Burgers & Snacks'}</span>
+                        </h4>
+                        <AutoScrollingColumn className="flex-1 space-y-2.5">
+                          {splitCol1.map(p => (
+                            <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
+                              <div className="min-w-0">
+                                <p className={`text-xs font-bold truncate ${
+                                  !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
+                                }`}>
+                                  {p.emoji || brandEmoji} {p.name}
+                                </p>
+                                {!p.inStock ? (
+                                  <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
+                                    UITVERKOCHT
+                                  </span>
+                                ) : (
+                                  <span className={`text-[9px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>{p.cat || 'Vers bereid'}</span>
+                                )}
+                              </div>
+                              <span className={`font-mono text-xs font-black shrink-0 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
                               </span>
-                            ) : (
-                              <span className={`text-[9px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>Vers gekoeld</span>
-                            )}
-                          </div>
-                          <span className={`font-mono text-xs font-black shrink-0 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
-                            €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
-                          </span>
-                        </div>
-                      ))}
-                    </AutoScrollingColumn>
-                  </div>
-                </div>
+                            </div>
+                          ))}
+                        </AutoScrollingColumn>
+                      </div>
+
+                      <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden ${
+                        clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
+                      }`}>
+                        <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 flex items-center justify-between ${
+                          clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
+                        }`}>
+                          <span>{customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 2)` : '🥤 Frites & Dranken'}</span>
+                        </h4>
+                        <AutoScrollingColumn className="flex-1 space-y-2.5">
+                          {splitCol2.map(p => (
+                            <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
+                              <div className="min-w-0">
+                                <p className={`text-xs font-bold truncate ${
+                                  !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
+                                }`}>
+                                  {p.emoji || brandEmoji} {p.name}
+                                </p>
+                                {!p.inStock ? (
+                                  <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
+                                    UITVERKOCHT
+                                  </span>
+                                ) : (
+                                  <span className={`text-[9px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>{p.cat || 'Vers bereid'}</span>
+                                )}
+                              </div>
+                              <span className={`font-mono text-xs font-black shrink-0 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
+                              </span>
+                            </div>
+                          ))}
+                        </AutoScrollingColumn>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
               )}
 
@@ -1612,43 +1622,47 @@ export const PickupScreen: React.FC = () => {
             }`}
           >
             {(() => {
+            const customCats = Array.from(new Set(brandProducts.filter(p => p.inStock).map(p => p.cat || 'Menu')));
             const allInStock = products.filter(p => p.inStock);
 
-            const col1Items = allInStock.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Meal') || p.cat.includes('Voordeel')));
-            const col2Items = allInStock.filter(p => p.id < 200 && (p.cat.includes('Snack') || p.cat.includes('Friet') || p.cat.includes('Saus') || p.cat.includes('Dip')));
-            const col3Items = allInStock.filter(p => p.id < 200 && (p.cat.includes('Drank') || p.cat.includes('Dessert') || p.cat.includes('IJs') || p.cat.includes('Koffie')));
-            const col4Items = allInStock.filter(p => p.id >= 200);
-
-            const columns = [
-              {
-                brand: "🍔 WERKDONALDS",
-                title: "Burgers & Wraps",
-                icon: "🍔",
-                items: col1Items,
-                brandColor: "border-red-500/30 text-red-400 bg-red-950/20"
-              },
-              {
-                brand: "🍟 WERKDONALDS",
-                title: "Snacks, Frites & Dips",
-                icon: "🍟",
-                items: col2Items,
-                brandColor: "border-amber-500/30 text-amber-400 bg-amber-950/20"
-              },
-              {
-                brand: "🥤 WERKDONALDS",
-                title: "Dranken & Desserts",
-                icon: "🍦",
-                items: col3Items,
-                brandColor: "border-sky-500/30 text-sky-400 bg-sky-950/20"
-              },
-              {
-                brand: "🧇 KOEKPLOEG",
-                title: "Koeken & Stroopwafels",
-                icon: "🧇",
-                items: col4Items,
-                brandColor: "border-amber-400/30 text-amber-300 bg-amber-950/30"
-              }
-            ];
+            const columns = customBranding.realRestaurantMode
+              ? (customCats.length > 0 ? customCats.slice(0, 4) : ['Menu']).map((catName, idx) => ({
+                  brand: `${brandEmoji} ${brandTitle.toUpperCase()}`,
+                  title: catName,
+                  icon: brandEmoji,
+                  items: brandProducts.filter(p => p.inStock && (p.cat || 'Menu') === catName),
+                  brandColor: idx % 2 === 0 ? 'border-emerald-500/30 text-emerald-300 bg-emerald-950/20' : 'border-amber-500/30 text-amber-300 bg-amber-950/20'
+                }))
+              : [
+                  {
+                    brand: "🍔 WERKDONALDS",
+                    title: "Burgers & Wraps",
+                    icon: "🍔",
+                    items: allInStock.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Meal') || p.cat.includes('Voordeel'))),
+                    brandColor: "border-red-500/30 text-red-400 bg-red-950/20"
+                  },
+                  {
+                    brand: "🍟 WERKDONALDS",
+                    title: "Snacks, Frites & Dips",
+                    icon: "🍟",
+                    items: allInStock.filter(p => p.id < 200 && (p.cat.includes('Snack') || p.cat.includes('Friet') || p.cat.includes('Saus') || p.cat.includes('Dip'))),
+                    brandColor: "border-amber-500/30 text-amber-400 bg-amber-950/20"
+                  },
+                  {
+                    brand: "🥤 WERKDONALDS",
+                    title: "Dranken & Desserts",
+                    icon: "🍦",
+                    items: allInStock.filter(p => p.id < 200 && (p.cat.includes('Drank') || p.cat.includes('Dessert') || p.cat.includes('IJs') || p.cat.includes('Koffie'))),
+                    brandColor: "border-sky-500/30 text-sky-400 bg-sky-950/20"
+                  },
+                  {
+                    brand: "🧇 KOEKPLOEG",
+                    title: "Koeken & Stroopwafels",
+                    icon: "🧇",
+                    items: allInStock.filter(p => p.id >= 200),
+                    brandColor: "border-amber-400/30 text-amber-300 bg-amber-950/30"
+                  }
+                ];
 
             return (
               <div className="h-full flex flex-col bg-slate-900/95 border border-slate-800 rounded-3xl p-5 shadow-2xl animate-in fade-in zoom-in-95 duration-200 overflow-hidden">
@@ -1669,9 +1683,11 @@ export const PickupScreen: React.FC = () => {
                     </div>
                     <div>
                       <h2 className="text-xl sm:text-2xl font-black text-amber-400 uppercase tracking-tight">
-                        📖 GEZAMENLIJKE MENUKAART
+                        📖 {customBranding.realRestaurantMode ? `${brandTitle.toUpperCase()} MENUKAART` : 'GEZAMENLIJKE MENUKAART'}
                       </h2>
-                      <p className="text-xs text-slate-400">Geniet van onze Werkdonalds &amp; Koekploeg specialiteiten</p>
+                      <p className="text-xs text-slate-400">
+                        {customBranding.realRestaurantMode ? brandTagline : 'Geniet van onze Werkdonalds & Koekploeg specialiteiten'}
+                      </p>
                     </div>
                   </div>
                   <span className="text-xs bg-slate-800 text-slate-300 px-3 py-1 rounded-full border border-slate-700 font-bold">

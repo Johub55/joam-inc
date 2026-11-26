@@ -8,7 +8,9 @@ import {
   Order,
   OrderStatus,
   PosUser,
-  Product
+  PrinterHostInfo,
+  Product,
+  RemotePrintJob
 } from '../types';
 import { ALL_DEFAULT_PRODUCTS } from './defaultProducts';
 import { LoyaltyCustomer } from './loyalty';
@@ -647,3 +649,98 @@ export async function getAllBankAccountsFromFirestore(): Promise<BankAccount[]> 
 export async function getPosSettingsFromFirestore(): Promise<Record<string, any> | null> {
   return await fsGetDoc('pos_settings', 'default');
 }
+
+export async function updatePrinterHostInHub(host: PrinterHostInfo): Promise<void> {
+  const safeDeviceId = sanitizeDocId(host.deviceId);
+  await fsSetDoc(
+    'pos_settings',
+    'printer_hub',
+    {
+      receipt_printer_config: {
+        hosts: {
+          [safeDeviceId]: sanitizeForFirestore({
+            ...host,
+            deviceId: safeDeviceId,
+            lastSeen: new Date().toISOString()
+          })
+        }
+      },
+      updated_at: new Date().toISOString()
+    },
+    { merge: true }
+  );
+}
+
+export async function enqueueRemotePrintJobInHub(job: RemotePrintJob): Promise<void> {
+  const safeJobId = sanitizeDocId(job.jobId);
+  const ref = doc(db, 'pos_settings', 'printer_hub');
+  await fsRunTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const existing = snap.exists() ? (snap.data() as Record<string, any>) : {};
+    const hub = (existing.receipt_printer_config && typeof existing.receipt_printer_config === 'object')
+      ? existing.receipt_printer_config
+      : {};
+    const prevJobs = (hub.printJobs && typeof hub.printJobs === 'object') ? hub.printJobs : {};
+
+    const now = Date.now();
+    const cleanedJobs: Record<string, any> = {};
+    for (const [k, v] of Object.entries(prevJobs)) {
+      if (v && typeof v === 'object' && typeof (v as any).createdAt === 'number' && now - (v as any).createdAt < 180000) {
+        cleanedJobs[k] = v;
+      }
+    }
+    cleanedJobs[safeJobId] = sanitizeForFirestore({
+      ...job,
+      jobId: safeJobId
+    });
+
+    tx.set(
+      ref,
+      sanitizeForFirestore({
+        ...existing,
+        receipt_printer_config: {
+          ...hub,
+          printJobs: cleanedJobs
+        },
+        updated_at: new Date().toISOString()
+      })
+    );
+  }, 'pos_settings/printer_hub');
+}
+
+export async function updateRemotePrintJobStatusInHub(
+  jobId: string,
+  patch: Partial<RemotePrintJob>
+): Promise<void> {
+  const safeJobId = sanitizeDocId(jobId);
+  const ref = doc(db, 'pos_settings', 'printer_hub');
+  await fsRunTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return;
+    const existing = snap.data() as Record<string, any>;
+    const hub = (existing.receipt_printer_config && typeof existing.receipt_printer_config === 'object')
+      ? existing.receipt_printer_config
+      : {};
+    const prevJobs = (hub.printJobs && typeof hub.printJobs === 'object') ? hub.printJobs : {};
+    if (!prevJobs[safeJobId]) return;
+
+    tx.set(
+      ref,
+      sanitizeForFirestore({
+        ...existing,
+        receipt_printer_config: {
+          ...hub,
+          printJobs: {
+            ...prevJobs,
+            [safeJobId]: {
+              ...prevJobs[safeJobId],
+              ...patch
+            }
+          }
+        },
+        updated_at: new Date().toISOString()
+      })
+    );
+  }, 'pos_settings/printer_hub');
+}
+

@@ -27,6 +27,7 @@ import { TerminalSelector } from './TerminalSelector';
 import { generateGiftCardCode } from '../../services/discountService';
 import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 import { AudioFX } from '../../services/audio';
+import { getProductPhoto } from '../../services/productImages';
 import { Order } from '../../types';
 import {
   CreditCard,
@@ -99,7 +100,9 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     authorizeCashStaffUser,
     orders,
     orderNo,
+    products,
     brandProducts,
+    activeBrand,
     bankAccounts,
     quickMoneyAccount,
     setActiveReceiptOrder,
@@ -811,19 +814,20 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     ).slice(0, 15);
   }, [bankAccounts, toolSearch]);
 
+  const hasCustomBrand = Boolean(customBranding && (customBranding.useCustomBranding || customBranding.realRestaurantMode));
   const qrDataPayload = useMemo(() => {
     return JSON.stringify({
       type: 'WERKPAY_PIN',
-      merchant: customBranding?.useCustomBranding ? customBranding.storeName : brandConfig.name,
+      merchant: hasCustomBrand ? customBranding.storeName : brandConfig.name,
       amount: finalTotal,
       ref: description.trim() || 'WerkPin Betaling',
       orderNo
     });
-  }, [finalTotal, description, orderNo, customBranding, brandConfig.name]);
+  }, [finalTotal, description, orderNo, customBranding, brandConfig.name, hasCustomBrand]);
 
   const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrDataPayload)}`;
 
-  const displayBrandName = (customBranding && customBranding.useCustomBranding)
+  const displayBrandName = hasCustomBrand
     ? customBranding.storeName
     : brandConfig.name;
 
@@ -896,11 +900,34 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
 
   const filteredQuickProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
+    const idQ = q.replace(/^#/, '');
+    if (q && !customBranding?.realRestaurantMode) {
+      const matches = products.filter(p =>
+        p.name.toLowerCase().includes(q) ||
+        p.cat.toLowerCase().includes(q) ||
+        String(p.brand || '').toLowerCase().includes(q) ||
+        (idQ.length > 0 && String(p.id).includes(idQ))
+      );
+      const isKp = activeBrand === 'koekploeg';
+      return [...matches]
+        .sort((a, b) => {
+          const aCur = isKp ? (a.brand === 'koekploeg' || a.id >= 200) : (a.brand !== 'koekploeg' && a.id < 200);
+          const bCur = isKp ? (b.brand === 'koekploeg' || b.id >= 200) : (b.brand !== 'koekploeg' && b.id < 200);
+          if (aCur && !bCur) return -1;
+          if (!aCur && bCur) return 1;
+          return a.id - b.id;
+        })
+        .slice(0, 24);
+    }
     const list = q
-      ? brandProducts.filter(p => p.name.toLowerCase().includes(q) || p.cat.toLowerCase().includes(q))
+      ? brandProducts.filter(p =>
+          p.name.toLowerCase().includes(q) ||
+          p.cat.toLowerCase().includes(q) ||
+          (idQ.length > 0 && String(p.id).includes(idQ))
+        )
       : brandProducts;
     return list.slice(0, 24);
-  }, [brandProducts, productSearch]);
+  }, [brandProducts, products, productSearch, customBranding?.realRestaurantMode, activeBrand]);
 
   const foundGiftCard = useMemo(() => {
     const clean = giftSearch.trim().toUpperCase();
@@ -1187,10 +1214,10 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                       type="text"
                       value={productSearch}
                       onChange={e => setProductSearch(e.target.value)}
-                      placeholder="Zoek gerecht (bijv. burger, friet, cola)..."
+                      placeholder={!customBranding?.realRestaurantMode ? "Zoek in Werkdonalds & Koekploeg..." : "Zoek gerecht..."}
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
                     />
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
                       {filteredQuickProducts.map(prod => {
                         const unitPrice = prod.onSale && prod.salePrice > 0 ? prod.salePrice : prod.price;
                         return (
@@ -1198,10 +1225,15 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             key={prod.id}
                             type="button"
                             onClick={() => handleQuickAddProduct(prod.name, unitPrice, prod.emoji)}
-                            className="p-2.5 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left flex items-center justify-between gap-1.5 transition active:scale-95"
+                            className="p-2 min-h-[46px] rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left flex items-center justify-between gap-1.5 transition active:scale-95"
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-base shrink-0">{prod.emoji}</span>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <img
+                                src={getProductPhoto(prod)}
+                                alt={prod.name}
+                                referrerPolicy="no-referrer"
+                                className="w-8 h-8 rounded-lg object-cover shrink-0 bg-slate-950"
+                              />
                               <span className="text-[11px] font-bold text-slate-200 truncate">{prod.name}</span>
                             </div>
                             <span className="text-[11px] font-mono font-black tabular-nums text-cyan-300 shrink-0">
@@ -1280,7 +1312,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                   >
                     <span className="flex items-center gap-2 font-bold text-slate-200">
                       <ChefHat className={`w-4 h-4 ${sendToKitchen ? 'text-amber-400' : 'text-slate-400'}`} />
-                      <span>Doorsturen naar Keuken &amp; Afhaalscherm</span>
+                      <span>Naar keuken</span>
                     </span>
                     <span className={`px-2 py-0.5 rounded-md text-[11px] font-black border ${
                       sendToKitchen
@@ -1496,7 +1528,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                 >
                   <RotateCcw className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>
-                    {baseAmount > 0 ? `Geld Terugboeken (${euro(baseAmount)})` : 'Los Bedrag Terugboeken op Pas'}
+                    {baseAmount > 0 ? `Terugboeken (${euro(baseAmount)})` : 'Terugboeken'}
                   </span>
                 </button>
                 <button
@@ -1508,7 +1540,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                   className="min-h-[44px] py-2.5 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition"
                 >
                   <History className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span>Eerdere Bon Terugbetalen</span>
+                  <span>Historie</span>
                 </button>
               </div>
             </div>
@@ -1571,7 +1603,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                     className="min-h-[40px] px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>+ Los Bedrag Terugboeken</span>
+                    <span>+ Terugboeken</span>
                   </button>
                 </div>
 
@@ -2837,7 +2869,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                         className="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-black text-sm shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2"
                       >
                         <Radio className="w-4 h-4" />
-                        <span>Activeer Pinapparaat voor Terugboeking</span>
+                        <span>Scan NFC pas</span>
                       </button>
                     </>
                   ) : (
@@ -2856,7 +2888,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                         onClick={handleCancelRefundPicoCloud}
                         className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs"
                       >
-                        Annuleer Terminal Verzoek
+                        Annuleren
                       </button>
                     </div>
                   )}
@@ -2923,7 +2955,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                     disabled={refundProcessing}
                     className="w-full py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-sm"
                   >
-                    {refundProcessing ? 'Verwerken...' : `Boek ${euro(baseAmount > 0 ? baseAmount : finalTotal)} Terug op Pas`}
+                    {refundProcessing ? 'Verwerken...' : 'Terugboeken'}
                   </button>
                 </form>
               )}
