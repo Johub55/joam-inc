@@ -93,6 +93,10 @@ export function toFirestoreProduct(p: Product): Record<string, any> {
     docData.recipeDescription = p.recipeDescription.slice(0, 1000);
   }
 
+  if (typeof p.imageUrl === 'string' && p.imageUrl.trim().length > 0) {
+    docData.imageUrl = p.imageUrl.trim().slice(0, 150000);
+  }
+
   return docData;
 }
 
@@ -133,7 +137,11 @@ export function fromFirestoreProduct(raw: any): Product {
         ? raw.recipeDescription
         : raw.recipe_description !== undefined
         ? raw.recipe_description
-        : defP?.recipeDescription
+        : defP?.recipeDescription,
+    imageUrl:
+      typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
+        ? raw.imageUrl.trim()
+        : defP?.imageUrl
   };
 }
 

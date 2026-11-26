@@ -57,7 +57,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'price', 'cat', 'inStock'])
         && data.keys().hasOnly([
           'id', 'name', 'price', 'salePrice', 'onSale', 'cat', 'emoji',
-          'inStock', 'options', 'brand', 'recipe', 'recipeDescription', 'updatedAt'
+          'inStock', 'options', 'brand', 'recipe', 'recipeDescription', 'imageUrl', 'updatedAt'
         ])
         && isNumRange(data.id, 0, 9999999999999)
         && isStrLen(data.name, 160)
@@ -71,6 +71,7 @@ service cloud.firestore {
         && (!('brand' in data) || (isStrLen(data.brand, 32) && data.brand in ['werkpay', 'koekploeg', 'both']))
         && (!('recipe' in data) || (data.recipe is list && data.recipe.size() <= 50 && (data.recipe.size() == 0 || data.recipe[0] is map)))
         && (!('recipeDescription' in data) || isStrLen(data.recipeDescription, 1000))
+        && (!('imageUrl' in data) || isStrLen(data.imageUrl, 150000))
         && (!('updatedAt' in data) || data.updatedAt is number);
     }
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { Product, ProductOption, Coupon, GiftCard, PosUser, ReceiptPrinterConfig } from '../../types';
@@ -6,7 +6,13 @@ import {
   RECEIPT_SIZE_LIST,
   receiptPrinter
 } from '../../services/receiptPrinter';
-import { FOOD_PHOTO_PRESETS, getProductPhoto } from '../../services/productImages';
+import {
+  FOOD_PHOTO_PRESETS,
+  getProductImagePresentation,
+  getProductPhoto,
+  isCustomProductPhotoUrl,
+  requestAiProductImage
+} from '../../services/productImages';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { LinkCardModal } from './LinkCardModal';
 import { UidManagerPanel } from './UidManagerPanel';
@@ -457,10 +463,22 @@ export const ManagerScreen: React.FC = () => {
   const [newProdBrand, setNewProdBrand] = useState<'werkpay' | 'koekploeg' | 'both'>('both');
   const [newProdRecipe, setNewProdRecipe] = useState<string>('');
   const [newProdImageUrl, setNewProdImageUrl] = useState<string>('');
+  const [newProdAutoAiPhoto, setNewProdAutoAiPhoto] = useState<boolean>(true);
+  const [generatingNewProdAi, setGeneratingNewProdAi] = useState<boolean>(false);
   const [newProdOptions, setNewProdOptions] = useState<ProductOption[]>([]);
 
   // Edit Product Modal State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [generatingEditProdAi, setGeneratingEditProdAi] = useState<boolean>(false);
+
+  // Batch AI Product Image Generator State
+  const [batchAiProgress, setBatchAiProgress] = useState<{
+    running: boolean;
+    done: number;
+    total: number;
+    currentName: string;
+  } | null>(null);
+  const batchAiAbortRef = useRef<boolean>(false);
 
   // New Gift Card State
   const [newGiftCode, setNewGiftCode] = useState<string>('');
@@ -616,13 +634,131 @@ export const ManagerScreen: React.FC = () => {
     link.click();
   };
 
-  const handleCreateProduct = (e: React.FormEvent) => {
+  const handleGenerateNewProductAiPhoto = async () => {
+    const cleanName = newProdName.trim();
+    if (!cleanName) {
+      showToast('Vul eerst een productnaam in om een AI-foto te maken.', 'warning');
+      return;
+    }
+    setGeneratingNewProdAi(true);
+    try {
+      const res = await requestAiProductImage({
+        name: cleanName,
+        cat: newProdCat.trim() || (isRealRestaurant ? 'Hoofdgerechten' : 'Burgers & Wraps'),
+        emoji: newProdEmoji || '🍔',
+        recipeDescription: newProdRecipe.trim(),
+        brand: isRealRestaurant ? 'real' : newProdBrand,
+      });
+      setNewProdImageUrl(res.imageUrl);
+      showToast(`Unieke AI-foto gemaakt voor ${cleanName}!`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'AI-foto maken mislukt.', 'error');
+    } finally {
+      setGeneratingNewProdAi(false);
+    }
+  };
+
+  const handleGenerateEditProductAiPhoto = async () => {
+    if (!editingProduct) return;
+    const cleanName = editingProduct.name.trim();
+    if (!cleanName) {
+      showToast('Productnaam ontbreekt.', 'warning');
+      return;
+    }
+    setGeneratingEditProdAi(true);
+    try {
+      const res = await requestAiProductImage({
+        name: cleanName,
+        cat: editingProduct.cat,
+        emoji: editingProduct.emoji,
+        recipeDescription: editingProduct.recipeDescription,
+        brand: isRealRestaurant ? 'real' : editingProduct.brand,
+      });
+      setEditingProduct(prev => (prev ? { ...prev, imageUrl: res.imageUrl } : null));
+      showToast(`Nieuwe AI-foto gemaakt voor ${cleanName}!`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'AI-foto maken mislukt.', 'error');
+    } finally {
+      setGeneratingEditProdAi(false);
+    }
+  };
+
+  const handleBatchGenerateAiPhotos = async (forceRegenerateAll: boolean = false) => {
+    const targets = forceRegenerateAll
+      ? activeMenuProducts
+      : activeMenuProducts.filter(p => !isCustomProductPhotoUrl(p.imageUrl));
+
+    if (targets.length === 0) {
+      showToast('Alle producten hebben al een eigen unieke foto!', 'info');
+      return;
+    }
+
+    batchAiAbortRef.current = false;
+    setBatchAiProgress({
+      running: true,
+      done: 0,
+      total: targets.length,
+      currentName: targets[0].name,
+    });
+
+    let successCount = 0;
+    let firstError: string | null = null;
+
+    for (let i = 0; i < targets.length; i++) {
+      if (batchAiAbortRef.current) break;
+      const prod = targets[i];
+      setBatchAiProgress({
+        running: true,
+        done: i,
+        total: targets.length,
+        currentName: prod.name,
+      });
+      try {
+        const res = await requestAiProductImage({
+          name: prod.name,
+          cat: prod.cat,
+          emoji: prod.emoji,
+          recipeDescription: prod.recipeDescription,
+          brand: isRealRestaurant ? 'real' : prod.brand,
+        });
+        await updateProduct({ ...prod, imageUrl: res.imageUrl });
+        successCount++;
+      } catch (err: any) {
+        firstError = firstError || err?.message || 'AI fout';
+        if (String(firstError).toLowerCase().includes('gemini_api_key')) {
+          break;
+        }
+      }
+      setBatchAiProgress({
+        running: true,
+        done: i + 1,
+        total: targets.length,
+        currentName: prod.name,
+      });
+      await new Promise(r => setTimeout(r, 250));
+    }
+
+    setBatchAiProgress(null);
+    if (firstError && successCount === 0) {
+      showToast(firstError, 'error');
+    } else if (batchAiAbortRef.current) {
+      showToast(`AI-foto genereren gestopt (${successCount} opgeslagen).`, 'info');
+    } else {
+      showToast(`${successCount} unieke AI-productfoto's opgeslagen!`, 'success');
+    }
+  };
+
+  const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     const pr = parseFloat(newProdPrice);
     if (!newProdName.trim() || isNaN(pr) || pr <= 0) {
       showToast('Vul geldige productgegevens in.', 'warning');
       return;
     }
+    const cleanName = newProdName.trim();
+    const cleanCat = newProdCat.trim() || (isRealRestaurant ? 'Hoofdgerechten' : 'Burgers & Wraps');
+    const cleanEmoji = newProdEmoji || '🍔';
+    const cleanRecipe = newProdRecipe.trim();
     const sale = parseFloat(newProdSalePrice) || 0;
     const cleanedOptions = newProdOptions
       .filter(opt => opt.name.trim())
@@ -635,17 +771,36 @@ export const ManagerScreen: React.FC = () => {
         }))
       }));
 
-    createProduct({
-      name: newProdName.trim(),
+    let finalImageUrl = newProdImageUrl.trim();
+    if (!finalImageUrl && newProdAutoAiPhoto) {
+      setGeneratingNewProdAi(true);
+      try {
+        const aiRes = await requestAiProductImage({
+          name: cleanName,
+          cat: cleanCat,
+          emoji: cleanEmoji,
+          recipeDescription: cleanRecipe,
+          brand: isRealRestaurant ? 'real' : newProdBrand,
+        });
+        finalImageUrl = aiRes.imageUrl;
+      } catch (err: any) {
+        showToast(err?.message || 'AI-foto kon niet automatisch gemaakt worden; standaardfoto gebruikt.', 'warning');
+      } finally {
+        setGeneratingNewProdAi(false);
+      }
+    }
+
+    await createProduct({
+      name: cleanName,
       price: pr,
       salePrice: sale,
       onSale: sale > 0,
-      cat: newProdCat.trim() || (isRealRestaurant ? 'Hoofdgerechten' : 'Burgers & Wraps'),
-      emoji: newProdEmoji || '🍔',
-      imageUrl: newProdImageUrl.trim() || undefined,
+      cat: cleanCat,
+      emoji: cleanEmoji,
+      imageUrl: finalImageUrl || undefined,
       inStock: true,
       brand: newProdBrand,
-      recipeDescription: newProdRecipe.trim() || undefined,
+      recipeDescription: cleanRecipe || undefined,
       options: cleanedOptions.length > 0 ? cleanedOptions : undefined
     });
     setNewProdName('');
@@ -654,7 +809,7 @@ export const ManagerScreen: React.FC = () => {
     setNewProdRecipe('');
     setNewProdImageUrl('');
     setNewProdOptions([]);
-    showToast(`Product ${newProdName} toegevoegd!`, 'success');
+    showToast(`Product ${cleanName} toegevoegd!`, 'success');
   };
 
   const handleSaveEditProduct = (e: React.FormEvent) => {
@@ -3883,31 +4038,74 @@ export const ManagerScreen: React.FC = () => {
                 : 'Prijzen, actieprijzen en productfoto&apos;s beheren.'}
             </p>
           </div>
-          {!isRealRestaurant && (
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {batchAiProgress ? (
               <button
+                type="button"
                 onClick={() => {
-                  if (confirm('Menulijst herstellen naar de standaard Werkdonalds & Koekploeg gerechten?')) {
-                    resetProductsToDefault();
-                  }
+                  batchAiAbortRef.current = true;
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-rose-600 hover:bg-rose-500 text-white"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Standaardlijst</span>
+                <X className="w-3.5 h-3.5" />
+                <span>Stop AI ({batchAiProgress.done}/{batchAiProgress.total})</span>
               </button>
+            ) : (
               <button
-                onClick={async () => {
-                  await syncProducts();
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20"
+                type="button"
+                onClick={() => handleBatchGenerateAiPhotos(false)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 text-white shadow-lg shadow-violet-600/20"
+                title="Laat AI voor elk product zonder eigen foto een unieke afbeelding maken"
               >
-                <Database className="w-3.5 h-3.5" />
-                <span>Syncen</span>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>AI Unieke Foto&apos;s Maken</span>
               </button>
-            </div>
-          )}
+            )}
+            {!isRealRestaurant && (
+              <>
+                <button
+                  onClick={() => {
+                    if (confirm('Menulijst herstellen naar de standaard Werkdonalds & Koekploeg gerechten?')) {
+                      resetProductsToDefault();
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Standaardlijst</span>
+                </button>
+                <button
+                  onClick={async () => {
+                    await syncProducts();
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>Syncen</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
+
+        {batchAiProgress && (
+          <div className="p-3 rounded-xl bg-violet-950/40 border border-violet-500/40 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-violet-200 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-fuchsia-400 animate-pulse" />
+                <span>AI genereert unieke foto: {batchAiProgress.currentName}</span>
+              </span>
+              <span className="font-mono font-bold text-violet-300">
+                {batchAiProgress.done} / {batchAiProgress.total}
+              </span>
+            </div>
+            <progress
+              value={batchAiProgress.done}
+              max={Math.max(1, batchAiProgress.total)}
+              className="w-full h-2 rounded-full overflow-hidden accent-fuchsia-500 bg-slate-900"
+            />
+          </div>
+        )}
 
         {isRealRestaurant && activeMenuProducts.length === 0 && (
           <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 font-semibold">
@@ -4023,18 +4221,53 @@ export const ManagerScreen: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="sm:col-span-3 py-2 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center gap-1"
+              disabled={generatingNewProdAi}
+              className="sm:col-span-3 py-2 rounded-lg font-bold bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 flex items-center justify-center gap-1"
             >
-              <Plus className="w-3.5 h-3.5" /> Product toevoegen
+              <Plus className="w-3.5 h-3.5" />
+              <span>{generatingNewProdAi ? 'AI foto maken...' : 'Product toevoegen'}</span>
             </button>
           </div>
 
-          {/* Productfoto selector */}
-          <div className="space-y-1.5 pt-1">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-              Foto (optioneel)
-            </label>
+          {/* Productfoto selector + AI generator */}
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Foto (AI maakt automatisch een unieke afbeelding als je niets kiest)
+              </label>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newProdAutoAiPhoto}
+                    onChange={e => setNewProdAutoAiPhoto(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-900 text-violet-500"
+                  />
+                  <span>Auto AI-foto bij toevoegen</span>
+                </label>
+                <button
+                  type="button"
+                  disabled={generatingNewProdAi}
+                  onClick={handleGenerateNewProductAiPhoto}
+                  className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-50 text-white font-black text-[11px] flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>{generatingNewProdAi ? 'Genereren...' : 'Nu AI Foto maken'}</span>
+                </button>
+              </div>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
+              {newProdImageUrl && isCustomProductPhotoUrl(newProdImageUrl) && (
+                <div className="flex items-center gap-1.5 pr-2 p-1 rounded-lg border border-violet-400 bg-violet-500/15">
+                  <img
+                    src={newProdImageUrl}
+                    alt="AI voorbeeld"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-7 rounded object-cover"
+                  />
+                  <span className="text-[10px] font-bold text-violet-200">✨ AI Foto</span>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setNewProdImageUrl('')}
@@ -4072,7 +4305,7 @@ export const ManagerScreen: React.FC = () => {
               })}
               <input
                 type="url"
-                value={newProdImageUrl.startsWith('preset:') ? '' : newProdImageUrl}
+                value={newProdImageUrl.startsWith('preset:') || newProdImageUrl.startsWith('data:image/') ? '' : newProdImageUrl}
                 onChange={e => setNewProdImageUrl(e.target.value)}
                 placeholder="Of eigen foto URL (https://...)"
                 className="flex-1 min-w-[180px] bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white placeholder:text-slate-500 text-[11px]"
@@ -4119,18 +4352,27 @@ export const ManagerScreen: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {filteredProducts.map(p => (
+              {filteredProducts.map(p => {
+                const photo = getProductImagePresentation(p);
+                return (
                 <tr key={p.id} className="hover:bg-slate-800/30">
                   <td className="p-2.5 text-xs text-slate-500 font-mono">#{p.id}</td>
                   <td className="p-2.5">
                     <div className="flex items-center gap-1.5">
-                      <img
-                        src={getProductPhoto(p)}
-                        alt={p.name}
-                        referrerPolicy="no-referrer"
-                        className="w-10 h-8 rounded-lg object-cover border border-slate-700 shrink-0"
-                      />
+                      <div className="w-10 h-8 rounded-lg overflow-hidden border border-slate-700 shrink-0 bg-slate-950">
+                        <img
+                          src={photo.src}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          className={`w-full h-full ${photo.imgClassName}`}
+                        />
+                      </div>
                       <span className="text-sm">{p.emoji}</span>
+                      {photo.isCustomAi && (
+                        <span className="text-[9px] px-1 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30 font-bold">
+                          AI
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="p-2.5 font-bold text-white">
@@ -4195,7 +4437,8 @@ export const ManagerScreen: React.FC = () => {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -4877,14 +5120,27 @@ export const ManagerScreen: React.FC = () => {
               </div>
 
               <div className="space-y-1.5 pt-1 border-t border-slate-800">
-                <label className="text-slate-400 block">Productfoto</label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-slate-400">Productfoto</label>
+                  <button
+                    type="button"
+                    disabled={generatingEditProdAi}
+                    onClick={handleGenerateEditProductAiPhoto}
+                    className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 disabled:opacity-50 text-white font-black text-[11px] flex items-center gap-1"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{generatingEditProdAi ? 'AI foto maken...' : 'Nieuwe AI Foto maken'}</span>
+                  </button>
+                </div>
                 <div className="flex items-center gap-3">
-                  <img
-                    src={getProductPhoto(editingProduct)}
-                    alt={editingProduct.name}
-                    referrerPolicy="no-referrer"
-                    className="w-16 h-12 rounded-xl object-cover border border-slate-700 shrink-0"
-                  />
+                  <div className="w-16 h-12 rounded-xl overflow-hidden border border-slate-700 shrink-0 bg-slate-950">
+                    <img
+                      src={getProductPhoto(editingProduct)}
+                      alt={editingProduct.name}
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full ${getProductImagePresentation(editingProduct).imgClassName}`}
+                    />
+                  </div>
                   <div className="flex-1 flex flex-wrap gap-1.5">
                     <button
                       type="button"
@@ -4925,7 +5181,12 @@ export const ManagerScreen: React.FC = () => {
                 </div>
                 <input
                   type="url"
-                  value={(editingProduct.imageUrl || '').startsWith('preset:') ? '' : (editingProduct.imageUrl || '')}
+                  value={
+                    (editingProduct.imageUrl || '').startsWith('preset:') ||
+                    (editingProduct.imageUrl || '').startsWith('data:image/')
+                      ? ''
+                      : (editingProduct.imageUrl || '')
+                  }
                   onChange={e => setEditingProduct({ ...editingProduct, imageUrl: e.target.value })}
                   placeholder="Of eigen foto URL (https://...)"
                   className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-white text-[11px]"

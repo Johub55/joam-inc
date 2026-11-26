@@ -1,16 +1,127 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+function extractAndSanitizeSvg(rawText: string): string | null {
+  if (!rawText) return null;
+  const cleaned = rawText
+    .replace(/```(?:svg|xml|html)?/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  const match = cleaned.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) return null;
+
+  let svg = match[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, "")
+    .replace(/javascript:/gi, "")
+    .replace(/<image\b[^>]*>/gi, "");
+
+  if (!/\bxmlns\s*=/i.test(svg)) {
+    svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  if (!/\bviewBox\s*=/i.test(svg)) {
+    svg = svg.replace(/<svg\b/i, '<svg viewBox="0 0 400 300"');
+  }
+  return svg;
+}
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: "2mb" }));
 
   // API Health Check
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
+  });
+
+  // Server-Side Gemini AI Product Image Generator (gemini-4-hydrogen)
+  app.post("/api/ai/generate-product-image", async (req, res) => {
+    try {
+      const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 120) : "";
+      const cat = typeof req.body?.cat === "string" ? req.body.cat.trim().slice(0, 80) : "";
+      const emoji = typeof req.body?.emoji === "string" ? req.body.emoji.trim().slice(0, 16) : "";
+      const recipeDescription =
+        typeof req.body?.recipeDescription === "string"
+          ? req.body.recipeDescription.trim().slice(0, 300)
+          : "";
+      const brand = typeof req.body?.brand === "string" ? req.body.brand.trim().slice(0, 40) : "";
+      const styleSeed = Math.floor(1000 + Math.random() * 9000);
+
+      if (!name) {
+        return res.status(400).json({ error: "Productnaam is verplicht om een AI-afbeelding te maken." });
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          error: "GEMINI_API_KEY ontbreekt in de serveromgeving. Stel een sleutel in via Settings > Secrets.",
+        });
+      }
+
+      const prompt = [
+        `Maak een unieke, rijk gedetailleerde studio food-illustratie als pure SVG (viewBox="0 0 400 300") voor het product:`,
+        `Productnaam: "${name}"`,
+        cat ? `Categorie: "${cat}"` : "",
+        recipeDescription ? `Ingrediënten / recept: "${recipeDescription}"` : "",
+        emoji ? `Thema-icoon: ${emoji}` : "",
+        brand === "koekploeg" ? "Sfeer: warme ambachtelijke Nederlandse bakkerij." : "Sfeer: moderne culinaire horeca studiofotografie.",
+        `Unieke variatie-seed: #${styleSeed}.`,
+        `Vereisten:`,
+        `- Geef ALLEEN geldige <svg viewBox="0 0 400 300" xmlns="http://www.w3.org/2000/svg">...</svg> code terug zonder markdown of uitleg.`,
+        `- Gebruik rijke multi-stop <linearGradient> en <radialGradient> definities, zachte schaduwen, glanshighlights, tafeldiepte en smakelijke details die precies bij "${name}" passen (bijv. gesmolten kaas, sesamzaadjes, stoom, condensdruppels, kruiden, bord/beker/plankje, unieke kleurstelling en compositie).`,
+        `- GEEN <text> elementen, GEEN logo's of letters in de afbeelding, GEEN <script> of externe links.`,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction:
+            "Je bent een gespecialiseerde culinaire vector-illustrator. Je antwoordt uitsluitend met geldige, veilige, rijk gelaagde SVG-code (400x300) die eruitziet als professionele studio food art.",
+        },
+      });
+
+      const svg = extractAndSanitizeSvg(response.text || "");
+      if (!svg) {
+        return res.status(502).json({
+          error: "De AI gaf geen geldige afbeelding terug. Probeer het opnieuw.",
+        });
+      }
+
+      const b64 = Buffer.from(svg, "utf-8").toString("base64");
+      const imageUrl = `data:image/svg+xml;base64,${b64}`;
+      return res.json({
+        imageUrl,
+        model: "gemini-4-hydrogen",
+      });
+    } catch (err: any) {
+      console.error("AI Product Image Error:", err);
+      const status = Number(err?.status) || 500;
+      return res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: err?.message || "AI-afbeelding genereren mislukt.",
+      });
+    }
   });
 
   /**

@@ -17,6 +17,7 @@
         "brand": { "type": "string", "maxLength": 32 },
         "recipe": { "type": "array" },
         "recipeDescription": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 150000 },
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "name", "price", "cat", "inStock"]

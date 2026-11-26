@@ -40,7 +40,7 @@ import {
   Gift
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
-import { getProductPhoto } from '../../services/productImages';
+import { getProductImagePresentation } from '../../services/productImages';
 
 interface PosScreenProps {
   onOpenPaymentModal: () => void;
@@ -52,7 +52,7 @@ const ProductGridCard: React.FC<{
   showBrandBadge?: boolean;
 }> = React.memo(({ prod, onSelect, showBrandBadge = false }) => {
   const currentPrice = prod.onSale && prod.salePrice > 0 ? prod.salePrice : prod.price;
-  const photoSrc = getProductPhoto(prod);
+  const photo = getProductImagePresentation(prod);
   const isKpItem = prod.brand === 'koekploeg' || prod.id >= 200;
 
   return (
@@ -67,11 +67,11 @@ const ProductGridCard: React.FC<{
       {/* Product Photo Header */}
       <div className="relative w-full aspect-[4/3] bg-slate-950 overflow-hidden shrink-0">
         <img
-          src={photoSrc}
+          src={photo.src}
           alt={prod.name}
           referrerPolicy="no-referrer"
           loading="lazy"
-          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+          className={`w-full h-full ${photo.imgClassName} group-hover:scale-105 transition duration-300`}
         />
         <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/20 to-black/40 pointer-events-none" />
 

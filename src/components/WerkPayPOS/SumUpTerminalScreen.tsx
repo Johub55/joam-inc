@@ -27,7 +27,7 @@ import { TerminalSelector } from './TerminalSelector';
 import { generateGiftCardCode } from '../../services/discountService';
 import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 import { AudioFX } from '../../services/audio';
-import { getProductPhoto } from '../../services/productImages';
+import { getProductImagePresentation } from '../../services/productImages';
 import { Order } from '../../types';
 import {
   CreditCard,
@@ -1220,6 +1220,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto">
                       {filteredQuickProducts.map(prod => {
                         const unitPrice = prod.onSale && prod.salePrice > 0 ? prod.salePrice : prod.price;
+                        const photo = getProductImagePresentation(prod);
                         return (
                           <button
                             key={prod.id}
@@ -1229,10 +1230,10 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <img
-                                src={getProductPhoto(prod)}
+                                src={photo.src}
                                 alt={prod.name}
                                 referrerPolicy="no-referrer"
-                                className="w-8 h-8 rounded-lg object-cover shrink-0 bg-slate-950"
+                                className={`w-8 h-8 rounded-lg ${photo.imgClassName} shrink-0 bg-slate-950`}
                               />
                               <span className="text-[11px] font-bold text-slate-200 truncate">{prod.name}</span>
                             </div>
