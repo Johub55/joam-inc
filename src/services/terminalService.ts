@@ -822,7 +822,7 @@ char hexaKeys[ROWS][COLS] = {
 byte rowPins[ROWS] = {13, 12, 11, 10};
 byte colPins[COLS] = {9, 8, 7, 6};
 
-#define FIRMWARE_VERSION "v3.6"
+#define FIRMWARE_VERSION "v3.7"
 
 unsigned long laatsteToetsTijd = 0;
 unsigned long lastKeyActivityMs = 0;
@@ -880,16 +880,57 @@ String dismissedTempMsgId = "";
 unsigned long tempMsgStartedMs = 0;
 bool tempMsgActive = false;
 
+// Balie Bel reactie van medewerker naar LCD
+String cfgBellReplyId = "";
+String dismissedBellReplyId = "";
+String cfgBellReplyLine1 = "";
+String cfgBellReplyLine2 = "";
+unsigned long cfgBellReplyDurationSec = 0;
+unsigned long bellReplyStartedMs = 0;
+bool bellReplyActive = false;
+
 bool cfgNfcEnabled = true;
 bool cfgKeypadEnabled = true;
+bool cfgScreenEnabled = true;
+bool cfgDisplayTextEnabled = true;
 bool cfgBacklightEnabled = true;
-bool hasAppliedInitialBacklight = false;
+bool hasAppliedInitialDisplayPower = false;
+bool localScreenState = true;
+bool localDisplayTextState = true;
 bool localBacklightState = true;
 
 String cfgKeyActionA = "cancel";
 String cfgKeyActionB = "balance_check";
 String cfgKeyActionC = "clear";
 String cfgKeyActionD = "receipt";
+String cfgKeyActionStar = "clear";
+String cfgKeyActionHash = "none";
+
+String cfgScanKeyA = "cancel";
+String cfgScanKeyB = "none";
+String cfgScanKeyC = "none";
+String cfgScanKeyD = "none";
+
+String cfgPinKeyA = "cancel";
+String cfgPinKeyB = "none";
+String cfgPinKeyC = "clear";
+String cfgPinKeyD = "confirm";
+
+String cfgTextIdle1 = "";
+String cfgTextIdle2 = "";
+String cfgTextPayCard1 = "";
+String cfgTextPayCard2 = "";
+String cfgTextPayPin1 = "";
+String cfgTextPayPin2 = "";
+String cfgTextLink1 = "";
+String cfgTextLink2 = "";
+String cfgTextCheck1 = "";
+String cfgTextCheck2 = "";
+String cfgTextApproved1 = "";
+String cfgTextApproved2 = "";
+String cfgTextDeclined1 = "";
+String cfgTextDeclined2 = "";
+bool scanLine2IsCustom = false;
 
 enum TerminalState {
   STATE_IDLE,
@@ -943,7 +984,10 @@ void startLocalWebServer();
 void startApSetupPortal();
 bool connectWifiBlocking(int maxTries);
 void handleSerialCommands();
+void applyScreenPowerState();
+String renderTextTemplate(const String& tpl, const String& amtStr, const String& ordStr, const String& userStr, const String& reasonStr);
 void setIdleScreen();
+String getPinLine2Prefix();
 void toonPincodeScherm();
 void updatePinDisplay();
 void resetKeypadState();
@@ -975,10 +1019,11 @@ bool patchStatusIdle(const String& reason = "");
 bool patchCardScanned(const String& uid);
 bool patchCheckCard(const String& uid);
 bool patchPaymentSubmitted(const String& uid, const String& pin);
+bool patchBalieBel();
 void annuleerDirect();
 void simuleerBonPrinten();
 void submitPinCode();
-String getKeyActionForChar(char key);
+String getKeyActionForCharInState(char key, TerminalState st);
 void handleConfiguredKeyAction(const String& action);
 void updateEpochFromHttpDateHeader(const String& dateHdr);
 int64_t getCurrentUtcEpoch();
@@ -1431,6 +1476,8 @@ void handleApiStatus() {
   json += "\\"lastKey\\":\\"" + escapeJsonStr(keyStr) + "\\",";
   json += "\\"nfcEnabled\\":" + String(cfgNfcEnabled ? "true" : "false") + ",";
   json += "\\"keypadEnabled\\":" + String(cfgKeypadEnabled ? "true" : "false") + ",";
+  json += "\\"screenEnabled\\":" + String(localScreenState ? "true" : "false") + ",";
+  json += "\\"displayTextEnabled\\":" + String(localDisplayTextState ? "true" : "false") + ",";
   json += "\\"backlightEnabled\\":" + String(localBacklightState ? "true" : "false") + ",";
   json += "\\"utcSynced\\":" + String(hasServerEpoch ? "true" : "false") + ",";
   json += "\\"uptimeSec\\":" + String(millis() / 1000UL);
@@ -1656,10 +1703,35 @@ void handleSerialCommands() {
   }
 }
 
+void applyScreenPowerState() {
+  if (!localScreenState) {
+    lcd.noDisplay();
+    lcd.noBacklight();
+  } else {
+    if (localDisplayTextState) lcd.display();
+    else lcd.noDisplay();
+    if (localBacklightState) lcd.backlight();
+    else lcd.noBacklight();
+  }
+}
+
+String renderTextTemplate(const String& tpl, const String& amtStr, const String& ordStr, const String& userStr, const String& reasonStr) {
+  String out = tpl;
+  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("Geen WiFi");
+  out.replace("{id}", activeTerminalId);
+  out.replace("{ip}", ipStr);
+  out.replace("{bedrag}", amtStr);
+  out.replace("{order}", ordStr);
+  out.replace("{naam}", userStr);
+  out.replace("{reden}", reasonStr);
+  return out.substring(0, 16);
+}
+
 void setIdleScreen() {
   bool wasBusy = (currentState != STATE_IDLE);
   currentState = STATE_IDLE;
   nfcPhase = NFC_IDLE;
+  scanLine2IsCustom = false;
   activeUsername = "";
   pendingAmount = "0.00";
   pendingOrderNo = "0";
@@ -1670,10 +1742,20 @@ void setIdleScreen() {
     lcdShow("WiFi:WerkPay-Set", "IP: 192.168.4.1");
   } else if (activeTerminalId.length() == 0) {
     lcdShow("Geen Terminal-ID", WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("AP: 192.168.4.1"));
+  } else if (bellReplyActive && (cfgBellReplyLine1.length() > 0 || cfgBellReplyLine2.length() > 0)) {
+    lcdShow(cfgBellReplyLine1, cfgBellReplyLine2);
   } else if (tempMsgActive && (cfgTempLine1.length() > 0 || cfgTempLine2.length() > 0)) {
     lcdShow(cfgTempLine1, cfgTempLine2);
   } else if (cfgCustomLine1.length() > 0 || cfgCustomLine2.length() > 0) {
-    lcdShow(cfgCustomLine1, cfgCustomLine2);
+    lcdShow(
+      renderTextTemplate(cfgCustomLine1, "", "", "", ""),
+      renderTextTemplate(cfgCustomLine2, "", "", "", "")
+    );
+  } else if (cfgTextIdle1.length() > 0 || cfgTextIdle2.length() > 0) {
+    lcdShow(
+      renderTextTemplate(cfgTextIdle1, "", "", "", ""),
+      renderTextTemplate(cfgTextIdle2, "", "", "", "")
+    );
   } else {
     String top = (activeTerminalId.length() <= 7) ? ("WerkPay " + activeTerminalId) : String("WerkPay " + String(FIRMWARE_VERSION));
     String bot = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("Geen WiFi");
@@ -1684,17 +1766,31 @@ void setIdleScreen() {
   }
 }
 
+String getPinLine2Prefix() {
+  String prefix = cfgTextPayPin2;
+  if (prefix.length() == 0) return String("PIN: ");
+  if (prefix.length() > 10) prefix = prefix.substring(0, 10);
+  return prefix;
+}
+
 void toonPincodeScherm() {
-  lcdShow("#OK *Wis  A=Stop", "PIN: ");
+  String l1 = cfgTextPayPin1.length() > 0
+    ? renderTextTemplate(cfgTextPayPin1, pendingAmount, pendingOrderNo, activeUsername, "")
+    : String("#OK *Wis  A=Stop");
+  lcdShow(l1, getPinLine2Prefix());
 }
 
 void updatePinDisplay() {
-  lcd.setCursor(5, 1);
+  String prefix = getPinLine2Prefix();
+  uint8_t startCol = (uint8_t)prefix.length();
+  if (startCol > 10) startCol = 10;
+  uint8_t maxStars = (uint8_t)(16 - startCol);
+  lcd.setCursor(startCol, 1);
   String stars = "";
-  for (unsigned int i = 0; i < enteredPin.length() && i < 11; i++) {
+  for (unsigned int i = 0; i < enteredPin.length() && i < maxStars; i++) {
     stars += "*";
   }
-  while (stars.length() < 11) {
+  while (stars.length() < maxStars) {
     stars += " ";
   }
   lcd.print(stars);
@@ -2150,7 +2246,7 @@ void recoverI2CAndNfc() {
 
   if (isI2CDevicePresent(0x27)) {
     lcd.init();
-    lcd.backlight();
+    applyScreenPowerState();
   }
 
   pn532InitRaw();
@@ -2534,6 +2630,29 @@ bool patchPaymentSubmitted(const String& uid, const String& pin) {
   );
 }
 
+bool patchBalieBel() {
+  if (activeTerminalId.length() == 0 || WiFi.status() != WL_CONNECTED) return false;
+  JsonDocument doc;
+  JsonObject fields = doc["fields"].to<JsonObject>();
+  String nowIso = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
+  String bId = hasServerEpoch
+    ? ("bell_" + String((unsigned long)getCurrentUtcEpoch()) + "_" + String(millis() % 1000UL))
+    : ("bell_" + String(millis()));
+  fields["bellActive"]["booleanValue"] = true;
+  fields["bellId"]["stringValue"] = bId;
+  fields["bellAt"]["stringValue"] = nowIso;
+  fields["updatedAt"]["stringValue"] = nowIso;
+  String mask = "&updateMask.fieldPaths=bellActive&updateMask.fieldPaths=bellId&updateMask.fieldPaths=bellAt&updateMask.fieldPaths=updatedAt";
+  if (hasServerEpoch) {
+    fields["picoLastSeen"]["stringValue"] = nowIso;
+    fields["picoFw"]["stringValue"] = String(FIRMWARE_VERSION);
+    fields["picoIp"]["stringValue"] = WiFi.localIP().toString();
+    fields["picoNfcReady"]["booleanValue"] = nfcReady;
+    mask += "&updateMask.fieldPaths=picoLastSeen&updateMask.fieldPaths=picoFw&updateMask.fieldPaths=picoIp&updateMask.fieldPaths=picoNfcReady";
+  }
+  return patchFirestore(mask, doc);
+}
+
 void annuleerDirect() {
   Serial.println("[STATE] Geannuleerd op keypad");
   nfcPhase = NFC_IDLE;
@@ -2591,11 +2710,27 @@ void submitPinCode() {
   }
 }
 
-String getKeyActionForChar(char key) {
+String getKeyActionForCharInState(char key, TerminalState st) {
+  if (st == STATE_WAITING_PIN) {
+    if (key == 'A') return cfgPinKeyA;
+    if (key == 'B') return cfgPinKeyB;
+    if (key == 'C') return cfgPinKeyC;
+    if (key == 'D') return cfgPinKeyD;
+    return "none";
+  }
+  if (st == STATE_WAITING_CARD || st == STATE_LINKING || st == STATE_CHECK_CARD) {
+    if (key == 'A') return cfgScanKeyA;
+    if (key == 'B') return cfgScanKeyB;
+    if (key == 'C') return cfgScanKeyC;
+    if (key == 'D') return cfgScanKeyD;
+    return "none";
+  }
   if (key == 'A') return cfgKeyActionA;
   if (key == 'B') return cfgKeyActionB;
   if (key == 'C') return cfgKeyActionC;
   if (key == 'D') return cfgKeyActionD;
+  if (key == '*') return cfgKeyActionStar;
+  if (key == '#') return cfgKeyActionHash;
   return "none";
 }
 
@@ -2604,8 +2739,7 @@ void handleConfiguredKeyAction(const String& action) {
 
   if (action == "backlight") {
     localBacklightState = !localBacklightState;
-    if (localBacklightState) lcd.backlight();
-    else lcd.noBacklight();
+    applyScreenPowerState();
     beepAsync(2100, 40);
     return;
   }
@@ -2628,6 +2762,11 @@ void handleConfiguredKeyAction(const String& action) {
         beepAsync(1500, 45);
         updatePinDisplay();
       }
+    } else if (currentState == STATE_IDLE && bellReplyActive) {
+      bellReplyActive = false;
+      dismissedBellReplyId = cfgBellReplyId;
+      beepAsync(1600, 40);
+      setIdleScreen();
     } else if (currentState == STATE_IDLE && tempMsgActive) {
       tempMsgActive = false;
       dismissedTempMsgId = cfgTempMsgId;
@@ -2640,6 +2779,21 @@ void handleConfiguredKeyAction(const String& action) {
   if (action == "confirm") {
     if (currentState == STATE_WAITING_PIN) {
       submitPinCode();
+    }
+    return;
+  }
+
+  if (action == "beep") {
+    beep(2400, 80);
+    delay(40);
+    beep(2800, 110);
+    bool sentBell = patchBalieBel();
+    Serial.println(sentBell ? "[BEL] Balie Bel signaal verstuurd naar kassa!" : "[BEL] Balie Bel (geen cloud verbinding)");
+    if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+      lcdShow("Balie Bel!", sentBell ? "Hulp onderweg..." : "Offline signaal");
+      currentState = STATE_SHOW_RESULT;
+      stateTimer = millis();
+      resultDurationMs = 2200;
     }
     return;
   }
@@ -2659,19 +2813,11 @@ void handleConfiguredKeyAction(const String& action) {
       currentState = STATE_SHOW_RESULT;
       stateTimer = millis();
       resultDurationMs = 3200;
-    } else if (action == "beep") {
-      beep(2400, 80);
-      delay(40);
-      beep(2800, 110);
-      lcdShow("Balie Bel!", "Medewerker komt");
-      currentState = STATE_SHOW_RESULT;
-      stateTimer = millis();
-      resultDurationMs = 1800;
     } else if (action == "custom_msg") {
-      String c1 = cfgCustomLine1.length() > 0 ? cfgCustomLine1 : String("Welkom bij");
-      String c2 = cfgCustomLine2.length() > 0 ? cfgCustomLine2 : String("WerkPay POS!");
+      String raw1 = cfgCustomLine1.length() > 0 ? cfgCustomLine1 : (cfgTextIdle1.length() > 0 ? cfgTextIdle1 : String("Welkom bij"));
+      String raw2 = cfgCustomLine2.length() > 0 ? cfgCustomLine2 : (cfgTextIdle2.length() > 0 ? cfgTextIdle2 : String("WerkPay POS!"));
       beepAsync(2200, 50);
-      lcdShow(c1, c2);
+      lcdShow(renderTextTemplate(raw1, "", "", "", ""), renderTextTemplate(raw2, "", "", "", ""));
       currentState = STATE_SHOW_RESULT;
       stateTimer = millis();
       resultDurationMs = 3000;
@@ -2688,7 +2834,12 @@ void startBalanceCheckState() {
   resetKeypadState();
   beep(2200, 75);
   Serial.println("[STATE] Saldo checken");
-  lcdShow("Scan pas: Saldo", cfgNfcEnabled ? "Houd pas  A=Stop" : "NFC UIT!  A=Stop");
+  String l1 = cfgTextCheck1.length() > 0 ? renderTextTemplate(cfgTextCheck1, "", "", "", "") : String("Scan pas: Saldo");
+  scanLine2IsCustom = (cfgNfcEnabled && cfgTextCheck2.length() > 0);
+  String l2 = !cfgNfcEnabled
+    ? String("NFC UIT!  A=Stop")
+    : (scanLine2IsCustom ? renderTextTemplate(cfgTextCheck2, "", "", "", "") : String("Houd pas  A=Stop"));
+  lcdShow(l1, l2);
 }
 
 void startLinkingState(const String& user) {
@@ -2709,7 +2860,13 @@ void startLinkingState(const String& user) {
   resetKeypadState();
   beep(2400, 90);
   Serial.println(isLoginSession ? "[STATE] Snelle pas-login gestart" : ("[STATE] Pas koppelen: " + activeUsername));
-  lcdShow(isLoginSession ? "WerkPay Login" : ("Koppel: " + activeUsername), cfgNfcEnabled ? "Houd pas  A=Stop" : "NFC UIT!  A=Stop");
+  String def1 = isLoginSession ? String("WerkPay Login") : ("Koppel: " + activeUsername);
+  String l1 = (!isLoginSession && cfgTextLink1.length() > 0) ? renderTextTemplate(cfgTextLink1, "", "", activeUsername, "") : def1;
+  scanLine2IsCustom = (cfgNfcEnabled && cfgTextLink2.length() > 0);
+  String l2 = !cfgNfcEnabled
+    ? String("NFC UIT!  A=Stop")
+    : (scanLine2IsCustom ? renderTextTemplate(cfgTextLink2, "", "", activeUsername, "") : String("Houd pas  A=Stop"));
+  lcdShow(l1, l2);
 }
 
 void startPayState(double amt, const String& ordNo, const String& payUser) {
@@ -2735,7 +2892,14 @@ void startPayState(double amt, const String& ordNo, const String& payUser) {
     }
     Serial.println("[STATE] Betaling: EUR " + pendingAmount + " #" + pendingOrderNo);
   }
-  lcdShow(topLine, cfgNfcEnabled ? "Houd pas  A=Stop" : "NFC UIT!  A=Stop");
+  String l1 = (!isLoginSession && cfgTextPayCard1.length() > 0)
+    ? renderTextTemplate(cfgTextPayCard1, pendingAmount, pendingOrderNo, payUser, "")
+    : topLine;
+  scanLine2IsCustom = (cfgNfcEnabled && !isLoginSession && cfgTextPayCard2.length() > 0);
+  String l2 = !cfgNfcEnabled
+    ? String("NFC UIT!  A=Stop")
+    : (scanLine2IsCustom ? renderTextTemplate(cfgTextPayCard2, pendingAmount, pendingOrderNo, payUser, "") : String("Houd pas  A=Stop"));
+  lcdShow(l1, l2);
 }
 
 void showCheckResultOnLcd(JsonObject fields) {
@@ -2789,12 +2953,44 @@ void applyCustomizationFromFields(JsonObject fields) {
   String nextCustom2 = fields["customLine2"]["stringValue"] | "";
   bool nextNfc = fields["nfcEnabled"]["booleanValue"].is<bool>() ? fields["nfcEnabled"]["booleanValue"].as<bool>() : true;
   bool nextKeypad = fields["keypadEnabled"]["booleanValue"].is<bool>() ? fields["keypadEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextScreen = fields["screenEnabled"]["booleanValue"].is<bool>() ? fields["screenEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextDisplayText = fields["displayTextEnabled"]["booleanValue"].is<bool>() ? fields["displayTextEnabled"]["booleanValue"].as<bool>() : true;
   bool nextBacklight = fields["backlightEnabled"]["booleanValue"].is<bool>() ? fields["backlightEnabled"]["booleanValue"].as<bool>() : true;
 
   String nextA = fields["keyActionA"]["stringValue"] | "cancel";
   String nextB = fields["keyActionB"]["stringValue"] | "balance_check";
   String nextC = fields["keyActionC"]["stringValue"] | "clear";
   String nextD = fields["keyActionD"]["stringValue"] | "receipt";
+  String nextStar = fields["keyActionStar"]["stringValue"] | "clear";
+  String nextHash = fields["keyActionHash"]["stringValue"] | "none";
+
+  JsonObject skaFields = fields["statusKeyActions"]["mapValue"]["fields"];
+  JsonObject scanKeys = skaFields["scan"]["mapValue"]["fields"];
+  JsonObject pinKeys = skaFields["pin"]["mapValue"]["fields"];
+  cfgScanKeyA = scanKeys["A"]["stringValue"] | "cancel";
+  cfgScanKeyB = scanKeys["B"]["stringValue"] | "none";
+  cfgScanKeyC = scanKeys["C"]["stringValue"] | "none";
+  cfgScanKeyD = scanKeys["D"]["stringValue"] | "none";
+  cfgPinKeyA = pinKeys["A"]["stringValue"] | "cancel";
+  cfgPinKeyB = pinKeys["B"]["stringValue"] | "none";
+  cfgPinKeyC = pinKeys["C"]["stringValue"] | "clear";
+  cfgPinKeyD = pinKeys["D"]["stringValue"] | "confirm";
+
+  JsonObject stFields = fields["statusTexts"]["mapValue"]["fields"];
+  String nextIdle1 = stFields["idle"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  String nextIdle2 = stFields["idle"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextPayCard1 = stFields["payCard"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextPayCard2 = stFields["payCard"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextPayPin1 = stFields["payPin"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextPayPin2 = stFields["payPin"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextLink1 = stFields["link"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextLink2 = stFields["link"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextCheck1 = stFields["check"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextCheck2 = stFields["check"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextApproved1 = stFields["approved"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextApproved2 = stFields["approved"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextDeclined1 = stFields["declined"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextDeclined2 = stFields["declined"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
 
   String nextTemp1 = fields["tempLine1"]["stringValue"] | "";
   String nextTemp2 = fields["tempLine2"]["stringValue"] | "";
@@ -2808,25 +3004,49 @@ void applyCustomizationFromFields(JsonObject fields) {
     if (dVal > 0) nextTempDur = (unsigned long)dVal;
   }
 
-  bool idleNeedsRedraw = (nextCustom1 != cfgCustomLine1 || nextCustom2 != cfgCustomLine2);
+  String nextBellReplyId = fields["bellReplyId"]["stringValue"] | "";
+  String nextBellReply1 = fields["bellReplyLine1"]["stringValue"] | "";
+  String nextBellReply2 = fields["bellReplyLine2"]["stringValue"] | "";
+  unsigned long nextBellReplyDur = 8;
+  if (fields["bellReplyDurationSec"]["integerValue"].is<const char*>()) {
+    long dVal = atol(fields["bellReplyDurationSec"]["integerValue"].as<const char*>());
+    if (dVal >= 0) nextBellReplyDur = (unsigned long)dVal;
+  } else if (fields["bellReplyDurationSec"]["doubleValue"].is<double>()) {
+    double dVal = fields["bellReplyDurationSec"]["doubleValue"].as<double>();
+    if (dVal >= 0) nextBellReplyDur = (unsigned long)dVal;
+  }
+
+  bool idleNeedsRedraw = (
+    nextCustom1 != cfgCustomLine1 ||
+    nextCustom2 != cfgCustomLine2 ||
+    nextIdle1 != cfgTextIdle1 ||
+    nextIdle2 != cfgTextIdle2
+  );
 
   cfgCustomLine1 = nextCustom1.substring(0, 16);
   cfgCustomLine2 = nextCustom2.substring(0, 16);
+  cfgTextIdle1 = nextIdle1.substring(0, 16);
+  cfgTextIdle2 = nextIdle2.substring(0, 16);
   cfgNfcEnabled = nextNfc;
   cfgKeypadEnabled = nextKeypad;
 
-  if (!hasAppliedInitialBacklight || nextBacklight != cfgBacklightEnabled) {
-    hasAppliedInitialBacklight = true;
+  if (!hasAppliedInitialDisplayPower || nextScreen != cfgScreenEnabled || nextDisplayText != cfgDisplayTextEnabled || nextBacklight != cfgBacklightEnabled) {
+    hasAppliedInitialDisplayPower = true;
+    cfgScreenEnabled = nextScreen;
+    cfgDisplayTextEnabled = nextDisplayText;
     cfgBacklightEnabled = nextBacklight;
+    localScreenState = nextScreen;
+    localDisplayTextState = nextDisplayText;
     localBacklightState = nextBacklight;
-    if (localBacklightState) lcd.backlight();
-    else lcd.noBacklight();
+    applyScreenPowerState();
   }
 
   cfgKeyActionA = nextA;
   cfgKeyActionB = nextB;
   cfgKeyActionC = nextC;
   cfgKeyActionD = nextD;
+  cfgKeyActionStar = nextStar;
+  cfgKeyActionHash = nextHash;
 
   if (nextTempId.length() == 0) {
     if (tempMsgActive || cfgTempMsgId.length() > 0) {
@@ -2863,6 +3083,46 @@ void applyCustomizationFromFields(JsonObject fields) {
   } else if (tempMsgActive && (nextTemp1 != cfgTempLine1 || nextTemp2 != cfgTempLine2)) {
     cfgTempLine1 = nextTemp1.substring(0, 16);
     cfgTempLine2 = nextTemp2.substring(0, 16);
+    idleNeedsRedraw = true;
+  }
+
+  if (nextBellReplyId.length() == 0) {
+    if (bellReplyActive || cfgBellReplyId.length() > 0) {
+      bellReplyActive = false;
+      cfgBellReplyId = "";
+      dismissedBellReplyId = "";
+      cfgBellReplyLine1 = "";
+      cfgBellReplyLine2 = "";
+      cfgBellReplyDurationSec = 0;
+      idleNeedsRedraw = true;
+    }
+  } else if (nextBellReplyId != cfgBellReplyId && nextBellReplyId != dismissedBellReplyId) {
+    bool expiredAlready = false;
+    if (nextBellReplyDur > 0 && nextBellReplyId.startsWith("br_") && hasServerEpoch) {
+      int64_t msgEpochSec = atoll(nextBellReplyId.substring(3).c_str()) / 1000LL;
+      int64_t nowSec = getCurrentUtcEpoch();
+      if (msgEpochSec > 1700000000LL && nowSec > msgEpochSec + (int64_t)nextBellReplyDur + 5LL) {
+        expiredAlready = true;
+      }
+    }
+    cfgBellReplyId = nextBellReplyId;
+    cfgBellReplyLine1 = nextBellReply1.substring(0, 16);
+    cfgBellReplyLine2 = nextBellReply2.substring(0, 16);
+    cfgBellReplyDurationSec = nextBellReplyDur;
+    if (expiredAlready) {
+      bellReplyActive = false;
+      dismissedBellReplyId = nextBellReplyId;
+    } else if (cfgBellReplyLine1.length() > 0 || cfgBellReplyLine2.length() > 0) {
+      bellReplyActive = true;
+      bellReplyStartedMs = millis();
+      idleNeedsRedraw = true;
+      beep(2400, 70);
+      delay(40);
+      beep(3000, 100);
+    }
+  } else if (bellReplyActive && (nextBellReply1 != cfgBellReplyLine1 || nextBellReply2 != cfgBellReplyLine2)) {
+    cfgBellReplyLine1 = nextBellReply1.substring(0, 16);
+    cfgBellReplyLine2 = nextBellReply2.substring(0, 16);
     idleNeedsRedraw = true;
   }
 
@@ -2975,7 +3235,13 @@ void pollFirestore() {
         lastReceiptCard = scannedUid;
         lastReceiptAmount = pendingAmount;
         betalingGeslaagd = true;
-        lcdShow("Betaald! Bedankt", "EUR " + pendingAmount + " OK");
+        String app1 = cfgTextApproved1.length() > 0
+          ? renderTextTemplate(cfgTextApproved1, pendingAmount, pendingOrderNo, "", "")
+          : String("Betaald! Bedankt");
+        String app2 = cfgTextApproved2.length() > 0
+          ? renderTextTemplate(cfgTextApproved2, pendingAmount, pendingOrderNo, "", "")
+          : ("EUR " + pendingAmount + " OK");
+        lcdShow(app1, app2);
       }
       patchStatusIdle("Klaar");
       currentState = STATE_SHOW_RESULT;
@@ -2984,10 +3250,17 @@ void pollFirestore() {
     } else if (status == "DECLINED") {
       betalingGeslaagd = false;
       String reason = fields["reason"]["stringValue"] | "Geweigerd";
+      String shortReason = formatShortReason(reason);
       Serial.println("[PAY] Geweigerd: " + reason);
       beep(700, 220);
       beep(500, 320);
-      lcdShow("Geweigerd!", formatShortReason(reason));
+      String dec1 = cfgTextDeclined1.length() > 0
+        ? renderTextTemplate(cfgTextDeclined1, pendingAmount, pendingOrderNo, "", shortReason)
+        : String("Geweigerd!");
+      String dec2 = cfgTextDeclined2.length() > 0
+        ? renderTextTemplate(cfgTextDeclined2, pendingAmount, pendingOrderNo, "", shortReason)
+        : shortReason;
+      lcdShow(dec1, dec2);
       patchStatusIdle("Klaar");
       currentState = STATE_SHOW_RESULT;
       stateTimer = millis();
@@ -3086,7 +3359,14 @@ void loop() {
     patchStatusIdle("Online");
   }
 
-  // 0b. Automatisch verloop van tijdelijk schermbericht + periodieke cloud hartslag
+  // 0b. Automatisch verloop van tijdelijk schermbericht & Balie Bel reactie
+  if (bellReplyActive && cfgBellReplyDurationSec > 0 && (now - bellReplyStartedMs >= cfgBellReplyDurationSec * 1000UL)) {
+    bellReplyActive = false;
+    dismissedBellReplyId = cfgBellReplyId;
+    if (currentState == STATE_IDLE) {
+      setIdleScreen();
+    }
+  }
   if (tempMsgActive && cfgTempDurationSec > 0 && (now - tempMsgStartedMs >= cfgTempDurationSec * 1000UL)) {
     tempMsgActive = false;
     dismissedTempMsgId = cfgTempMsgId;
@@ -3095,14 +3375,33 @@ void loop() {
     }
   }
 
-  // 1. Scan keypad ALTIJD eerst zodat Annuleren/toetsen direct reageren
+  // 1. Scan keypad ALTIJD eerst zodat Annuleren/toetsen per status direct reageren
   char key = scanKeypad();
 
-  if (key == 'A' || key == 'B' || key == 'C' || key == 'D') {
-    String mapped = getKeyActionForChar(key);
-    handleConfiguredKeyAction(mapped);
-    if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || mapped == "cancel" || mapped == "clear" || mapped == "confirm" || mapped == "backlight") {
-      return;
+  if (key != 0) {
+    if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+      if (key == 'A' || key == 'B' || key == 'C' || key == 'D' || key == '*' || key == '#') {
+        String mapped = getKeyActionForCharInState(key, currentState);
+        handleConfiguredKeyAction(mapped);
+        return;
+      }
+    } else if (currentState == STATE_CHECK_CARD || currentState == STATE_LINKING || currentState == STATE_WAITING_CARD) {
+      if (key == 'A' || key == 'B' || key == 'C' || key == 'D') {
+        String mapped = getKeyActionForCharInState(key, currentState);
+        handleConfiguredKeyAction(mapped);
+        if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || mapped == "cancel" || mapped == "backlight") {
+          return;
+        }
+      }
+    } else if (currentState == STATE_WAITING_PIN) {
+      if (key == 'A' || key == 'B' || key == 'C' || key == 'D') {
+        stateTimer = now;
+        String mapped = getKeyActionForCharInState(key, currentState);
+        handleConfiguredKeyAction(mapped);
+        if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || currentState == STATE_WAITING_RESULT || mapped == "cancel" || mapped == "confirm" || mapped == "clear" || mapped == "backlight") {
+          return;
+        }
+      }
     }
   }
 
@@ -3168,11 +3467,11 @@ void loop() {
       return;
     }
 
-    // Live heartbeat dot op LCD (col 8, row 1): bewijst dat loop() draait en toont ! als NFC niet reageert of X als NFC uit staat
+    // Live heartbeat dot op LCD: op default tekst col 8, op eigen tekst col 15 (bewijst dat loop() draait en toont ! of X)
     if (now - lastScanUiTickMs >= 550) {
       lastScanUiTickMs = now;
       scanUiDotOn = !scanUiDotOn;
-      lcd.setCursor(8, 1);
+      lcd.setCursor(scanLine2IsCustom ? 15 : 8, 1);
       lcd.print(!cfgNfcEnabled ? "X" : (!nfcReady ? "!" : (scanUiDotOn ? "." : " ")));
     }
 

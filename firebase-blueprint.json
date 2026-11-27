@@ -254,6 +254,8 @@
         "nfcEnabled": { "type": "boolean" },
         "keypadEnabled": { "type": "boolean" },
         "backlightEnabled": { "type": "boolean" },
+        "screenEnabled": { "type": "boolean" },
+        "displayTextEnabled": { "type": "boolean" },
         "keyActionA": {
           "type": "string",
           "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
@@ -273,7 +275,26 @@
           "type": "string",
           "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
           "maxLength": 32
-        }
+        },
+        "keyActionStar": {
+          "type": "string",
+          "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
+          "maxLength": 32
+        },
+        "keyActionHash": {
+          "type": "string",
+          "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
+          "maxLength": 32
+        },
+        "statusKeyActions": { "type": "object" },
+        "statusTexts": { "type": "object" },
+        "bellActive": { "type": "boolean" },
+        "bellId": { "type": "string", "maxLength": 64 },
+        "bellAt": { "type": "string", "maxLength": 64 },
+        "bellReplyId": { "type": "string", "maxLength": 64 },
+        "bellReplyLine1": { "type": "string", "maxLength": 32 },
+        "bellReplyLine2": { "type": "string", "maxLength": 32 },
+        "bellReplyDurationSec": { "type": "number" }
       },
       "required": ["status", "updatedAt"]
     }

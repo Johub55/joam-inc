@@ -306,16 +306,128 @@ export const TERMINAL_KEY_ACTION_OPTIONS: Array<{
   { value: 'none', label: 'Uitgeschakeld (geen actie)', description: 'Knop doet niets wanneer ingedrukt' },
 ];
 
+export type TerminalTextStatusKey =
+  | 'idle'
+  | 'payCard'
+  | 'payPin'
+  | 'link'
+  | 'check'
+  | 'approved'
+  | 'declined';
+
+export type TerminalKeyStatusMode = 'idle' | 'scan' | 'pin';
+
+export interface TerminalStatusTextLines {
+  line1: string;
+  line2: string;
+}
+
+export const TERMINAL_TEXT_STATUS_OPTIONS: Array<{
+  key: TerminalTextStatusKey;
+  label: string;
+  defaultLine1: string;
+  defaultLine2: string;
+  sampleLine1: string;
+  sampleLine2: string;
+  hint: string;
+}> = [
+  {
+    key: 'idle',
+    label: 'Ruststand (IDLE)',
+    defaultLine1: 'WerkPay {id}',
+    defaultLine2: '{ip}',
+    sampleLine1: 'WerkPay pin01',
+    sampleLine2: '192.168.1.42',
+    hint: 'Wordt altijd getoond wanneer de terminal klaarstaat. Leeg = standaard Terminal-ID & IP.',
+  },
+  {
+    key: 'payCard',
+    label: 'Betalen (Wacht op pas)',
+    defaultLine1: 'EUR {bedrag} #{order}',
+    defaultLine2: 'Houd pas  A=Stop',
+    sampleLine1: 'EUR 12.50 #42',
+    sampleLine2: 'Houd pas  A=Stop',
+    hint: 'Tokens: {bedrag} en {order}. Wordt getoond zodra de kassa een bedrag doorstuurt.',
+  },
+  {
+    key: 'payPin',
+    label: 'Pincode invoeren',
+    defaultLine1: '#OK *Wis  A=Stop',
+    defaultLine2: 'PIN: ',
+    sampleLine1: '#OK *Wis  A=Stop',
+    sampleLine2: 'PIN: ****',
+    hint: 'Regel 2 is de tekst vóór de PIN-sterretjes (max 10 tekens, bijv. "PIN: " of "Code: ").',
+  },
+  {
+    key: 'link',
+    label: 'Koppelen / Pas-Login',
+    defaultLine1: 'Koppel: {naam}',
+    defaultLine2: 'Houd pas  A=Stop',
+    sampleLine1: 'Koppel: Joas',
+    sampleLine2: 'Houd pas  A=Stop',
+    hint: 'Token: {naam} voor de gebruiker/actie. Wordt getoond bij pas koppelen of login.',
+  },
+  {
+    key: 'check',
+    label: 'Saldo & Coins Check',
+    defaultLine1: 'Scan pas: Saldo',
+    defaultLine2: 'Houd pas  A=Stop',
+    sampleLine1: 'Scan pas: Saldo',
+    sampleLine2: 'Houd pas  A=Stop',
+    hint: 'Getoond wanneer iemand op de terminal een snelle saldo- & WerkCoins-check start.',
+  },
+  {
+    key: 'approved',
+    label: 'Betaling Geslaagd',
+    defaultLine1: 'Betaald! Bedankt',
+    defaultLine2: 'EUR {bedrag} OK',
+    sampleLine1: 'Betaald! Bedankt',
+    sampleLine2: 'EUR 12.50 OK',
+    hint: 'Token: {bedrag}. Wordt na akkoord kort getoond op het LCD-scherm.',
+  },
+  {
+    key: 'declined',
+    label: 'Geweigerd / Fout',
+    defaultLine1: 'Geweigerd!',
+    defaultLine2: '{reden}',
+    sampleLine1: 'Geweigerd!',
+    sampleLine2: 'Te weinig saldo!',
+    hint: 'Token: {reden} (bijv. "Te weinig saldo!"). Leeg regel 2 = toont automatisch de foutreden.',
+  },
+];
+
 export const DEFAULT_TERMINAL_KEY_ACTIONS: {
   keyActionA: HardwareTerminalKeyAction;
   keyActionB: HardwareTerminalKeyAction;
   keyActionC: HardwareTerminalKeyAction;
   keyActionD: HardwareTerminalKeyAction;
+  keyActionStar: HardwareTerminalKeyAction;
+  keyActionHash: HardwareTerminalKeyAction;
 } = {
   keyActionA: 'cancel',
   keyActionB: 'balance_check',
   keyActionC: 'clear',
   keyActionD: 'receipt',
+  keyActionStar: 'clear',
+  keyActionHash: 'none',
+};
+
+export const DEFAULT_STATUS_KEY_ACTIONS: {
+  scan: Record<'A' | 'B' | 'C' | 'D', HardwareTerminalKeyAction>;
+  pin: Record<'A' | 'B' | 'C' | 'D', HardwareTerminalKeyAction>;
+} = {
+  scan: {
+    A: 'cancel',
+    B: 'none',
+    C: 'none',
+    D: 'none',
+  },
+  pin: {
+    A: 'cancel',
+    B: 'none',
+    C: 'clear',
+    D: 'confirm',
+  },
 };
 
 export interface HardwareTerminalConfig {
@@ -328,10 +440,19 @@ export interface HardwareTerminalConfig {
   nfcEnabled?: boolean;
   keypadEnabled?: boolean;
   backlightEnabled?: boolean;
+  screenEnabled?: boolean;
+  displayTextEnabled?: boolean;
   keyActionA?: HardwareTerminalKeyAction;
   keyActionB?: HardwareTerminalKeyAction;
   keyActionC?: HardwareTerminalKeyAction;
   keyActionD?: HardwareTerminalKeyAction;
+  keyActionStar?: HardwareTerminalKeyAction;
+  keyActionHash?: HardwareTerminalKeyAction;
+  statusKeyActions?: {
+    scan?: Partial<Record<'A' | 'B' | 'C' | 'D', HardwareTerminalKeyAction>>;
+    pin?: Partial<Record<'A' | 'B' | 'C' | 'D', HardwareTerminalKeyAction>>;
+  };
+  statusTexts?: Partial<Record<TerminalTextStatusKey, Partial<TerminalStatusTextLines>>>;
 }
 
 export interface HardwareTerminalEffectiveConfig {
@@ -344,10 +465,19 @@ export interface HardwareTerminalEffectiveConfig {
   nfcEnabled: boolean;
   keypadEnabled: boolean;
   backlightEnabled: boolean;
+  screenEnabled: boolean;
+  displayTextEnabled: boolean;
   keyActionA: HardwareTerminalKeyAction;
   keyActionB: HardwareTerminalKeyAction;
   keyActionC: HardwareTerminalKeyAction;
   keyActionD: HardwareTerminalKeyAction;
+  keyActionStar: HardwareTerminalKeyAction;
+  keyActionHash: HardwareTerminalKeyAction;
+  statusKeyActions: {
+    scan: Record<'A' | 'B' | 'C' | 'D', HardwareTerminalKeyAction>;
+    pin: Record<'A' | 'B' | 'C' | 'D', HardwareTerminalKeyAction>;
+  };
+  statusTexts: Record<TerminalTextStatusKey, TerminalStatusTextLines>;
 }
 
 export interface HardwareTerminalState extends HardwareTerminalConfig {
@@ -363,9 +493,42 @@ export interface HardwareTerminalState extends HardwareTerminalConfig {
   picoFw?: string;
   picoIp?: string;
   picoNfcReady?: boolean;
+  bellActive?: boolean;
+  bellId?: string;
+  bellAt?: string;
+  bellReplyId?: string;
+  bellReplyLine1?: string;
+  bellReplyLine2?: string;
+  bellReplyDurationSec?: number;
 }
 
 export const HARDWARE_TERMINAL_HEARTBEAT_STALE_MS = 45000;
+
+export function getTimedMessageRemainingSec(
+  msgId?: string,
+  durationSec?: number,
+  nowMs: number = Date.now()
+): { active: boolean; remainingSec: number | null } {
+  const cleanId = String(msgId || '').trim();
+  if (!cleanId) return { active: false, remainingSec: null };
+  const dur = Number(durationSec);
+  const safeDur = Number.isFinite(dur) ? Math.max(0, Math.floor(dur)) : 0;
+  if (safeDur <= 0) return { active: true, remainingSec: null };
+
+  const underscoreIdx = cleanId.indexOf('_');
+  if (underscoreIdx >= 0) {
+    const sentMs = Number(cleanId.slice(underscoreIdx + 1));
+    if (Number.isFinite(sentMs) && sentMs > 1700000000000) {
+      const expiresAt = sentMs + safeDur * 1000;
+      const diffMs = expiresAt - nowMs;
+      if (diffMs <= 0) {
+        return { active: false, remainingSec: 0 };
+      }
+      return { active: true, remainingSec: Math.ceil(diffMs / 1000) };
+    }
+  }
+  return { active: true, remainingSec: safeDur };
+}
 
 export function getHardwareTerminalEffectiveConfig(
   state?: Partial<HardwareTerminalState> | null
@@ -377,9 +540,22 @@ export function getHardwareTerminalEffectiveConfig(
     return fallback;
   };
   const dur = Number(state?.tempDurationSec);
+  const rawIdle1 = typeof state?.customLine1 === 'string' ? state.customLine1.slice(0, 32) : '';
+  const rawIdle2 = typeof state?.customLine2 === 'string' ? state.customLine2.slice(0, 32) : '';
+  const rawSt = state?.statusTexts || {};
+  const readLine = (key: TerminalTextStatusKey, field: 'line1' | 'line2', fallback: string = '') => {
+    const entry = rawSt[key];
+    if (entry && typeof entry[field] === 'string') {
+      return String(entry[field]).slice(0, 32);
+    }
+    return fallback;
+  };
+  const idle1 = readLine('idle', 'line1', rawIdle1) || rawIdle1;
+  const idle2 = readLine('idle', 'line2', rawIdle2) || rawIdle2;
+
   return {
-    customLine1: typeof state?.customLine1 === 'string' ? state.customLine1.slice(0, 32) : '',
-    customLine2: typeof state?.customLine2 === 'string' ? state.customLine2.slice(0, 32) : '',
+    customLine1: idle1,
+    customLine2: idle2,
     tempLine1: typeof state?.tempLine1 === 'string' ? state.tempLine1.slice(0, 32) : '',
     tempLine2: typeof state?.tempLine2 === 'string' ? state.tempLine2.slice(0, 32) : '',
     tempDurationSec: Number.isFinite(dur) ? Math.max(0, Math.min(86400, Math.floor(dur))) : 0,
@@ -387,10 +563,37 @@ export function getHardwareTerminalEffectiveConfig(
     nfcEnabled: state?.nfcEnabled !== false,
     keypadEnabled: state?.keypadEnabled !== false,
     backlightEnabled: state?.backlightEnabled !== false,
+    screenEnabled: state?.screenEnabled !== false,
+    displayTextEnabled: state?.displayTextEnabled !== false,
     keyActionA: validKey(state?.keyActionA, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionA),
     keyActionB: validKey(state?.keyActionB, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionB),
     keyActionC: validKey(state?.keyActionC, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionC),
     keyActionD: validKey(state?.keyActionD, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionD),
+    keyActionStar: validKey(state?.keyActionStar, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionStar),
+    keyActionHash: validKey(state?.keyActionHash, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionHash),
+    statusKeyActions: {
+      scan: {
+        A: validKey(state?.statusKeyActions?.scan?.A, DEFAULT_STATUS_KEY_ACTIONS.scan.A),
+        B: validKey(state?.statusKeyActions?.scan?.B, DEFAULT_STATUS_KEY_ACTIONS.scan.B),
+        C: validKey(state?.statusKeyActions?.scan?.C, DEFAULT_STATUS_KEY_ACTIONS.scan.C),
+        D: validKey(state?.statusKeyActions?.scan?.D, DEFAULT_STATUS_KEY_ACTIONS.scan.D),
+      },
+      pin: {
+        A: validKey(state?.statusKeyActions?.pin?.A, DEFAULT_STATUS_KEY_ACTIONS.pin.A),
+        B: validKey(state?.statusKeyActions?.pin?.B, DEFAULT_STATUS_KEY_ACTIONS.pin.B),
+        C: validKey(state?.statusKeyActions?.pin?.C, DEFAULT_STATUS_KEY_ACTIONS.pin.C),
+        D: validKey(state?.statusKeyActions?.pin?.D, DEFAULT_STATUS_KEY_ACTIONS.pin.D),
+      },
+    },
+    statusTexts: {
+      idle: { line1: idle1, line2: idle2 },
+      payCard: { line1: readLine('payCard', 'line1'), line2: readLine('payCard', 'line2') },
+      payPin: { line1: readLine('payPin', 'line1'), line2: readLine('payPin', 'line2') },
+      link: { line1: readLine('link', 'line1'), line2: readLine('link', 'line2') },
+      check: { line1: readLine('check', 'line1'), line2: readLine('check', 'line2') },
+      approved: { line1: readLine('approved', 'line1'), line2: readLine('approved', 'line2') },
+      declined: { line1: readLine('declined', 'line1'), line2: readLine('declined', 'line2') },
+    },
   };
 }
 
@@ -1106,6 +1309,8 @@ export async function saveHardwareTerminalConfig(
   if (partial.nfcEnabled !== undefined) cleanPayload.nfcEnabled = Boolean(partial.nfcEnabled);
   if (partial.keypadEnabled !== undefined) cleanPayload.keypadEnabled = Boolean(partial.keypadEnabled);
   if (partial.backlightEnabled !== undefined) cleanPayload.backlightEnabled = Boolean(partial.backlightEnabled);
+  if (partial.screenEnabled !== undefined) cleanPayload.screenEnabled = Boolean(partial.screenEnabled);
+  if (partial.displayTextEnabled !== undefined) cleanPayload.displayTextEnabled = Boolean(partial.displayTextEnabled);
 
   const validActionOrDefault = (val: unknown, fallback: HardwareTerminalKeyAction): HardwareTerminalKeyAction => {
     if (typeof val === 'string' && TERMINAL_KEY_ACTION_OPTIONS.some((o) => o.value === val)) {
@@ -1117,20 +1322,153 @@ export async function saveHardwareTerminalConfig(
   if (partial.keyActionB !== undefined) cleanPayload.keyActionB = validActionOrDefault(partial.keyActionB, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionB);
   if (partial.keyActionC !== undefined) cleanPayload.keyActionC = validActionOrDefault(partial.keyActionC, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionC);
   if (partial.keyActionD !== undefined) cleanPayload.keyActionD = validActionOrDefault(partial.keyActionD, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionD);
+  if (partial.keyActionStar !== undefined) cleanPayload.keyActionStar = validActionOrDefault(partial.keyActionStar, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionStar);
+  if (partial.keyActionHash !== undefined) cleanPayload.keyActionHash = validActionOrDefault(partial.keyActionHash, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionHash);
 
-  if (Object.keys(cleanPayload).length === 0) return;
+  if (Object.keys(cleanPayload).length === 0 && !partial.statusKeyActions && !partial.statusTexts) return;
 
   await fsRunTransaction(async (tx) => {
     const snap = await tx.get(docRef);
+    const existing = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
+    const prevEff = getHardwareTerminalEffectiveConfig(existing);
+
+    const txPayload: Record<string, unknown> = {
+      ...cleanPayload,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (partial.statusKeyActions) {
+      txPayload.statusKeyActions = {
+        scan: {
+          A: validActionOrDefault(partial.statusKeyActions.scan?.A, prevEff.statusKeyActions.scan.A),
+          B: validActionOrDefault(partial.statusKeyActions.scan?.B, prevEff.statusKeyActions.scan.B),
+          C: validActionOrDefault(partial.statusKeyActions.scan?.C, prevEff.statusKeyActions.scan.C),
+          D: validActionOrDefault(partial.statusKeyActions.scan?.D, prevEff.statusKeyActions.scan.D),
+        },
+        pin: {
+          A: validActionOrDefault(partial.statusKeyActions.pin?.A, prevEff.statusKeyActions.pin.A),
+          B: validActionOrDefault(partial.statusKeyActions.pin?.B, prevEff.statusKeyActions.pin.B),
+          C: validActionOrDefault(partial.statusKeyActions.pin?.C, prevEff.statusKeyActions.pin.C),
+          D: validActionOrDefault(partial.statusKeyActions.pin?.D, prevEff.statusKeyActions.pin.D),
+        },
+      };
+    }
+
+    if (partial.statusTexts) {
+      const mergedTexts = { ...prevEff.statusTexts };
+      for (const opt of TERMINAL_TEXT_STATUS_OPTIONS) {
+        const incomingEntry = partial.statusTexts[opt.key];
+        if (incomingEntry) {
+          mergedTexts[opt.key] = {
+            line1: String(incomingEntry.line1 ?? prevEff.statusTexts[opt.key].line1).slice(0, 32),
+            line2: String(incomingEntry.line2 ?? prevEff.statusTexts[opt.key].line2).slice(0, 32),
+          };
+        }
+      }
+      if (partial.statusTexts.idle) {
+        txPayload.customLine1 = mergedTexts.idle.line1;
+        txPayload.customLine2 = mergedTexts.idle.line2;
+      }
+      txPayload.statusTexts = mergedTexts;
+    } else if (partial.customLine1 !== undefined || partial.customLine2 !== undefined) {
+      txPayload.statusTexts = {
+        ...prevEff.statusTexts,
+        idle: {
+          line1: partial.customLine1 !== undefined ? String(partial.customLine1).slice(0, 32) : prevEff.statusTexts.idle.line1,
+          line2: partial.customLine2 !== undefined ? String(partial.customLine2).slice(0, 32) : prevEff.statusTexts.idle.line2,
+        },
+      };
+    }
+
     if (!snap.exists()) {
       tx.set(docRef, sanitizeForFirestore({
         status: 'IDLE' as HardwareTerminalStatus,
-        updatedAt: new Date().toISOString(),
-        ...cleanPayload,
+        ...txPayload,
       }));
     } else {
-      tx.set(docRef, sanitizeForFirestore(cleanPayload), { merge: true });
+      tx.set(docRef, sanitizeForFirestore(txPayload), { merge: true });
     }
+  }, path);
+}
+
+export async function triggerHardwareTerminalBell(
+  terminalId: string = getActiveHardwareTerminalId()
+): Promise<string> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) return '';
+  const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);
+  const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
+  const bellId = `bell_${Date.now()}`;
+  const nowIso = new Date().toISOString();
+
+  await fsRunTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    const payload = sanitizeForFirestore({
+      bellActive: true,
+      bellId,
+      bellAt: nowIso,
+      updatedAt: nowIso,
+    });
+    if (!snap.exists()) {
+      tx.set(docRef, { status: 'IDLE' as HardwareTerminalStatus, ...payload });
+    } else {
+      tx.set(docRef, payload, { merge: true });
+    }
+  }, path);
+  return bellId;
+}
+
+export async function replyToHardwareTerminalBell(
+  terminalId: string,
+  line1: string,
+  line2: string = '',
+  durationSec: number = 8
+): Promise<string> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) return '';
+  const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);
+  const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
+  const replyId = `br_${Date.now()}`;
+  const cleanDur = Number.isFinite(Number(durationSec))
+    ? Math.max(0, Math.min(86400, Math.floor(Number(durationSec))))
+    : 8;
+  const nowIso = new Date().toISOString();
+
+  await fsRunTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    const payload = sanitizeForFirestore({
+      bellActive: false,
+      bellReplyId: replyId,
+      bellReplyLine1: String(line1 || '').slice(0, 32),
+      bellReplyLine2: String(line2 || '').slice(0, 32),
+      bellReplyDurationSec: cleanDur,
+      updatedAt: nowIso,
+    });
+    if (!snap.exists()) {
+      tx.set(docRef, { status: 'IDLE' as HardwareTerminalStatus, ...payload });
+    } else {
+      tx.set(docRef, payload, { merge: true });
+    }
+  }, path);
+  return replyId;
+}
+
+export async function dismissHardwareTerminalBell(terminalId: string): Promise<void> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) return;
+  const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);
+  const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
+  await fsRunTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists()) return;
+    tx.set(
+      docRef,
+      sanitizeForFirestore({
+        bellActive: false,
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true }
+    );
   }, path);
 }
 

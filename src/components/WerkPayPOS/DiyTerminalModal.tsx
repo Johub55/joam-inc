@@ -14,11 +14,13 @@ import {
   FIREBASE_REST_BASE,
   getActiveHardwareTerminalId,
   getHardwareTerminalEffectiveConfig,
+  getTimedMessageRemainingSec,
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalKeyAction,
   HardwareTerminalState,
   subscribeHardwareTerminal,
   TERMINAL_KEY_ACTION_OPTIONS,
+  triggerHardwareTerminalBell,
 } from '../../services/firebase';
 import { TerminalSelector } from './TerminalSelector';
 import { TerminalCustomizationPanel } from './TerminalCustomizationPanel';
@@ -117,6 +119,12 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   }, [activeTerminalId]);
 
   const effectiveCfg = getHardwareTerminalEffectiveConfig(liveTerminalState);
+  const [simNowMs, setSimNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setSimNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     setSimBacklight(effectiveCfg.backlightEnabled);
@@ -124,15 +132,35 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
 
   useEffect(() => {
     if (simState !== 'idle') return;
-    const hasTemp = Boolean(effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId && (effectiveCfg.tempLine1 || effectiveCfg.tempLine2));
+    const bellTiming = getTimedMessageRemainingSec(
+      liveTerminalState?.bellReplyId,
+      liveTerminalState?.bellReplyDurationSec ?? 8,
+      simNowMs
+    );
+    const hasBellReply = Boolean(
+      bellTiming.active &&
+      liveTerminalState?.bellReplyId !== simTempClearedId &&
+      (liveTerminalState?.bellReplyLine1 || liveTerminalState?.bellReplyLine2)
+    );
+    if (hasBellReply) {
+      setSimLcdLine1((liveTerminalState?.bellReplyLine1 || '').slice(0, 16));
+      setSimLcdLine2((liveTerminalState?.bellReplyLine2 || '').slice(0, 16));
+      return;
+    }
+
+    const tempTiming = getTimedMessageRemainingSec(
+      effectiveCfg.tempMsgId,
+      effectiveCfg.tempDurationSec,
+      simNowMs
+    );
+    const hasTemp = Boolean(
+      tempTiming.active &&
+      effectiveCfg.tempMsgId !== simTempClearedId &&
+      (effectiveCfg.tempLine1 || effectiveCfg.tempLine2)
+    );
     if (hasTemp) {
       setSimLcdLine1(effectiveCfg.tempLine1.slice(0, 16));
       setSimLcdLine2(effectiveCfg.tempLine2.slice(0, 16));
-      if (effectiveCfg.tempDurationSec > 0) {
-        const tmId = effectiveCfg.tempMsgId;
-        const timer = window.setTimeout(() => setSimTempClearedId(tmId), effectiveCfg.tempDurationSec * 1000);
-        return () => window.clearTimeout(timer);
-      }
       return;
     }
     if (effectiveCfg.customLine1 || effectiveCfg.customLine2) {
@@ -144,12 +172,17 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     }
   }, [
     simState,
+    simNowMs,
     effectiveCfg.customLine1,
     effectiveCfg.customLine2,
     effectiveCfg.tempMsgId,
     effectiveCfg.tempLine1,
     effectiveCfg.tempLine2,
     effectiveCfg.tempDurationSec,
+    liveTerminalState?.bellReplyId,
+    liveTerminalState?.bellReplyLine1,
+    liveTerminalState?.bellReplyLine2,
+    liveTerminalState?.bellReplyDurationSec,
     simTempClearedId,
   ]);
 
@@ -252,7 +285,32 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
 
   const restoreSimIdleScreen = () => {
     setSimState('idle');
-    const hasTemp = Boolean(effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId && (effectiveCfg.tempLine1 || effectiveCfg.tempLine2));
+    const now = Date.now();
+    const bellTiming = getTimedMessageRemainingSec(
+      liveTerminalState?.bellReplyId,
+      liveTerminalState?.bellReplyDurationSec ?? 8,
+      now
+    );
+    if (
+      bellTiming.active &&
+      liveTerminalState?.bellReplyId !== simTempClearedId &&
+      (liveTerminalState?.bellReplyLine1 || liveTerminalState?.bellReplyLine2)
+    ) {
+      setSimLcdLine1((liveTerminalState?.bellReplyLine1 || '').slice(0, 16));
+      setSimLcdLine2((liveTerminalState?.bellReplyLine2 || '').slice(0, 16));
+      return;
+    }
+
+    const tempTiming = getTimedMessageRemainingSec(
+      effectiveCfg.tempMsgId,
+      effectiveCfg.tempDurationSec,
+      now
+    );
+    const hasTemp = Boolean(
+      tempTiming.active &&
+      effectiveCfg.tempMsgId !== simTempClearedId &&
+      (effectiveCfg.tempLine1 || effectiveCfg.tempLine2)
+    );
     if (hasTemp) {
       setSimLcdLine1(effectiveCfg.tempLine1.slice(0, 16));
       setSimLcdLine2(effectiveCfg.tempLine2.slice(0, 16));
@@ -281,8 +339,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       if (!match) {
         setTimeout(() => {
           setSimState('declined');
-          setSimLcdLine1('Geweigerd!');
-          setSimLcdLine2('Pas onbekend!');
+          setSimLcdLine1((effectiveCfg.statusTexts.declined.line1 || 'Geweigerd!').slice(0, 16));
+          setSimLcdLine2((effectiveCfg.statusTexts.declined.line2 || 'Pas onbekend!').replace(/\{reden\}/g, 'Pas onbekend!').slice(0, 16));
           setTimeout(restoreSimIdleScreen, 2600);
         }, 450);
         return;
@@ -305,8 +363,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     }
 
     setSimState('card_scanned');
-    setSimLcdLine1('#OK *Wis  A=Stop');
-    setSimLcdLine2('PIN: ');
+    setSimLcdLine1((effectiveCfg.statusTexts.payPin.line1 || '#OK *Wis  A=Stop').slice(0, 16));
+    setSimLcdLine2((effectiveCfg.statusTexts.payPin.line2 || 'PIN: ').slice(0, 10));
     setSimPin('');
   };
 
@@ -317,8 +375,10 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       setTimeout(() => {
         setSimState('approved');
         setSimLastReceipt(`Bon #SIM-${String(Date.now()).slice(-4)}`);
-        setSimLcdLine1('Betaald! Bedankt');
-        setSimLcdLine2('Betaling OK');
+        const app1 = (effectiveCfg.statusTexts.approved.line1 || 'Betaald! Bedankt').replace(/\{bedrag\}/g, '0.00');
+        const app2 = (effectiveCfg.statusTexts.approved.line2 || 'Betaling OK').replace(/\{bedrag\}/g, '0.00');
+        setSimLcdLine1(app1.slice(0, 16));
+        setSimLcdLine2(app2.slice(0, 16));
         if (onSimulateCardScan) {
           onSimulateCardScan(simUid, simPin);
         }
@@ -344,8 +404,12 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     if (action === 'clear') {
       if (simState === 'card_scanned') {
         setSimPin((prev) => prev.slice(0, -1));
-      } else if (simState === 'idle' && effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId) {
-        setSimTempClearedId(effectiveCfg.tempMsgId);
+      } else if (simState === 'idle') {
+        if (liveTerminalState?.bellReplyId && liveTerminalState.bellReplyId !== simTempClearedId) {
+          setSimTempClearedId(liveTerminalState.bellReplyId);
+        } else if (effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId) {
+          setSimTempClearedId(effectiveCfg.tempMsgId);
+        }
         restoreSimIdleScreen();
       }
       return;
@@ -358,8 +422,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     }
     if (action === 'balance_check') {
       setSimState('check_card');
-      setSimLcdLine1('Scan pas: Saldo');
-      setSimLcdLine2('Houd pas  A=Stop');
+      setSimLcdLine1((effectiveCfg.statusTexts.check.line1 || 'Scan pas: Saldo').slice(0, 16));
+      setSimLcdLine2((effectiveCfg.statusTexts.check.line2 || 'Houd pas  A=Stop').slice(0, 16));
       return;
     }
     if (action === 'receipt') {
@@ -370,7 +434,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     }
     if (action === 'wifi_info') {
       setSimLcdLine1(`ID: ${activeTerminalId || 'SIM'}`.slice(0, 16));
-      setSimLcdLine2((liveTerminalState?.picoIp || 'Browser Sim v3.6').slice(0, 16));
+      setSimLcdLine2((liveTerminalState?.picoIp || 'Browser Sim v3.7').slice(0, 16));
       setTimeout(restoreSimIdleScreen, 3200);
       return;
     }
@@ -379,9 +443,16 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       return;
     }
     if (action === 'beep') {
-      setSimLcdLine1('Balie Bel!');
-      setSimLcdLine2('*Piep Piep*');
-      setTimeout(restoreSimIdleScreen, 1800);
+      if (activeTerminalId) {
+        triggerHardwareTerminalBell(activeTerminalId).catch(() => {});
+      }
+      if (simState === 'idle') {
+        setSimLcdLine1('Balie Bel!');
+        setSimLcdLine2('Hulp onderweg...');
+        setTimeout(restoreSimIdleScreen, 2200);
+      } else {
+        showToast('Balie Bel signaal verstuurd naar kassa!', 'info');
+      }
       return;
     }
     if (action === 'custom_msg') {
@@ -400,23 +471,38 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       return;
     }
 
-    if (char === 'A') return executeSimCustomKeyAction(effectiveCfg.keyActionA);
-    if (char === 'B') return executeSimCustomKeyAction(effectiveCfg.keyActionB);
-    if (char === 'C') return executeSimCustomKeyAction(effectiveCfg.keyActionC);
-    if (char === 'D') return executeSimCustomKeyAction(effectiveCfg.keyActionD);
-
-    if (simState !== 'card_scanned') return;
-
-    if (char === '*') {
-      setSimPin(prev => prev.slice(0, -1));
+    if (simState === 'idle' || simState === 'approved' || simState === 'declined') {
+      if (char === 'A') return executeSimCustomKeyAction(effectiveCfg.keyActionA);
+      if (char === 'B') return executeSimCustomKeyAction(effectiveCfg.keyActionB);
+      if (char === 'C') return executeSimCustomKeyAction(effectiveCfg.keyActionC);
+      if (char === 'D') return executeSimCustomKeyAction(effectiveCfg.keyActionD);
+      if (char === '*') return executeSimCustomKeyAction(effectiveCfg.keyActionStar);
+      if (char === '#') return executeSimCustomKeyAction(effectiveCfg.keyActionHash);
       return;
     }
-    if (char === '#') {
-      submitSimPin();
+
+    if (simState === 'check_card') {
+      if (char === 'A' || char === 'B' || char === 'C' || char === 'D') {
+        return executeSimCustomKeyAction(effectiveCfg.statusKeyActions.scan[char]);
+      }
       return;
     }
-    if (/^[0-9]$/.test(char) && simPin.length < 6) {
-      setSimPin(prev => prev + char);
+
+    if (simState === 'card_scanned') {
+      if (char === 'A' || char === 'B' || char === 'C' || char === 'D') {
+        return executeSimCustomKeyAction(effectiveCfg.statusKeyActions.pin[char]);
+      }
+      if (char === '*') {
+        setSimPin(prev => prev.slice(0, -1));
+        return;
+      }
+      if (char === '#') {
+        submitSimPin();
+        return;
+      }
+      if (/^[0-9]$/.test(char) && simPin.length < 6) {
+        setSimPin(prev => prev + char);
+      }
     }
   };
 
@@ -1084,7 +1170,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                   </span>
                   {selectedBoard === 'pico_w' && nfcMode === 'i2c' && (
                     <span className="font-mono text-emerald-300 bg-emerald-950/60 px-2 py-0.5 rounded text-[11px] border border-emerald-500/40 font-black">
-                      v3.6 (Live Hartslag + Scherm/NFC/Keypad/ABCD Custom + Secrets)
+                      v3.7 (Balie Bel + Reactie + Per-Status Tekst/Knoppen + Los Scherm)
                     </span>
                   )}
                 </span>
@@ -1187,13 +1273,17 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                   {/* 16x2 I2C LCD Emulatie */}
                   <div
                     className={`border-4 border-slate-800 p-3.5 rounded-xl shadow-inner font-mono space-y-1 select-none transition-colors ${
-                      simBacklight ? 'bg-[#003882] text-cyan-100' : 'bg-slate-900 text-slate-500'
+                      !effectiveCfg.screenEnabled
+                        ? 'bg-black text-transparent'
+                        : simBacklight
+                        ? 'bg-[#003882] text-cyan-100'
+                        : 'bg-slate-900 text-slate-400'
                     }`}
                   >
-                    <div className="text-xs font-bold tracking-widest h-4 overflow-hidden whitespace-pre">
+                    <div className={`text-xs font-bold tracking-widest h-4 overflow-hidden whitespace-pre ${(!effectiveCfg.screenEnabled || !effectiveCfg.displayTextEnabled) ? 'opacity-0' : ''}`}>
                       {simLcdLine1.padEnd(16, ' ')}
                     </div>
-                    <div className="text-xs font-bold tracking-widest h-4 overflow-hidden whitespace-pre flex items-center">
+                    <div className={`text-xs font-bold tracking-widest h-4 overflow-hidden whitespace-pre flex items-center ${(!effectiveCfg.screenEnabled || !effectiveCfg.displayTextEnabled) ? 'opacity-0' : ''}`}>
                       <span>{simLcdLine2}</span>
                       {simState === 'card_scanned' && (
                         <span className="tracking-widest text-amber-300 font-bold">
@@ -1245,7 +1335,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                             : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                         }`}
                       >
-                        {key === '#' ? 'OK' : key === '*' ? 'DEL' : key}
+                        {key === '#' ? (simState === 'card_scanned' ? 'OK' : '#') : key === '*' ? (simState === 'card_scanned' ? 'DEL' : '*') : key}
                       </button>
                     ))}
                   </div>
@@ -1258,6 +1348,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                       <div><strong>B:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionB)?.label}</div>
                       <div><strong>C:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionC)?.label}</div>
                       <div><strong>D:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionD)?.label}</div>
+                      <div><strong>* (IDLE):</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionStar)?.label}</div>
+                      <div><strong># (IDLE):</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionHash)?.label}</div>
                     </div>
                   </div>
                 </div>

@@ -59,10 +59,23 @@ service cloud.firestore {
           'nfcEnabled',
           'keypadEnabled',
           'backlightEnabled',
+          'screenEnabled',
+          'displayTextEnabled',
           'keyActionA',
           'keyActionB',
           'keyActionC',
-          'keyActionD'
+          'keyActionD',
+          'keyActionStar',
+          'keyActionHash',
+          'statusKeyActions',
+          'statusTexts',
+          'bellActive',
+          'bellId',
+          'bellAt',
+          'bellReplyId',
+          'bellReplyLine1',
+          'bellReplyLine2',
+          'bellReplyDurationSec'
         ])
         && isStrLen(data.status, 32)
         && data.status in ['IDLE', 'LINK', 'CARD_SCANNED', 'LINKED', 'PAY', 'SUBMITTED', 'APPROVED', 'DECLINED', 'CHECK_CARD', 'CHECK_RESULT']
@@ -86,10 +99,23 @@ service cloud.firestore {
         && (!('nfcEnabled' in data) || data.nfcEnabled is bool)
         && (!('keypadEnabled' in data) || data.keypadEnabled is bool)
         && (!('backlightEnabled' in data) || data.backlightEnabled is bool)
+        && (!('screenEnabled' in data) || data.screenEnabled is bool)
+        && (!('displayTextEnabled' in data) || data.displayTextEnabled is bool)
         && (!('keyActionA' in data) || isValidTerminalKeyAction(data.keyActionA))
         && (!('keyActionB' in data) || isValidTerminalKeyAction(data.keyActionB))
         && (!('keyActionC' in data) || isValidTerminalKeyAction(data.keyActionC))
-        && (!('keyActionD' in data) || isValidTerminalKeyAction(data.keyActionD));
+        && (!('keyActionD' in data) || isValidTerminalKeyAction(data.keyActionD))
+        && (!('keyActionStar' in data) || isValidTerminalKeyAction(data.keyActionStar))
+        && (!('keyActionHash' in data) || isValidTerminalKeyAction(data.keyActionHash))
+        && (!('statusKeyActions' in data) || (data.statusKeyActions is map && data.statusKeyActions.size() <= 8))
+        && (!('statusTexts' in data) || (data.statusTexts is map && data.statusTexts.size() <= 16))
+        && (!('bellActive' in data) || data.bellActive is bool)
+        && (!('bellId' in data) || isStrLen(data.bellId, 64))
+        && (!('bellAt' in data) || isStrLen(data.bellAt, 64))
+        && (!('bellReplyId' in data) || isStrLen(data.bellReplyId, 64))
+        && (!('bellReplyLine1' in data) || isStrLen(data.bellReplyLine1, 32))
+        && (!('bellReplyLine2' in data) || isStrLen(data.bellReplyLine2, 32))
+        && (!('bellReplyDurationSec' in data) || isNumRange(data.bellReplyDurationSec, 0, 86400));
     }
 
     function isValidProduct(data) {
@@ -447,17 +473,24 @@ service cloud.firestore {
             'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
           ])
           ||
-          // Action 2: POS Terminal Customization (Screen text, temp messages, NFC/Keypad/Backlight, A/B/C/D buttons)
+          // Action 2: POS Terminal Customization (Screen/text/backlight, temp messages, NFC/Keypad, A/B/C/D/*/# & per-status texts)
           incoming().diff(resource.data).affectedKeys().hasOnly([
             'customLine1', 'customLine2', 'tempLine1', 'tempLine2', 'tempDurationSec', 'tempMsgId',
-            'nfcEnabled', 'keypadEnabled', 'backlightEnabled',
-            'keyActionA', 'keyActionB', 'keyActionC', 'keyActionD', 'updatedAt'
+            'nfcEnabled', 'keypadEnabled', 'backlightEnabled', 'screenEnabled', 'displayTextEnabled',
+            'keyActionA', 'keyActionB', 'keyActionC', 'keyActionD', 'keyActionStar', 'keyActionHash',
+            'statusKeyActions', 'statusTexts', 'updatedAt'
           ])
           ||
           // Action 3: Payment / Link / Check Relay State Transition (plus optional Pico heartbeat telemetry)
           incoming().diff(resource.data).affectedKeys().hasOnly([
             'status', 'username', 'amount', 'orderNo', 'scannedUid', 'enteredPin', 'reason', 'updatedAt',
             'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
+          ])
+          ||
+          // Action 4: Balie Bel Trigger & Staff Screen Reply
+          incoming().diff(resource.data).affectedKeys().hasOnly([
+            'bellActive', 'bellId', 'bellAt', 'bellReplyId', 'bellReplyLine1', 'bellReplyLine2', 'bellReplyDurationSec',
+            'updatedAt', 'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
           ])
         );
       allow delete: if false;

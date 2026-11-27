@@ -7,6 +7,7 @@ import { ReceiptModal } from './components/WerkPayPOS/ReceiptModal';
 import { PaymentModal } from './components/WerkPayPOS/PaymentModal';
 import { StaffCashRequestNotifier } from './components/WerkPayPOS/StaffCashRequestNotifier';
 import { StaffPaalPairingNotifier } from './components/WerkPayPOS/StaffPaalPairingNotifier';
+import { TerminalBellNotifier } from './components/WerkPayPOS/TerminalBellNotifier';
 import { AutoUpdateBanner } from './components/AutoUpdateBanner';
 import { AppToast } from './components/AppToast';
 import { TwoFactorChallengeModal } from './components/TwoFactorChallengeModal';
@@ -299,6 +300,7 @@ const MainLayout: React.FC = () => {
       <AppToast />
       {!isEmbedMode && <StaffCashRequestNotifier />}
       {!isEmbedMode && <StaffPaalPairingNotifier />}
+      {!isEmbedMode && <TerminalBellNotifier />}
       <ReceiptModal />
       {showPaymentModal && (
         <PaymentModal onClose={() => setShowPaymentModal(false)} />
