@@ -9,17 +9,21 @@ import {
   X, 
   MapPin, 
   Sparkles,
-  ArrowRight
+  ArrowRight,
+  Radio,
+  CreditCard
 } from 'lucide-react';
 import { 
   getLoyaltyCustomers, 
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
   deductCoinsFromCustomer, 
+  getLoyaltyCustomerNfcUids,
   LOYALTY_REWARDS, 
   LoyaltyCustomer, 
   LoyaltyReward 
 } from '../../services/loyalty';
+import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { AudioFX } from '../../services/audio';
 import { showToast } from '../../services/appToast';
 import { useApp } from '../../context/AppContext';
@@ -39,6 +43,7 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
   const [showRegister, setShowRegister] = useState<boolean>(false);
   const [newName, setNewName] = useState<string>('');
   const [newPhone, setNewPhone] = useState<string>('');
+  const [nfcModalMode, setNfcModalMode] = useState<'scan' | 'link' | null>(null);
 
   // Paal name
   const paalName = localStorage.getItem('wd_loyalty_paal_name') || '📍 Paal 1 (Hoofdingang)';
@@ -176,6 +181,18 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
                     <Phone className="w-3 h-3 text-amber-400" />
                     {activeCustomer.phone}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setNfcModalMode('link')}
+                    className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold"
+                  >
+                    <CreditCard className="w-3 h-3" />
+                    <span>
+                      {getLoyaltyCustomerNfcUids(activeCustomer).length > 0
+                        ? `NFC: ${getLoyaltyCustomerNfcUids(activeCustomer)[0]}`
+                        : 'NFC Pas Koppelen'}
+                    </span>
+                  </button>
                 </div>
 
                 <div className="text-right">
@@ -315,6 +332,15 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setNfcModalMode('scan')}
+                className="w-full py-2.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-black text-xs flex items-center justify-center gap-1.5 transition"
+              >
+                <Radio className="w-4 h-4 text-cyan-300" />
+                <span>Scan NFC Pas (WerkLoyalty / WerkPay)</span>
+              </button>
             </div>
           )}
 
@@ -366,6 +392,21 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
         </div>
 
       </div>
+
+      {nfcModalMode && (
+        <LoyaltyNfcModal
+          mode={nfcModalMode}
+          customer={nfcModalMode === 'link' ? activeCustomer : null}
+          onClose={() => setNfcModalMode(null)}
+          onCustomerFound={(cust) => {
+            setActiveCustomer(cust);
+            setSearchError('');
+          }}
+          onCustomerUpdated={(updated) => {
+            setActiveCustomer(updated);
+          }}
+        />
+      )}
     </div>
   );
 };

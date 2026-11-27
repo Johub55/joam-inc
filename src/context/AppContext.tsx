@@ -56,7 +56,16 @@ import {
   PendingBankWrite
 } from '../services/syncHelpers';
 import { calculateDiscount } from '../services/discountService';
-import { redeemVoucherAnyCustomer, addCoinsToCustomer, isVipSubscriberPhone, issueVoucherForCustomer, findLoyaltyCustomerByPhoneOrName } from '../services/loyalty';
+import {
+  redeemVoucherAnyCustomer,
+  addCoinsToCustomer,
+  isVipSubscriberPhone,
+  issueVoucherForCustomer,
+  findLoyaltyCustomerByPhoneOrName,
+  findLoyaltyCustomerByNfcUid,
+  findLoyaltyCustomerByNfcUidAsync,
+  parseLoyaltyRow
+} from '../services/loyalty';
 import { verifyTotpCode } from '../services/totp';
 import {
   DEFAULT_RECEIPT_PRINTER_CONFIG,
@@ -1579,6 +1588,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updatedAt: new Date().toISOString()
     };
     receiptPrinterConfigRef.current = normalized;
+    cloudSnapshotsRef.current.receiptPrinter = JSON.stringify(normalized);
     setReceiptPrinterConfigState(normalized);
     setSavedReceiptSize(normalized.receiptSize);
     try {
@@ -1919,6 +1929,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     sessions: string;
     blocked: string;
     news: string;
+    receiptPrinter: string;
   }>({
     bank: '',
     users: '',
@@ -1929,7 +1940,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     loyalty: '',
     sessions: '',
     blocked: '',
-    news: ''
+    news: '',
+    receiptPrinter: ''
   });
 
   // Apply parsed settings snapshot helper (reused by fetchCloudData and pos_settings subscription)
@@ -2016,11 +2028,15 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     if (dbSettings.receipt_printer_config && typeof dbSettings.receipt_printer_config === 'object') {
       const normalizedPrinterCfg = normalizeReceiptPrinterConfig(dbSettings.receipt_printer_config);
-      setReceiptPrinterConfigState(normalizedPrinterCfg);
-      setSavedReceiptSize(normalizedPrinterCfg.receiptSize);
-      try {
-        localStorage.setItem('wd_receipt_printer_config', JSON.stringify(normalizedPrinterCfg));
-      } catch {}
+      const printerSnap = JSON.stringify(normalizedPrinterCfg);
+      if (printerSnap !== cloudSnapshotsRef.current.receiptPrinter) {
+        cloudSnapshotsRef.current.receiptPrinter = printerSnap;
+        setReceiptPrinterConfigState(normalizedPrinterCfg);
+        setSavedReceiptSize(normalizedPrinterCfg.receiptSize);
+        try {
+          localStorage.setItem('wd_receipt_printer_config', printerSnap);
+        } catch {}
+      }
     }
   }, []);
 
@@ -2309,32 +2325,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
       // 9. Loyalty customers
       if (Array.isArray(dbLoyalty) && dbLoyalty.length > 0) {
-        const parsedLoyalty = dbLoyalty.map((c: any) => {
-          const phone = String(c.phone || '');
-          const activeVipRec = isVipSubscriberPhone(phone);
-          const isVip = Boolean(c.vipSubscriptionActive || c.vip_subscription_active || activeVipRec);
-          return {
-            id: String(c.id),
-            name: String(c.name || ''),
-            phone,
-            coins: Number(c.coins || 0),
-            totalSpent: Number(c.totalSpent ?? c.total_spent ?? 0),
-            ordersCount: Number(c.ordersCount ?? c.orders_count ?? 0),
-            tier: isVip ? 'VIP Diamant' : ((c.tier as any) || 'Brons'),
-            level: isVip ? 4 : c.level,
-            currentMonthSpent: Number(c.currentMonthSpent ?? c.current_month_spent ?? 0),
-            lastMonthSpent: Number(c.lastMonthSpent ?? c.last_month_spent ?? 0),
-            currentMonthKey: c.currentMonthKey || c.current_month_key || '',
-            monthsBelowTarget: Number(c.monthsBelowTarget ?? c.months_below_target ?? 0),
-            vipSubscriptionActive: isVip,
-            vipSubscriptionExpires: activeVipRec?.expiresAt || c.vipSubscriptionExpires || c.vip_subscription_expires || undefined,
-            vipPlan: activeVipRec?.plan || c.vipPlan || c.vip_plan || undefined,
-            vouchers: Array.isArray(c.vouchers) ? c.vouchers : [],
-            lastSpinDate: c.lastSpinDate || c.last_spin_date || undefined,
-            ordersTodayCount: Number(c.ordersTodayCount ?? c.orders_today_count ?? 0),
-            joinedDate: c.joinedDate || c.joined_date || new Date().toISOString().split('T')[0]
-          };
-        });
+        const parsedLoyalty = dbLoyalty.map(parseLoyaltyRow);
         const loyaltySnap = JSON.stringify(parsedLoyalty);
         if (loyaltySnap !== cloudSnapshotsRef.current.loyalty) {
           cloudSnapshotsRef.current.loyalty = loyaltySnap;
@@ -2477,6 +2468,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
               }
 
               if (!matched) {
+                const loyaltyOnly = await findLoyaltyCustomerByNfcUidAsync(normUid).catch(() => null);
+                if (loyaltyOnly) {
+                  await setHardwareTerminalCheckResult(
+                    {
+                      found: true,
+                      accountHolder: loyaltyOnly.name,
+                      balance: 0,
+                      coins: loyaltyOnly.coins ?? 0,
+                      tier: loyaltyOnly.tier ?? 'Brons',
+                      scannedUid: normUid
+                    },
+                    tid
+                  ).catch(() => {});
+                  return;
+                }
                 await setHardwareTerminalCheckResult(
                   { found: false, scannedUid: normUid, reason: 'Pas onbekend!' },
                   tid
@@ -2485,6 +2491,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
               }
 
               const loyalty =
+                findLoyaltyCustomerByNfcUid(normUid) ||
                 findLoyaltyCustomerByPhoneOrName(matched.account_holder) ||
                 findLoyaltyCustomerByPhoneOrName(matched.username);
               await setHardwareTerminalCheckResult(
@@ -2907,32 +2914,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     unsubs.push(
       fsSubscribeCollection('loyalty_customers', (rawLoyalty) => {
         if (!isMounted || !rawLoyalty || rawLoyalty.length === 0) return;
-        const parsedLoyalty = rawLoyalty.map((c: any) => {
-          const phone = String(c.phone || '');
-          const activeVipRec = isVipSubscriberPhone(phone);
-          const isVip = Boolean(c.vipSubscriptionActive || c.vip_subscription_active || activeVipRec);
-          return {
-            id: String(c.id),
-            name: String(c.name || ''),
-            phone,
-            coins: Number(c.coins || 0),
-            totalSpent: Number(c.totalSpent ?? 0),
-            ordersCount: Number(c.ordersCount ?? 0),
-            tier: isVip ? 'VIP Diamant' : ((c.tier as any) || 'Brons'),
-            level: isVip ? 4 : c.level,
-            currentMonthSpent: Number(c.currentMonthSpent ?? 0),
-            lastMonthSpent: Number(c.lastMonthSpent ?? 0),
-            currentMonthKey: c.currentMonthKey || '',
-            monthsBelowTarget: Number(c.monthsBelowTarget ?? 0),
-            vipSubscriptionActive: isVip,
-            vipSubscriptionExpires: activeVipRec?.expiresAt || c.vipSubscriptionExpires || undefined,
-            vipPlan: activeVipRec?.plan || c.vipPlan || undefined,
-            vouchers: Array.isArray(c.vouchers) ? c.vouchers : [],
-            lastSpinDate: c.lastSpinDate || undefined,
-            ordersTodayCount: Number(c.ordersTodayCount ?? 0),
-            joinedDate: c.joinedDate || new Date().toISOString().split('T')[0]
-          };
-        });
+        const parsedLoyalty = rawLoyalty.map(parseLoyaltyRow);
         const loyaltySnap = JSON.stringify(parsedLoyalty);
         if (loyaltySnap !== cloudSnapshotsRef.current.loyalty) {
           cloudSnapshotsRef.current.loyalty = loyaltySnap;
@@ -3364,6 +3346,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
     const finalTotal = Math.max(0, rawTotal - discountAmount);
 
+    let usedCardUidForCoins = normalizeCardUid(paymentMeta?.cardUid || '');
+
     // 1. If method is WerkPay: charge the bank account
     if (method === 'workpay') {
       const mode = paymentMeta?.mode || 'login';
@@ -3510,6 +3494,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         enqueueOfflineMutation({ type: 'bank_tx', payload: tx });
       });
 
+      if (!usedCardUidForCoins && chargedAccount.card_uid) {
+        usedCardUidForCoins = normalizeCardUid(chargedAccount.card_uid);
+      }
       paymentMeta.account = chargedAccount.username;
       paymentMeta.balance_after = newBal;
       paymentMeta.brand = currentBrandKey;
@@ -3659,9 +3646,14 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       redeemVoucherAnyCustomer(appliedDiscount.code, newOrder.no);
     }
 
-    // Award loyalty coins to customer if linked
+    // Award loyalty coins to customer if linked manually OR via linked NFC card UID
     if (paymentMeta?.loyaltyPhone) {
       addCoinsToCustomer(paymentMeta.loyaltyPhone, finalTotal);
+    } else if (usedCardUidForCoins) {
+      const loyaltyByCard = findLoyaltyCustomerByNfcUid(usedCardUidForCoins);
+      if (loyaltyByCard) {
+        addCoinsToCustomer(loyaltyByCard.phone, finalTotal);
+      }
     }
 
     emptyCart();

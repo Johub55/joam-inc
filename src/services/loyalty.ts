@@ -26,7 +26,27 @@ export interface LoyaltyCustomer {
   vipSubscriptionActive?: boolean;
   vipSubscriptionExpires?: string;
   vipPlan?: 'vip_monthly_499' | 'vip_monthly_999';
+  cardUid?: string;
+  nfcUids?: string[];
   joinedDate: string;
+}
+
+export function normalizeNfcUid(raw?: string | null): string {
+  return String(raw || '').trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 64);
+}
+
+export function getLoyaltyCustomerNfcUids(customer: LoyaltyCustomer | null | undefined): string[] {
+  if (!customer) return [];
+  const set = new Set<string>();
+  const primary = normalizeNfcUid(customer.cardUid);
+  if (primary) set.add(primary);
+  if (Array.isArray(customer.nfcUids)) {
+    for (const u of customer.nfcUids) {
+      const norm = normalizeNfcUid(u);
+      if (norm) set.add(norm);
+    }
+  }
+  return Array.from(set).slice(0, 10);
 }
 
 export interface TierInfo {
@@ -552,6 +572,10 @@ export function parseLoyaltyRow(c: any): LoyaltyCustomer {
       : [],
     lastSpinDate: c.lastSpinDate || c.last_spin_date || undefined,
     ordersTodayCount: Number(c.ordersTodayCount ?? c.orders_today_count ?? 0),
+    cardUid: normalizeNfcUid(c.cardUid || c.card_uid) || undefined,
+    nfcUids: Array.isArray(c.nfcUids)
+      ? Array.from(new Set<string>(c.nfcUids.map((u: any) => normalizeNfcUid(u)).filter(Boolean))).slice(0, 10)
+      : [],
     joinedDate: c.joinedDate || c.joined_date || new Date().toISOString().split('T')[0]
   };
 }
@@ -577,11 +601,13 @@ export async function fetchLoyaltyFromFirestore(): Promise<LoyaltyCustomer[] | n
 export async function findLoyaltyCustomerInFirestore(query: string): Promise<LoyaltyCustomer | null> {
   const clean = query.trim().toLowerCase();
   const cleanPhone = normalizePhone(query);
-  if (!clean && !cleanPhone) return null;
+  const cleanUid = normalizeNfcUid(query);
+  if (!clean && !cleanPhone && !cleanUid) return null;
   const list = await fetchLoyaltyFromFirestore();
   if (!list) return null;
   return (
     list.find((c) => {
+      if (cleanUid && cleanUid.length >= 4 && getLoyaltyCustomerNfcUids(c).includes(cleanUid)) return true;
       const cPhoneClean = normalizePhone(c.phone);
       if (cleanPhone && cPhoneClean.includes(cleanPhone)) return true;
       if (c.phone.toLowerCase().includes(clean)) return true;
@@ -589,6 +615,16 @@ export async function findLoyaltyCustomerInFirestore(query: string): Promise<Loy
       return false;
     }) || null
   );
+}
+
+export async function findLoyaltyCustomerByNfcUidAsync(rawUid: string): Promise<LoyaltyCustomer | null> {
+  const cleanUid = normalizeNfcUid(rawUid);
+  if (!cleanUid) return null;
+  const localMatch = findLoyaltyCustomerByNfcUid(cleanUid);
+  if (localMatch) return localMatch;
+  const remoteList = await fetchLoyaltyFromFirestore();
+  if (!remoteList) return null;
+  return remoteList.find((c) => getLoyaltyCustomerNfcUids(c).includes(cleanUid)) || null;
 }
 
 export function getLoyaltyCustomers(): LoyaltyCustomer[] {
@@ -916,6 +952,13 @@ export async function syncLoyaltyToFirestore(list: LoyaltyCustomer[]) {
         if (c.lastSpinDate) docData.lastSpinDate = String(c.lastSpinDate).slice(0, 32);
         if (c.lastOrderDate) docData.lastOrderDate = String(c.lastOrderDate).slice(0, 32);
         if (typeof c.totalSpins === 'number') docData.totalSpins = c.totalSpins;
+        const primaryUid = normalizeNfcUid(c.cardUid);
+        if (primaryUid) docData.cardUid = primaryUid;
+        if (Array.isArray(c.nfcUids) && c.nfcUids.length > 0) {
+          docData.nfcUids = Array.from(
+            new Set(c.nfcUids.map((u) => normalizeNfcUid(u)).filter(Boolean))
+          ).slice(0, 10);
+        }
 
         batch.set(doc(db, 'loyalty_customers', docId), sanitizeForFirestore(docData));
       }
@@ -959,12 +1002,21 @@ export function normalizePhone(raw: string): string {
   return cleaned;
 }
 
+export function findLoyaltyCustomerByNfcUid(rawUid: string): LoyaltyCustomer | null {
+  const cleanUid = normalizeNfcUid(rawUid);
+  if (!cleanUid) return null;
+  const customers = getLoyaltyCustomers();
+  return customers.find((c) => getLoyaltyCustomerNfcUids(c).includes(cleanUid)) || null;
+}
+
 export function findLoyaltyCustomerByPhoneOrName(query: string): LoyaltyCustomer | null {
   const clean = query.trim().toLowerCase();
   const cleanPhone = normalizePhone(query);
-  if (!clean && !cleanPhone) return null;
+  const cleanUid = normalizeNfcUid(query);
+  if (!clean && !cleanPhone && !cleanUid) return null;
   const customers = getLoyaltyCustomers();
   return customers.find(c => {
+    if (cleanUid && cleanUid.length >= 4 && getLoyaltyCustomerNfcUids(c).includes(cleanUid)) return true;
     const cPhoneClean = normalizePhone(c.phone);
     if (cleanPhone && cPhoneClean.includes(cleanPhone)) return true;
     if (c.phone.toLowerCase().includes(clean)) return true;
@@ -973,12 +1025,127 @@ export function findLoyaltyCustomerByPhoneOrName(query: string): LoyaltyCustomer
   }) || null;
 }
 
-export function registerLoyaltyCustomer(name: string, phone: string, customClient?: any): LoyaltyCustomer {
+export function linkNfcUidToLoyaltyCustomer(
+  customerPhoneOrId: string,
+  rawUid: string,
+  mode: 'primary' | 'extra' = 'primary'
+): { customer: LoyaltyCustomer | null; uid: string; previousOwnerName?: string } {
+  const uid = normalizeNfcUid(rawUid);
+  if (!uid) return { customer: null, uid: '' };
+
+  const customers = getLoyaltyCustomers();
+  const cleanPhone = normalizePhone(customerPhoneOrId);
+  const targetIdx = customers.findIndex(
+    (c) =>
+      c.id === customerPhoneOrId ||
+      c.phone === customerPhoneOrId ||
+      (cleanPhone && normalizePhone(c.phone) === cleanPhone)
+  );
+  if (targetIdx === -1) return { customer: null, uid };
+
+  let previousOwnerName: string | undefined;
+
+  const updatedCustomers = customers.map((c, idx) => {
+    if (idx !== targetIdx) {
+      const hasPrim = normalizeNfcUid(c.cardUid) === uid;
+      const extras = (c.nfcUids || []).map((u) => normalizeNfcUid(u)).filter(Boolean);
+      const hasExtra = extras.includes(uid);
+      if (!hasPrim && !hasExtra) return c;
+      previousOwnerName = c.name;
+      const remainingExtras = extras.filter((u) => u !== uid);
+      return {
+        ...c,
+        cardUid: hasPrim ? (remainingExtras[0] || undefined) : normalizeNfcUid(c.cardUid) || undefined,
+        nfcUids: hasPrim ? remainingExtras.slice(1) : remainingExtras,
+      };
+    }
+
+    const currentPrim = normalizeNfcUid(c.cardUid);
+    const currentExtras = (c.nfcUids || []).map((u) => normalizeNfcUid(u)).filter(Boolean);
+
+    if (mode === 'extra') {
+      if (!currentPrim) {
+        return {
+          ...c,
+          cardUid: uid,
+          nfcUids: currentExtras.filter((u) => u !== uid).slice(0, 10),
+        };
+      }
+      if (currentPrim === uid) {
+        return c;
+      }
+      const nextExtras = Array.from(new Set([...currentExtras.filter((u) => u !== uid), uid])).slice(0, 10);
+      return {
+        ...c,
+        cardUid: currentPrim,
+        nfcUids: nextExtras,
+      };
+    }
+
+    // primary mode
+    const nextExtras = currentExtras.filter((u) => u !== uid).slice(0, 10);
+    return {
+      ...c,
+      cardUid: uid,
+      nfcUids: nextExtras,
+    };
+  });
+
+  saveLoyaltyCustomers(updatedCustomers);
+  return { customer: updatedCustomers[targetIdx], uid, previousOwnerName };
+}
+
+export function unlinkNfcUidFromLoyaltyCustomer(
+  customerPhoneOrId: string,
+  rawUid?: string
+): LoyaltyCustomer | null {
+  const customers = getLoyaltyCustomers();
+  const cleanPhone = normalizePhone(customerPhoneOrId);
+  const targetIdx = customers.findIndex(
+    (c) =>
+      c.id === customerPhoneOrId ||
+      c.phone === customerPhoneOrId ||
+      (cleanPhone && normalizePhone(c.phone) === cleanPhone)
+  );
+  if (targetIdx === -1) return null;
+
+  const target = customers[targetIdx];
+  const uidToRemove = rawUid ? normalizeNfcUid(rawUid) : '';
+  let nextCust: LoyaltyCustomer;
+
+  if (!uidToRemove) {
+    nextCust = { ...target, cardUid: undefined, nfcUids: [] };
+  } else {
+    const prim = normalizeNfcUid(target.cardUid);
+    const extras = (target.nfcUids || []).map((u) => normalizeNfcUid(u)).filter((u) => u && u !== uidToRemove);
+    if (prim === uidToRemove) {
+      nextCust = {
+        ...target,
+        cardUid: extras[0] || undefined,
+        nfcUids: extras.slice(1),
+      };
+    } else {
+      nextCust = {
+        ...target,
+        cardUid: prim || undefined,
+        nfcUids: extras,
+      };
+    }
+  }
+
+  const nextList = customers.map((c, idx) => (idx === targetIdx ? nextCust : c));
+  saveLoyaltyCustomers(nextList);
+  return nextCust;
+}
+
+export function registerLoyaltyCustomer(name: string, phone: string, customClient?: any, initialCardUid?: string): LoyaltyCustomer {
   const customers = getLoyaltyCustomers();
   let cleanPhone = normalizePhone(phone);
   if (!cleanPhone || cleanPhone.length < 6) {
     cleanPhone = `06${Math.floor(10000000 + Math.random() * 90000000)}`;
   }
+
+  const cleanUid = normalizeNfcUid(initialCardUid);
 
   // Check if customer already exists with this phone number
   const existingIdx = customers.findIndex(c => normalizePhone(c.phone) === cleanPhone || c.phone === cleanPhone);
@@ -988,9 +1155,12 @@ export function registerLoyaltyCustomer(name: string, phone: string, customClien
     if (name.trim() && existing.name !== name.trim() && name.trim() !== 'Vaste Klant') {
       customers[existingIdx] = { ...existing, name: name.trim() };
       saveLoyaltyCustomers(customers, customClient);
-      return customers[existingIdx];
     }
-    return existing;
+    if (cleanUid) {
+      const linked = linkNfcUidToLoyaltyCustomer(customers[existingIdx].id, cleanUid, 'primary');
+      return linked.customer || customers[existingIdx];
+    }
+    return customers[existingIdx];
   }
 
   const newCust: LoyaltyCustomer = {
@@ -1001,10 +1171,26 @@ export function registerLoyaltyCustomer(name: string, phone: string, customClien
     totalSpent: 0,
     ordersCount: 0,
     tier: 'Brons',
+    ...(cleanUid ? { cardUid: cleanUid } : {}),
     joinedDate: new Date().toISOString().split('T')[0]
   };
 
-  const updated = [newCust, ...customers];
+  let updated = [newCust, ...customers];
+  if (cleanUid) {
+    // Remove cleanUid from any previous customer
+    updated = updated.map((c, idx) => {
+      if (idx === 0) return c;
+      const prim = normalizeNfcUid(c.cardUid);
+      const extras = (c.nfcUids || []).map((u) => normalizeNfcUid(u)).filter(Boolean);
+      if (prim !== cleanUid && !extras.includes(cleanUid)) return c;
+      const rem = extras.filter((u) => u !== cleanUid);
+      return {
+        ...c,
+        cardUid: prim === cleanUid ? (rem[0] || undefined) : prim || undefined,
+        nfcUids: prim === cleanUid ? rem.slice(1) : rem,
+      };
+    });
+  }
   saveLoyaltyCustomers(updated, customClient);
   return newCust;
 }

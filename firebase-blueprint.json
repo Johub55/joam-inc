@@ -218,6 +218,8 @@
         "lastOrderDate": { "type": "string", "maxLength": 32 },
         "ordersTodayCount": { "type": "number" },
         "joinedDate": { "type": "string", "maxLength": 32 },
+        "cardUid": { "type": "string", "maxLength": 64 },
+        "nfcUids": { "type": "array" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "name", "phone", "coins", "totalSpent", "ordersCount", "tier", "joinedDate"]

@@ -12,6 +12,20 @@ export interface NewsItem {
   isUrgent?: boolean;
 }
 
+export type TvViewMode = 'split' | 'pickup' | 'menu';
+export type TvClockStyle = 'pixel' | 'neon' | 'classic';
+export type TvWidgetKey = 'prep' | 'ready' | 'menu' | 'ticker' | 'deal' | 'waitTime' | 'stats';
+
+export interface TvWidgetsConfig {
+  prep: boolean;
+  ready: boolean;
+  menu: boolean;
+  ticker: boolean;
+  deal: boolean;
+  waitTime: boolean;
+  stats: boolean;
+}
+
 export interface NewsTickerConfig {
   category: 'general' | 'binnenland' | 'sport' | 'tech';
   speedSeconds: number;
@@ -20,19 +34,24 @@ export interface NewsTickerConfig {
   paused: boolean;
   lastUpdated: number;
   layout: 'split_50' | 'menu_focus' | 'pickup_focus';
-  widgets: {
-    prep: boolean;
-    ready: boolean;
-    menu: boolean;
-    ticker: boolean;
-    deal: boolean;
-    waitTime: boolean;
-    stats: boolean;
-  };
+  tvView?: TvViewMode;
+  clockStyle?: TvClockStyle;
+  autoRotate?: boolean;
+  widgets: TvWidgetsConfig;
 }
 
 const CONFIG_KEY = 'wd_pickup_news_config_v2';
 const CUSTOM_ITEMS_KEY = 'wd_pickup_custom_items_v2';
+
+export const DEFAULT_TV_WIDGETS: TvWidgetsConfig = {
+  prep: true,
+  ready: true,
+  menu: true,
+  ticker: true,
+  deal: true,
+  waitTime: true,
+  stats: true
+};
 
 export const DEFAULT_NEWS_CONFIG: NewsTickerConfig = {
   category: 'general',
@@ -42,16 +61,36 @@ export const DEFAULT_NEWS_CONFIG: NewsTickerConfig = {
   paused: false,
   lastUpdated: Date.now(),
   layout: 'split_50',
-  widgets: {
-    prep: true, ready: true, menu: true, ticker: true, deal: true, waitTime: true, stats: true
-  }
+  tvView: 'split',
+  clockStyle: 'pixel',
+  autoRotate: false,
+  widgets: { ...DEFAULT_TV_WIDGETS }
 };
+
+export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): NewsTickerConfig {
+  const parsed = raw && typeof raw === 'object' ? raw : {};
+  return {
+    ...DEFAULT_NEWS_CONFIG,
+    ...parsed,
+    tvView: parsed.tvView === 'pickup' || parsed.tvView === 'menu' || parsed.tvView === 'split'
+      ? parsed.tvView
+      : DEFAULT_NEWS_CONFIG.tvView,
+    clockStyle: parsed.clockStyle === 'pixel' || parsed.clockStyle === 'neon' || parsed.clockStyle === 'classic'
+      ? parsed.clockStyle
+      : DEFAULT_NEWS_CONFIG.clockStyle,
+    autoRotate: typeof parsed.autoRotate === 'boolean' ? parsed.autoRotate : DEFAULT_NEWS_CONFIG.autoRotate,
+    widgets: {
+      ...DEFAULT_TV_WIDGETS,
+      ...(parsed.widgets && typeof parsed.widgets === 'object' ? parsed.widgets : {})
+    }
+  };
+}
 
 export function getNewsConfig(): NewsTickerConfig {
   if (typeof window === 'undefined') return DEFAULT_NEWS_CONFIG;
   try {
     const saved = localStorage.getItem(CONFIG_KEY);
-    return saved ? { ...DEFAULT_NEWS_CONFIG, ...JSON.parse(saved) } : DEFAULT_NEWS_CONFIG;
+    return saved ? normalizeNewsConfig(JSON.parse(saved)) : DEFAULT_NEWS_CONFIG;
   } catch {
     return DEFAULT_NEWS_CONFIG;
   }
@@ -60,14 +99,19 @@ export function getNewsConfig(): NewsTickerConfig {
 export function saveNewsConfig(cfg: NewsTickerConfig) {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
+    const normalized = normalizeNewsConfig({ ...cfg, lastUpdated: cfg.lastUpdated || Date.now() });
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(normalized));
+    localStorage.setItem('wd_tv_widgets', JSON.stringify(normalized.widgets));
+    localStorage.setItem('wd_tv_layout_ratio', normalized.layout);
+    if (normalized.clockStyle) localStorage.setItem('wd_tv_clock_style', normalized.clockStyle);
+    if (normalized.tvView) localStorage.setItem('wd_tv_view', normalized.tvView);
     localStorage.setItem('wd_news_ts', Date.now().toString());
     window.dispatchEvent(new Event('wd_news_config_updated'));
-    broadcastSync('SYNC_NEWS_CONFIG', { config: cfg, customItems: getCustomNewsItems() });
+    broadcastSync('SYNC_NEWS_CONFIG', { config: normalized, customItems: getCustomNewsItems() });
 
     // Cloud sync to Firestore pos_settings
     setDoc(doc(db, 'pos_settings', 'default'), {
-      news_config: cfg,
+      news_config: normalized,
       custom_news_items: getCustomNewsItems(),
       updated_at: new Date().toISOString()
     }, { merge: true }).catch((e) => console.warn('Cloud sync error for news_config:', e));

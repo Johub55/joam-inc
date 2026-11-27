@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
-import { ShieldCheck, User, Lock, X, LogIn, AlertCircle } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
+import { User, Lock, X, LogIn, AlertCircle } from 'lucide-react';
 
 interface PosLoginModalProps {
   onClose: () => void;
@@ -9,11 +10,12 @@ interface PosLoginModalProps {
 }
 
 export const PosLoginModal: React.FC<PosLoginModalProps> = ({ onClose, onSuccess }) => {
-  const { loginPos } = useApp();
+  const { loginPos, activeBrand, customBranding } = useApp();
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const hasCustomBrand = Boolean(customBranding && (customBranding.useCustomBranding || customBranding.realRestaurantMode));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,9 +43,12 @@ export const PosLoginModal: React.FC<PosLoginModalProps> = ({ onClose, onSuccess
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
+            <BrandLogo
+              brand={activeBrand === 'koekploeg' ? 'koekploeg' : 'werkpay'}
+              customEmoji={hasCustomBrand ? customBranding.logoEmoji : undefined}
+              customGradient={hasCustomBrand ? customBranding.headerGradient : undefined}
+              size={40}
+            />
             <div>
               <h2 className="text-base font-black text-white">Personeel Inloggen</h2>
               <p className="text-xs text-slate-400">

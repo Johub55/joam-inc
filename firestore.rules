@@ -263,7 +263,7 @@ service cloud.firestore {
           'monthsBelowTarget', 'tierGraceUntil', 'lastSpinDate', 'totalSpins',
           'lastOrderDate', 'ordersTodayCount', 'vouchers',
           'vipSubscriptionActive', 'vipSubscriptionExpires', 'vipPlan',
-          'joinedDate', 'updatedAt'
+          'joinedDate', 'cardUid', 'nfcUids', 'updatedAt'
         ])
         && isStrLen(data.id, 128)
         && isStrLen(data.name, 120)
@@ -287,6 +287,8 @@ service cloud.firestore {
         && (!('vipSubscriptionActive' in data) || data.vipSubscriptionActive is bool)
         && (!('vipSubscriptionExpires' in data) || isStrLen(data.vipSubscriptionExpires, 32))
         && (!('vipPlan' in data) || isStrLen(data.vipPlan, 32))
+        && (!('cardUid' in data) || isStrLen(data.cardUid, 64))
+        && (!('nfcUids' in data) || (data.nfcUids is list && data.nfcUids.size() <= 10 && (data.nfcUids.size() == 0 || (data.nfcUids[0] is string && data.nfcUids[0].size() <= 64))))
         && (!('updatedAt' in data) || isStrLen(data.updatedAt, 64));
     }
 

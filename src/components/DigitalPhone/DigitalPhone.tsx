@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { euro, formatCardUid } from '../../services/store';
+import { euro, formatCardUid, isVirtualCardNumber } from '../../services/store';
 import { AudioFX } from '../../services/audio';
 import { fsSetDoc, fsSubscribeCollection, sanitizeDocId } from '../../services/firebase';
 import { adjustBankBalanceTransaction, saveBankTransactionToFirestore } from '../../services/firestoreSync';
@@ -35,7 +35,8 @@ import {
   ShoppingBag,
   Briefcase,
   Unlock,
-  Users
+  Users,
+  Radio
 } from 'lucide-react';
 import { BankAccount, PosUser } from '../../types';
 import { GtaEasterEggModal } from '../GtaEasterEggModal';
@@ -46,7 +47,10 @@ import {
   getLoyaltyCustomers, 
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
-  deductCoinsFromCustomer 
+  deductCoinsFromCustomer,
+  getLoyaltyCustomerNfcUids,
+  linkNfcUidToLoyaltyCustomer,
+  unlinkNfcUidFromLoyaltyCustomer
 } from '../../services/loyalty';
 
 interface SMSMessage {
@@ -122,6 +126,7 @@ export const DigitalPhone: React.FC = () => {
   const [loyaltyAuthError, setLoyaltyAuthError] = useState<string | null>(null);
   const [loyaltyIsRegister, setLoyaltyIsRegister] = useState<boolean>(false);
   const [loyaltyRegName, setLoyaltyRegName] = useState<string>('');
+  const [loyaltyNfcInput, setLoyaltyNfcInput] = useState<string>('');
   const [redeemedVoucher, setRedeemedVoucher] = useState<{ title: string; code: string; emoji: string } | null>(null);
 
   // Phone Customization & Settings State
@@ -2883,11 +2888,11 @@ export const DigitalPhone: React.FC = () => {
 
                         <div>
                           <label className="text-[9px] text-slate-300 font-bold uppercase tracking-wider block mb-1">
-                            📱 Mobiel Nummer:
+                            📱 Mobiel Nummer of NFC Pas UID:
                           </label>
                           <input
                             type="text"
-                            placeholder="0612345678"
+                            placeholder="0612345678 of NFC UID"
                             value={loyaltyPhoneInput}
                             onChange={e => setLoyaltyPhoneInput(e.target.value)}
                             className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
@@ -3036,6 +3041,81 @@ export const DigitalPhone: React.FC = () => {
                             </div>
                             <span className="text-[7px] font-mono font-bold text-slate-700 mt-0.5">SCAN BIJ KASSA</span>
                           </div>
+                        </div>
+                      </div>
+
+                      {/* LINKED NFC PASS SECTION */}
+                      <div className="p-3 bg-slate-900 border border-cyan-500/30 rounded-2xl space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-black text-cyan-300 uppercase tracking-wider flex items-center gap-1">
+                            <Radio className="w-3 h-3" /> Gekoppelde NFC Pas
+                          </span>
+                          {currentBankAccount?.card_uid && !isVirtualCardNumber(currentBankAccount.card_uid) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = linkNfcUidToLoyaltyCustomer(loyaltyUser.id || loyaltyUser.phone, currentBankAccount.card_uid, 'primary');
+                                if (res.customer) {
+                                  setLoyaltyUser(res.customer);
+                                  showToast(`WerkPay pas ${res.uid} gekoppeld aan WerkLoyalty!`, 'success');
+                                }
+                              }}
+                              className="text-[9px] px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 font-bold border border-cyan-500/30"
+                            >
+                              Koppel Mijn WerkPay Pas
+                            </button>
+                          )}
+                        </div>
+
+                        {getLoyaltyCustomerNfcUids(loyaltyUser).length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {getLoyaltyCustomerNfcUids(loyaltyUser).map((u) => (
+                              <span
+                                key={u}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-emerald-500/40 text-emerald-300 font-mono text-[10px]"
+                              >
+                                💳 {u}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const updated = unlinkNfcUidFromLoyaltyCustomer(loyaltyUser.id || loyaltyUser.phone, u);
+                                    if (updated) setLoyaltyUser(updated);
+                                  }}
+                                  className="text-rose-400 hover:text-rose-300 ml-0.5"
+                                  title="Ontkoppelen"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[9px] text-slate-400">Nog geen fysieke NFC pas gekoppeld.</p>
+                        )}
+
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={loyaltyNfcInput}
+                            onChange={e => setLoyaltyNfcInput(e.target.value.toUpperCase())}
+                            placeholder="NFC Pas UID (bijv. 04A1B2C3)"
+                            className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-[10px] font-mono text-white focus:outline-none focus:border-cyan-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!loyaltyNfcInput.trim()) return;
+                              const res = linkNfcUidToLoyaltyCustomer(loyaltyUser.id || loyaltyUser.phone, loyaltyNfcInput, 'primary');
+                              if (res.customer) {
+                                setLoyaltyUser(res.customer);
+                                setLoyaltyNfcInput('');
+                                showToast(`NFC pas ${res.uid} gekoppeld!`, 'success');
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px]"
+                          >
+                            Koppel
+                          </button>
                         </div>
                       </div>
 

@@ -1,8 +1,7 @@
 import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
-import { euro, ORDER_KIOSK_USER } from '../../services/store';
+import { euro } from '../../services/store';
 import { Product, CartItem } from '../../types';
-import { PosLoginModal } from './PosLoginModal';
 import { LoyaltyQuickPopup } from './LoyaltyQuickPopup';
 import { GiftCardModal } from './GiftCardModal';
 import { 
@@ -34,8 +33,6 @@ import {
   Flame,
   CheckCircle2,
   RefreshCw,
-  ShoppingBag,
-  Lock,
   ShieldCheck,
   Gift
 } from 'lucide-react';
@@ -157,7 +154,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     removeCoupon,
     coupons,
     currentPosUser,
-    setCurrentPosUser,
     verifyMasterPin
   } = useApp();
 
@@ -182,7 +178,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     ? brandProducts
     : (brandProducts && brandProducts.length > 0 ? brandProducts : products);
 
-  const [showLoginModal, setShowLoginModal] = useState<boolean>(false);
   const [showLoyaltyPopup, setShowLoyaltyPopup] = useState<boolean>(false);
   const [showGiftCardModal, setShowGiftCardModal] = useState<boolean>(false);
   const [selectedCat, setSelectedCat] = useState<string>('Alles');
@@ -776,61 +771,6 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     setCouponFeedback(res.message);
     if (res.success) setTypedCoupon('');
   };
-
-  // Enforce login requirement before ordering: "je moet voordat je kan bestellen enzo inloggen"
-  if (!currentPosUser) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-6 bg-slate-950 overflow-y-auto pb-12">
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 text-center space-y-6 shadow-2xl">
-          <div 
-            className={`w-16 h-16 rounded-2xl flex items-center justify-center text-3xl font-black mx-auto shadow-lg ${
-              isKoekploeg 
-                ? 'bg-gradient-to-br from-amber-500 via-yellow-400 to-amber-600 text-slate-950 shadow-amber-500/30' 
-                : 'bg-gradient-to-br from-blue-600 via-blue-500 to-cyan-400 text-white shadow-blue-500/30'
-            }`}
-          >
-            {effectiveBranding.emoji}
-          </div>
-          <div>
-            <h2 className="text-xl sm:text-2xl font-black text-white">Welkom bij {effectiveBranding.name}</h2>
-            <p className="text-xs sm:text-sm text-slate-400 mt-1.5 leading-relaxed">
-              Bestel als klant of log in als medewerker.
-            </p>
-          </div>
-
-          <div className="space-y-3 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                setCurrentPosUser(ORDER_KIOSK_USER);
-              }}
-              className={`w-full py-4 px-5 rounded-2xl font-black text-sm flex items-center justify-center gap-3 transition shadow-lg active:scale-98 ${
-                isKoekploeg 
-                  ? 'bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 text-slate-950 shadow-amber-500/25' 
-                  : 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-emerald-500/25'
-              }`}
-            >
-              <ShoppingBag className="w-5 h-5 text-slate-950" />
-              <span>Bestellen</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowLoginModal(true)}
-              className="w-full py-3.5 px-5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
-            >
-              <Lock className="w-4 h-4 text-amber-400" />
-              <span>Personeel inloggen</span>
-            </button>
-          </div>
-
-          {showLoginModal && (
-            <PosLoginModal onClose={() => setShowLoginModal(false)} />
-          )}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row h-[calc(100vh-125px)] sm:h-[calc(100vh-130px)] max-h-[880px] my-2 sm:my-3 mx-2 sm:mx-4 rounded-2xl border border-slate-800/80 shadow-2xl bg-slate-950 overflow-hidden">

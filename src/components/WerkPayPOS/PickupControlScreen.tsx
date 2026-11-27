@@ -1,44 +1,115 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Tv, 
-  Rss, 
-  Radio, 
-  Play, 
-  Pause, 
-  RotateCcw, 
-  Send, 
-  Sparkles, 
-  AlertTriangle, 
-  Check, 
-  Volume2, 
-  Clock, 
-  Sliders, 
-  Plus, 
-  Trash2, 
-  RefreshCw,
+import {
+  Tv,
+  Rss,
+  Play,
+  Pause,
+  Send,
+  AlertTriangle,
+  Check,
+  Volume2,
+  Sliders,
+  Plus,
+  Trash2,
   Eye,
   ShieldCheck,
   Megaphone,
-  Lock
+  Lock,
+  LayoutGrid,
+  Sparkles,
+  RotateCcw
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { 
-  getNewsConfig, 
-  saveNewsConfig, 
-  getCustomNewsItems, 
-  saveCustomNewsItems, 
-  NewsTickerConfig, 
-  NewsItem, 
-  REAL_NOS_FALLBACK_HEADLINES 
+import {
+  getNewsConfig,
+  saveNewsConfig,
+  getCustomNewsItems,
+  saveCustomNewsItems,
+  DEFAULT_TV_WIDGETS,
+  NewsTickerConfig,
+  NewsItem,
+  REAL_NOS_FALLBACK_HEADLINES,
+  TvWidgetKey,
+  TvViewMode,
+  TvClockStyle
 } from '../../services/newsService';
 import { AudioFX } from '../../services/audio';
+import { isOrderInProgress, isOrderReady } from '../../services/orderStatus';
+
+interface WidgetMeta {
+  key: TvWidgetKey;
+  emoji: string;
+  label: string;
+  desc: string;
+  accentClass: string;
+  badgeText: string;
+}
+
+const TV_WIDGET_ITEMS: WidgetMeta[] = [
+  {
+    key: 'prep',
+    emoji: '⏳',
+    label: 'Wordt Bereid',
+    desc: 'Toont wachtrij, keukenbereiding en inpakstatus in alle schermen.',
+    accentClass: 'border-amber-500/60 bg-amber-500/10 text-amber-200',
+    badgeText: 'Keuken'
+  },
+  {
+    key: 'ready',
+    emoji: '🔔',
+    label: 'Klaar om Af te Halen',
+    desc: 'Ophaalnummers die klaarliggen bij de balie.',
+    accentClass: 'border-emerald-500/60 bg-emerald-500/10 text-emerald-200',
+    badgeText: 'Balie'
+  },
+  {
+    key: 'menu',
+    emoji: '📖',
+    label: 'Live Menukaart',
+    desc: 'Scrollende digitale menukaart met actuele prijzen en aanbiedingen.',
+    accentClass: 'border-blue-500/60 bg-blue-500/10 text-blue-200',
+    badgeText: 'Menu'
+  },
+  {
+    key: 'deal',
+    emoji: '🔥',
+    label: 'Dagdeal Promo Banner',
+    desc: 'Promotiebalk bovenin het TV-scherm (zichtbaar in elke weergave).',
+    accentClass: 'border-rose-500/60 bg-rose-500/10 text-rose-200',
+    badgeText: 'Bovenbalk'
+  },
+  {
+    key: 'waitTime',
+    emoji: '⏱️',
+    label: 'Geschatte Bereidingstijd',
+    desc: 'Berekent live de wachttijd en wachtrij op basis van openstaande orders.',
+    accentClass: 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200',
+    badgeText: 'Bovenbalk'
+  },
+  {
+    key: 'stats',
+    emoji: '📊',
+    label: 'Live Balie Statistieken',
+    desc: 'Toont live aantallen in bereiding, klaar voor afhaal en vandaag afgehandeld.',
+    accentClass: 'border-indigo-500/60 bg-indigo-500/10 text-indigo-200',
+    badgeText: 'Bovenbalk'
+  },
+  {
+    key: 'ticker',
+    emoji: '💬',
+    label: 'NOS Nieuwsbalk',
+    desc: 'Onderste lichtkrant met NOS-nieuws, weerbericht en spoedmeldingen.',
+    accentClass: 'border-purple-500/60 bg-purple-500/10 text-purple-200',
+    badgeText: 'Onderbalk'
+  }
+];
 
 export const PickupControlScreen: React.FC = () => {
   const { orders, currentPosUser, canAccess, loginPos } = useApp();
 
   const [newsConfig, setNewsConfig] = useState<NewsTickerConfig>(getNewsConfig());
   const [customItems, setCustomItems] = useState<NewsItem[]>(getCustomNewsItems());
-  const [activeTab, setActiveTab] = useState<'ticker' | 'presets' | 'broadcast' | 'status'>('ticker');
+  const [activeTab, setActiveTab] = useState<'ticker' | 'widgets'>('ticker');
 
   const [customAlertInput, setCustomAlertInput] = useState<string>(newsConfig.customAlertText);
   const [newHeadlineTitle, setNewHeadlineTitle] = useState<string>('');
@@ -48,12 +119,17 @@ export const PickupControlScreen: React.FC = () => {
   const [pinInput, setPinInput] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
 
-  const isAuthorized = canAccess('manager') || canAccess('pickup_control') || currentPosUser?.is_admin || currentPosUser?.username.toLowerCase() === 'joas';
+  const isAuthorized =
+    canAccess('manager') ||
+    canAccess('pickup_control') ||
+    currentPosUser?.is_admin ||
+    currentPosUser?.username.toLowerCase() === 'joas';
 
-  // Sync state when local events fire
+  // Sync state when local or remote events fire
   useEffect(() => {
     const handleUpdate = () => {
-      setNewsConfig(getNewsConfig());
+      const latest = getNewsConfig();
+      setNewsConfig(latest);
       setCustomItems(getCustomNewsItems());
     };
     window.addEventListener('wd_news_config_updated', handleUpdate);
@@ -72,25 +148,28 @@ export const PickupControlScreen: React.FC = () => {
         <p className="text-xs text-slate-400 mt-2">
           De TV &amp; Nieuwsbalk Regie Hub is afgeschermd voor bevoegd personeel. Voer je beheerder PIN in.
         </p>
-        <form onSubmit={async (e) => {
-          e.preventDefault();
-          const res = await loginPos('Joas', pinInput);
-          if (res.success) {
-            setPinError('');
-            return;
-          }
-          const res2 = await loginPos('Manager', pinInput);
-          if (res2.success) {
-            setPinError('');
-            return;
-          }
-          setPinError('Onjuiste beheerder PIN / wachtwoord!');
-        }} className="mt-5 space-y-3">
-          <input 
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const res = await loginPos('Joas', pinInput);
+            if (res.success) {
+              setPinError('');
+              return;
+            }
+            const res2 = await loginPos('Manager', pinInput);
+            if (res2.success) {
+              setPinError('');
+              return;
+            }
+            setPinError('Onjuiste beheerder PIN / wachtwoord!');
+          }}
+          className="mt-5 space-y-3"
+        >
+          <input
             type="password"
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
-            placeholder="Voer PIN in (bijv. 1234)..."
+            placeholder="Voer PIN in..."
             className="w-full px-4 py-3 rounded-2xl bg-slate-950 border border-slate-700 text-white font-mono text-center text-lg focus:border-rose-500 outline-none"
           />
           {pinError && <p className="text-xs text-rose-400 font-bold">{pinError}</p>}
@@ -105,16 +184,48 @@ export const PickupControlScreen: React.FC = () => {
     );
   }
 
-  const handleUpdateConfig = (updates: Partial<NewsTickerConfig>) => {
-    const updated = { ...newsConfig, ...updates, lastUpdated: Date.now() };
-    setNewsConfig(updated);
-    saveNewsConfig(updated);
-    showTempSuccess('Nieuwsbalk instellingen live bijgewerkt op het TV-scherm!');
-  };
-
   const showTempSuccess = (msg: string) => {
     setSaveSuccessMsg(msg);
     setTimeout(() => setSaveSuccessMsg(''), 3000);
+  };
+
+  const handleUpdateConfig = (updates: Partial<NewsTickerConfig>, customMsg?: string) => {
+    const updated: NewsTickerConfig = {
+      ...newsConfig,
+      ...updates,
+      widgets: updates.widgets
+        ? { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets, ...updates.widgets }
+        : { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets },
+      lastUpdated: Date.now()
+    };
+    setNewsConfig(updated);
+    saveNewsConfig(updated);
+    showTempSuccess(customMsg || 'TV & Nieuwsbalk instellingen live bijgewerkt op het afhaalscherm!');
+  };
+
+  const handleToggleWidget = (key: TvWidgetKey) => {
+    const nextWidgets = {
+      ...DEFAULT_TV_WIDGETS,
+      ...newsConfig.widgets,
+      [key]: !newsConfig.widgets[key]
+    };
+    const meta = TV_WIDGET_ITEMS.find((w) => w.key === key);
+    handleUpdateConfig(
+      { widgets: nextWidgets },
+      `${meta?.label || key} ${nextWidgets[key] ? 'ingeschakeld' : 'uitgeschakeld'} op het TV-scherm!`
+    );
+  };
+
+  const handleApplyTvPreset = (
+    label: string,
+    patch: {
+      tvView: TvViewMode;
+      layout: 'split_50' | 'menu_focus' | 'pickup_focus';
+      autoRotate: boolean;
+      widgets: Record<TvWidgetKey, boolean>;
+    }
+  ) => {
+    handleUpdateConfig(patch, `Preset "${label}" live toegepast op het TV-scherm!`);
   };
 
   const handleAddCustomItem = (e: React.FormEvent) => {
@@ -138,55 +249,66 @@ export const PickupControlScreen: React.FC = () => {
   };
 
   const handleDeleteCustomItem = (id: string) => {
-    const updated = customItems.filter(it => it.id !== id);
+    const updated = customItems.filter((it) => it.id !== id);
     setCustomItems(updated);
     saveCustomNewsItems(updated);
     showTempSuccess('Bericht verwijderd uit de nieuwsfeed.');
   };
 
-  // Get active items currently playing on TV
   const fallbackList = REAL_NOS_FALLBACK_HEADLINES[newsConfig.category] || REAL_NOS_FALLBACK_HEADLINES.general;
   const currentTvHeadlines = [
-    ...(newsConfig.isCustomAlertActive ? [{ id: 'alert_cur', title: newsConfig.customAlertText, category: '🚨 SPOEDBERICHT', pubDate: 'Zojuist', source: 'Aangepast Bericht' as const, isUrgent: true }] : []),
+    ...(newsConfig.isCustomAlertActive
+      ? [
+          {
+            id: 'alert_cur',
+            title: newsConfig.customAlertText,
+            category: '🚨 SPOEDBERICHT',
+            pubDate: 'Zojuist',
+            source: 'Aangepast Bericht' as const,
+            isUrgent: true
+          }
+        ]
+      : []),
     ...customItems,
     ...fallbackList
   ];
 
-  const readyOrders = orders.filter(o => o.status === 'klaar' && o.orderType !== 'delivery');
-  const prepOrders = orders.filter(o => (o.status === 'wachten' || o.status === 'bereiden' || o.status === 'inpakken') && o.orderType !== 'delivery');
+  const readyOrders = orders.filter((o) => isOrderReady(o.status) && o.orderType !== 'delivery');
+  const prepOrders = orders.filter((o) => isOrderInProgress(o.status) && o.orderType !== 'delivery');
+
+  const currentTvView: TvViewMode = newsConfig.tvView || 'split';
+  const currentClockStyle: TvClockStyle = newsConfig.clockStyle || 'pixel';
+  const currentWidgets = { ...DEFAULT_TV_WIDGETS, ...(newsConfig.widgets || {}) };
+  const activeWidgetCount = Object.values(currentWidgets).filter(Boolean).length;
 
   return (
-    <div className="flex-1 bg-slate-950 text-slate-100 p-3 sm:p-6 overflow-y-auto custom-scroll space-y-6">
-      
+    <div className="flex-1 bg-slate-950 text-slate-100 p-3 sm:p-6 overflow-y-auto custom-scroll space-y-5">
       {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-rose-600/20 border border-rose-500/40 flex items-center justify-center text-rose-400 font-bold text-xl shadow-lg shadow-rose-950/50">
-              📺
-            </div>
-            <div>
-              <h1 className="text-xl font-black text-white flex items-center gap-2">
-                <span>Afhaalscherm &amp; NOS Nieuwsbalk Beheer</span>
-                <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-rose-600/30 text-rose-300 font-bold border border-rose-500/40">
-                  LIVE TV REGIE
-                </span>
-              </h1>
-              <p className="text-xs text-slate-400">
-                Beheer het nieuws op de TV, stuur spoedmeldingen en bekijk live wat er op het afhaalscherm getoond wordt.
-              </p>
-            </div>
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-rose-600/20 border border-rose-500/40 flex items-center justify-center text-rose-400 shadow-lg shadow-rose-950/50">
+            <Tv className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-black text-white flex flex-wrap items-center gap-2">
+              <span>TV &amp; Nieuws Beheer</span>
+              <span className="text-[10px] px-2.5 py-0.5 rounded bg-rose-600/25 text-rose-300 font-bold border border-rose-500/40 uppercase tracking-wider">
+                Live TV Regie
+              </span>
+            </h1>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Beheer de NOS-nieuwsbalk, spoedmeldingen en alle widgets voor het fullscreen afhaalscherm.
+            </p>
           </div>
         </div>
 
-        {/* User Rank & Info Badge */}
-        <div className="flex items-center gap-3">
-          <div className="px-3.5 py-2 rounded-2xl bg-slate-900 border border-slate-800 flex items-center gap-2.5 shadow-md">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="px-3.5 py-2 rounded-2xl bg-slate-900 border border-slate-800 flex items-center gap-2.5">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <div className="text-left">
-              <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Actieve Beheerdersrang:</span>
+              <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Beheerder</span>
               <span className="text-xs font-black text-emerald-300">
-                {currentPosUser?.name || 'Afhaalscherm Supervisor'} (Manager)
+                {currentPosUser?.name || 'Supervisor'}
               </span>
             </div>
           </div>
@@ -194,7 +316,7 @@ export const PickupControlScreen: React.FC = () => {
           <button
             type="button"
             onClick={() => AudioFX.speakOrder(1099, 'Test Omroep', 'dine_in')}
-            className="px-3.5 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 shadow-lg active:scale-95"
+            className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 shadow-lg active:scale-95"
           >
             <Volume2 className="w-4 h-4" />
             <span>Test Omroep op TV</span>
@@ -202,328 +324,789 @@ export const PickupControlScreen: React.FC = () => {
         </div>
       </div>
 
+      {/* Tab Navigation Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-2xl p-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('ticker')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center gap-2 ${
+              activeTab === 'ticker'
+                ? 'bg-rose-600 text-white shadow-lg shadow-rose-950/40'
+                : 'bg-slate-950/60 text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <Rss className="w-4 h-4" />
+            <span>Nieuwsbalk &amp; Spoedberichten</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('widgets')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center gap-2 ${
+              activeTab === 'widgets'
+                ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-950/40'
+                : 'bg-slate-950/60 text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+            <span>TV Scherm &amp; Widgets</span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+                activeTab === 'widgets' ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-amber-400'
+              }`}
+            >
+              {activeWidgetCount}/7
+            </span>
+          </button>
+        </div>
+
+        {/* Live Balie Quick Counter */}
+        <div className="flex items-center gap-4 px-3 text-xs tabular-nums">
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
+            <span className="text-slate-400 font-bold">Bereiden:</span>
+            <span className="font-mono font-black text-amber-300">{prepOrders.length}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="text-slate-400 font-bold">Klaar:</span>
+            <span className="font-mono font-black text-emerald-300">{readyOrders.length}</span>
+          </div>
+        </div>
+      </div>
+
       {/* Success Notification Banner */}
       {saveSuccessMsg && (
         <div className="p-3 bg-emerald-500/20 border border-emerald-500/40 rounded-2xl text-emerald-300 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top duration-200">
-          <Check className="w-4 h-4 text-emerald-400" />
+          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{saveSuccessMsg}</span>
         </div>
       )}
 
-      {/* Live TV Screen Marquee Preview Box */}
-      <div className="p-4 bg-slate-900 border-2 border-rose-600/50 rounded-3xl space-y-3 shadow-2xl relative overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-          <div className="flex items-center gap-2">
-            <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping" />
-            <span className="text-xs font-black uppercase font-mono tracking-wider text-rose-400">
-              LIVE TV SIMULATOR (Wat nu afspeelt op de nieuwsbalk):
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
-              Snelheid: {newsConfig.speedSeconds}s loop
-            </span>
-            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${newsConfig.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
-              {newsConfig.paused ? '⏸️ Gepauzeerd' : '▶️ Actief Binnenhalen'}
-            </span>
-          </div>
-        </div>
-
-        {/* Realistic NOS Red Ticker Replica */}
-        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between gap-3 overflow-hidden shadow-inner">
-          {/* NOS Brand Badge */}
-          <div className="flex items-center gap-2 px-3 py-1 bg-[#E3000F] text-white rounded-xl font-black shrink-0 shadow-lg">
-            <span className="text-xs font-black tracking-widest font-sans">NOS</span>
-            <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 uppercase tracking-wider font-mono">
-              {newsConfig.category}
-            </span>
-          </div>
-
-          {/* Scrolling Ticker Text */}
-          <div className="flex-1 overflow-hidden mx-2 relative h-6 flex items-center">
-            <div className={`whitespace-nowrap flex items-center gap-6 ${newsConfig.paused ? '' : 'animate-marquee'}`}>
-              {[...currentTvHeadlines, ...currentTvHeadlines].map((item, idx) => (
-                <span key={idx} className="flex items-center gap-2.5 shrink-0 text-xs font-bold">
-                  {item.isUrgent ? (
-                    <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded-md text-[10px]">
-                      🚨 SPOED
-                    </span>
-                  ) : (
-                    <span className="text-rose-500 font-black">●</span>
-                  )}
-                  <span className={item.isUrgent ? 'text-amber-300 font-black' : 'text-slate-100'}>
-                    {item.title}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">({item.pubDate})</span>
+      {/* TAB 1: NIEUWSBALK & SPOEDBERICHTEN */}
+      {activeTab === 'ticker' && (
+        <div className="space-y-6">
+          {/* Live TV Screen Marquee Preview Box */}
+          <div className="p-4 bg-slate-900 border-2 border-rose-600/50 rounded-3xl space-y-3 shadow-2xl relative overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping" />
+                <span className="text-xs font-black uppercase font-mono tracking-wider text-rose-400">
+                  Live TV Simulator (Onderste Nieuwsbalk)
                 </span>
-              ))}
-            </div>
-          </div>
+              </div>
 
-          <div className="text-amber-400 font-mono font-bold text-xs shrink-0 px-2">
-            NOS LIVE
-          </div>
-        </div>
-      </div>
-
-      {/* Main Grid: Control Panels */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-
-        {/* Column 1: NOS News Feed & TV Layout Settings */}
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
-          <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-            <Rss className="w-5 h-5 text-rose-500" />
-            <h2 className="text-sm font-black text-white uppercase tracking-wider">
-              1. TV Indeling &amp; Nieuws
-            </h2>
-          </div>
-
-          {/* NOS Category Selector */}
-          <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-300 block">
-              Selecteer NOS Nieuws Categorie:
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: 'general', label: '🌐 Algemeen', desc: 'NOS Hoofdnieuws' },
-                { id: 'binnenland', label: '🇳🇱 Binnenland', desc: 'Nederland Nieuws' },
-                { id: 'sport', label: '⚽ Sport', desc: 'NOS Sport Live' },
-                { id: 'tech', label: '💡 Tech & Economie', desc: 'Innovatie & Markt' }
-              ].map(cat => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => handleUpdateConfig({ category: cat.id as any })}
-                  className={`p-3 rounded-2xl border text-left transition ${
-                    newsConfig.category === cat.id
-                      ? 'bg-rose-600/20 border-rose-500 text-white shadow-lg shadow-rose-950/30'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white hover:bg-slate-850'
+              <div className="flex items-center gap-2 text-xs">
+                {!currentWidgets.ticker && (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px]">
+                    Ticker widget staat uit op TV
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px] tabular-nums">
+                  Snelheid: {newsConfig.speedSeconds}s loop
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    newsConfig.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'
                   }`}
                 >
-                  <div className="font-bold text-xs">{cat.label}</div>
-                  <div className="text-[10px] text-slate-500">{cat.desc}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-3 pt-2 border-t border-slate-800">
-             <label className="text-xs font-bold text-slate-300 block">TV Indeling & Widgets</label>
-             <select 
-               value={newsConfig.layout}
-               onChange={e => handleUpdateConfig({ layout: e.target.value as any })}
-               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white text-xs"
-             >
-               <option value="split_50">Split 50/50</option>
-               <option value="menu_focus">Menu Focus</option>
-               <option value="pickup_focus">Pickup Focus</option>
-             </select>
-
-             <div className="grid grid-cols-2 gap-1 pt-1">
-               {Object.entries(newsConfig.widgets).map(([key, value]) => (
-                 <div key={key} className="flex items-center justify-between bg-slate-950 px-2 py-1 rounded-lg border border-slate-800">
-                   <span className="text-[9px] text-slate-500 uppercase">{key}</span>
-                   <input 
-                     type="checkbox" 
-                     className="toggle toggle-xs" 
-                     checked={value as boolean} 
-                     onChange={e => handleUpdateConfig({ widgets: { ...newsConfig.widgets, [key]: e.target.checked } })} 
-                   />
-                 </div>
-               ))}
-             </div>
-          </div>
-
-          {/* Speed & Pause Controls */}
-          <div className="space-y-3 pt-2 border-t border-slate-800">
-            <label className="text-xs font-bold text-slate-300 block">
-              Ticker Loop Snelheid:
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { speed: 12, label: '⚡ Snel (12s)' },
-                { speed: 22, label: '⚖️ Normaal (22s)' },
-                { speed: 35, label: '🐢 Rustig (35s)' }
-              ].map(sp => (
-                <button
-                  key={sp.speed}
-                  type="button"
-                  onClick={() => handleUpdateConfig({ speedSeconds: sp.speed })}
-                  className={`py-2 px-2 rounded-xl text-xs font-bold border transition ${
-                    newsConfig.speedSeconds === sp.speed
-                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {sp.label}
-                </button>
-              ))}
+                  {newsConfig.paused ? '⏸️ Gepauzeerd' : '▶️ Actief'}
+                </span>
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleUpdateConfig({ paused: !newsConfig.paused })}
-              className={`w-full py-2.5 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition ${
-                newsConfig.paused
-                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
-                  : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700'
-              }`}
-            >
-              {newsConfig.paused ? (
-                <>
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>▶️ Hervat Ticker</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="w-4 h-4 fill-current" />
-                  <span>⏸️ Pauzeer Ticker</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-2.5 flex items-center justify-between gap-3 overflow-hidden shadow-inner">
+              <div className="flex items-center gap-2 px-3 py-1 bg-[#E3000F] text-white rounded-xl font-black shrink-0 shadow-lg">
+                <span className="text-xs font-black tracking-widest font-sans">NOS</span>
+                <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 uppercase tracking-wider font-mono">
+                  {newsConfig.category}
+                </span>
+              </div>
 
-        {/* Column 2: Emergency Alert & Custom Announcements */}
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
-          <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-            <Megaphone className="w-5 h-5 text-amber-400" />
-            <h2 className="text-sm font-black text-white uppercase tracking-wider">
-              2. Spoedbericht &amp; Eetzaal Acties
-            </h2>
-          </div>
-
-          {/* Emergency Alert Toggle */}
-          <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                <AlertTriangle className="w-4 h-4 text-amber-400" />
-                <span>Spoedbericht op TV Ticker:</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => handleUpdateConfig({ isCustomAlertActive: !newsConfig.isCustomAlertActive })}
-                className={`px-3 py-1 rounded-full text-xs font-black transition ${
-                  newsConfig.isCustomAlertActive
-                    ? 'bg-rose-600 text-white shadow-lg animate-pulse'
-                    : 'bg-slate-800 text-slate-400'
-                }`}
-              >
-                {newsConfig.isCustomAlertActive ? '🔴 AAN' : '⚪ UIT'}
-              </button>
-            </div>
-
-            <textarea
-              rows={2}
-              value={customAlertInput}
-              onChange={e => setCustomAlertInput(e.target.value)}
-              placeholder="Bijv: ⚠️ Bestelling #1024 ophalen bij Balie 2!"
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-white placeholder-slate-500 focus:ring-1 focus:ring-amber-400 outline-none"
-            />
-
-            <button
-              type="button"
-              onClick={() => handleUpdateConfig({ customAlertText: customAlertInput, isCustomAlertActive: true })}
-              className="w-full py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Publiceer Spoedbericht op TV</span>
-            </button>
-          </div>
-
-          {/* Form to Add Custom Headline */}
-          <form onSubmit={handleAddCustomItem} className="space-y-2.5 pt-2 border-t border-slate-800">
-            <label className="text-xs font-bold text-slate-300 block">
-              Voeg Aangepast Nieuwsbericht Toe:
-            </label>
-            <input
-              type="text"
-              value={newHeadlineTitle}
-              onChange={e => setNewHeadlineTitle(e.target.value)}
-              placeholder="Titel nieuwsbericht of actie..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white placeholder-slate-500 focus:ring-1 focus:ring-rose-500 outline-none"
-            />
-            <div className="flex gap-2">
-              <select
-                value={newHeadlineCategory}
-                onChange={e => setNewHeadlineCategory(e.target.value)}
-                className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300 outline-none"
-              >
-                <option value="NOS Binnenland">NOS Binnenland</option>
-                <option value="NOS Sport">NOS Sport</option>
-                <option value="NOS Economie">NOS Economie</option>
-                <option value="WerkPay Actie">WerkPay Actie</option>
-              </select>
-              <button
-                type="submit"
-                className="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1"
-              >
-                <Plus className="w-4 h-4 text-emerald-400" />
-                <span>Toevoegen</span>
-              </button>
-            </div>
-          </form>
-        </div>
-
-        {/* Column 3: Live TV Monitor & Headline List */}
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
-          <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-            <Eye className="w-5 h-5 text-cyan-400" />
-            <h2 className="text-sm font-black text-white uppercase tracking-wider">
-              3. Actieve Berichtenlijst op TV
-            </h2>
-          </div>
-
-          <div className="space-y-2 max-h-[360px] overflow-y-auto custom-scroll pr-1">
-            {currentTvHeadlines.map((item, idx) => (
-              <div
-                key={item.id || idx}
-                className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs transition ${
-                  item.isUrgent
-                    ? 'bg-amber-950/20 border-amber-500/40 text-amber-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-300'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-[9px] px-2 py-0.5 rounded bg-rose-600/30 text-rose-300 font-bold border border-rose-500/30 font-mono">
-                      {item.category}
+              <div className="flex-1 overflow-hidden mx-2 relative h-6 flex items-center">
+                <div className={`whitespace-nowrap flex items-center gap-6 ${newsConfig.paused ? '' : 'animate-marquee'}`}>
+                  {[...currentTvHeadlines, ...currentTvHeadlines].map((item, idx) => (
+                    <span key={idx} className="flex items-center gap-2.5 shrink-0 text-xs font-bold">
+                      {item.isUrgent ? (
+                        <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded-md text-[10px]">
+                          🚨 SPOED
+                        </span>
+                      ) : (
+                        <span className="text-rose-500 font-black">●</span>
+                      )}
+                      <span className={item.isUrgent ? 'text-amber-300 font-black' : 'text-slate-100'}>
+                        {item.title}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono">({item.pubDate})</span>
                     </span>
-                    <span className="text-[10px] text-slate-500 font-mono">{item.pubDate}</span>
-                  </div>
-                  <p className="font-bold text-slate-100 truncate">{item.title}</p>
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-amber-400 font-mono font-bold text-xs shrink-0 px-2">NOS LIVE</div>
+            </div>
+          </div>
+
+          {/* 3-Column Control Panels */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Column 1: NOS News Feed & Speed */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
+              <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+                <Rss className="w-5 h-5 text-rose-500" />
+                <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                  1. NOS Nieuws &amp; Snelheid
+                </h2>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 block">Selecteer NOS Nieuws Categorie:</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'general', label: '🌐 Algemeen', desc: 'NOS Hoofdnieuws' },
+                    { id: 'binnenland', label: '🇳🇱 Binnenland', desc: 'Nederland Nieuws' },
+                    { id: 'sport', label: '⚽ Sport', desc: 'NOS Sport Live' },
+                    { id: 'tech', label: '💡 Tech & Economie', desc: 'Innovatie & Markt' }
+                  ].map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => handleUpdateConfig({ category: cat.id as any })}
+                      className={`p-3 rounded-2xl border text-left transition ${
+                        newsConfig.category === cat.id
+                          ? 'bg-rose-600/20 border-rose-500 text-white shadow-lg shadow-rose-950/30'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="font-bold text-xs">{cat.label}</div>
+                      <div className="text-[10px] text-slate-500">{cat.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-2 border-t border-slate-800">
+                <label className="text-xs font-bold text-slate-300 block">Ticker Loop Snelheid:</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { speed: 12, label: '⚡ Snel (12s)' },
+                    { speed: 22, label: '⚖️ Normaal (22s)' },
+                    { speed: 35, label: '🐢 Rustig (35s)' }
+                  ].map((sp) => (
+                    <button
+                      key={sp.speed}
+                      type="button"
+                      onClick={() => handleUpdateConfig({ speedSeconds: sp.speed })}
+                      className={`py-2 px-2 rounded-xl text-xs font-bold border transition ${
+                        newsConfig.speedSeconds === sp.speed
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {sp.label}
+                    </button>
+                  ))}
                 </div>
 
-                {item.id.startsWith('custom_') && (
+                <button
+                  type="button"
+                  onClick={() => handleUpdateConfig({ paused: !newsConfig.paused })}
+                  className={`w-full py-2.5 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition ${
+                    newsConfig.paused
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                      : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700'
+                  }`}
+                >
+                  {newsConfig.paused ? (
+                    <>
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Hervat Ticker</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-4 h-4 fill-current" />
+                      <span>Pauzeer Ticker</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Column 2: Emergency Alert & Custom Announcements */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
+              <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+                <Megaphone className="w-5 h-5 text-amber-400" />
+                <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                  2. Spoedbericht &amp; Eetzaal Acties
+                </h2>
+              </div>
+
+              <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    <span>Spoedbericht op TV:</span>
+                  </span>
                   <button
                     type="button"
-                    onClick={() => handleDeleteCustomItem(item.id)}
-                    className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-400 transition"
-                    title="Verwijder dit bericht uit de TV-ticker"
+                    onClick={() => handleUpdateConfig({ isCustomAlertActive: !newsConfig.isCustomAlertActive })}
+                    className={`px-3 py-1 rounded-full text-xs font-black transition ${
+                      newsConfig.isCustomAlertActive
+                        ? 'bg-rose-600 text-white shadow-lg animate-pulse'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {newsConfig.isCustomAlertActive ? '🔴 AAN' : '⚪ UIT'}
                   </button>
-                )}
-              </div>
-            ))}
-          </div>
+                </div>
 
-          {/* Quick TV Order Stats */}
-          <div className="p-3 bg-slate-950 border border-slate-800 rounded-2xl grid grid-cols-2 gap-2 text-center text-xs">
-            <div>
-              <span className="text-[10px] text-slate-500 block uppercase font-bold">Klaar om Af te Halen:</span>
-              <span className="text-lg font-black text-emerald-400 font-mono">{readyOrders.length} orders</span>
+                <textarea
+                  rows={2}
+                  value={customAlertInput}
+                  onChange={(e) => setCustomAlertInput(e.target.value)}
+                  placeholder="Bijv: ⚠️ Bestelling #1024 ophalen bij Balie 2!"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-white placeholder-slate-500 focus:ring-1 focus:ring-amber-400 outline-none"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => handleUpdateConfig({ customAlertText: customAlertInput, isCustomAlertActive: true })}
+                  className="w-full py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl transition flex items-center justify-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Publiceer Spoedbericht op TV</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleAddCustomItem} className="space-y-2.5 pt-2 border-t border-slate-800">
+                <label className="text-xs font-bold text-slate-300 block">Voeg Aangepast Nieuwsbericht Toe:</label>
+                <input
+                  type="text"
+                  value={newHeadlineTitle}
+                  onChange={(e) => setNewHeadlineTitle(e.target.value)}
+                  placeholder="Titel nieuwsbericht of actie..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl p-2.5 text-xs text-white placeholder-slate-500 focus:ring-1 focus:ring-rose-500 outline-none"
+                />
+                <div className="flex gap-2">
+                  <select
+                    value={newHeadlineCategory}
+                    onChange={(e) => setNewHeadlineCategory(e.target.value)}
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300 outline-none"
+                  >
+                    <option value="NOS Binnenland">NOS Binnenland</option>
+                    <option value="NOS Sport">NOS Sport</option>
+                    <option value="NOS Economie">NOS Economie</option>
+                    <option value="WerkPay Actie">WerkPay Actie</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1"
+                  >
+                    <Plus className="w-4 h-4 text-emerald-400" />
+                    <span>Toevoegen</span>
+                  </button>
+                </div>
+              </form>
             </div>
-            <div>
-              <span className="text-[10px] text-slate-500 block uppercase font-bold">In Bereiding:</span>
-              <span className="text-lg font-black text-amber-400 font-mono">{prepOrders.length} orders</span>
+
+            {/* Column 3: Live TV Headline List */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
+              <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+                <Eye className="w-5 h-5 text-cyan-400" />
+                <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                  3. Actieve Berichtenlijst op TV
+                </h2>
+              </div>
+
+              <div className="space-y-2 max-h-[380px] overflow-y-auto custom-scroll pr-1">
+                {currentTvHeadlines.map((item, idx) => (
+                  <div
+                    key={item.id || idx}
+                    className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs transition ${
+                      item.isUrgent
+                        ? 'bg-amber-950/20 border-amber-500/40 text-amber-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="text-[9px] px-2 py-0.5 rounded bg-rose-600/30 text-rose-300 font-bold border border-rose-500/30 font-mono">
+                          {item.category}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-mono">{item.pubDate}</span>
+                      </div>
+                      <p className="font-bold text-slate-100 truncate">{item.title}</p>
+                    </div>
+
+                    {item.id.startsWith('custom_') && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomItem(item.id)}
+                        className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-600 hover:text-white text-rose-400 transition"
+                        title="Verwijder dit bericht uit de TV-ticker"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </div>
+      )}
 
-      </div>
+      {/* TAB 2: TV SCHERM & WIDGETS */}
+      {activeTab === 'widgets' && (
+        <div className="space-y-6">
+          {/* Top Row: Screen Mode, Ratio, Clock Style & Live Layout Schematic */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* Left 7 cols: Display Mode + Clock & Ratio */}
+            <div className="xl:col-span-7 bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-5 h-5 text-amber-400" />
+                  <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                    1. Fullscreen TV Weergave &amp; Stijl
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleApplyTvPreset('Standaard Alles Aan', {
+                      tvView: 'split',
+                      layout: 'split_50',
+                      autoRotate: false,
+                      widgets: { ...DEFAULT_TV_WIDGETS }
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 flex items-center gap-1.5 transition"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Standaard</span>
+                </button>
+              </div>
 
+              {/* Schermweergave Modus */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 block">
+                  Hoofdmodus Fullscreen Afhaalscherm:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      id: 'split' as TvViewMode,
+                      emoji: '⚡',
+                      title: 'Splitscreen',
+                      desc: 'Afhaal + Menukaart naast elkaar'
+                    },
+                    {
+                      id: 'menu' as TvViewMode,
+                      emoji: '📖',
+                      title: 'Menukaart Focus',
+                      desc: 'Menu hoofdbeeld + geselecteerde widgets'
+                    },
+                    {
+                      id: 'pickup' as TvViewMode,
+                      emoji: '🛍️',
+                      title: 'Afhaalbalie Focus',
+                      desc: 'Bereiden & Klaar + geselecteerde widgets'
+                    }
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => handleUpdateConfig({ tvView: mode.id, autoRotate: false })}
+                      className={`p-3.5 rounded-2xl border-2 text-left transition ${
+                        currentTvView === mode.id && !newsConfig.autoRotate
+                          ? 'bg-amber-500/15 border-amber-400 text-white shadow-lg'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-xl mb-1">{mode.emoji}</div>
+                      <div className="text-xs font-black text-white">{mode.title}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{mode.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Splitscreen Verhouding & Auto-Wisselen */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300 block">
+                    Splitscreen Verhouding:
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'split_50', ratio: '50 / 50', label: 'Gelijk' },
+                      { id: 'menu_focus', ratio: '30 / 70', label: 'Menu+' },
+                      { id: 'pickup_focus', ratio: '70 / 30', label: 'Afhaal+' }
+                    ].map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleUpdateConfig({ layout: r.id as any })}
+                        className={`p-2 rounded-xl border text-center transition ${
+                          newsConfig.layout === r.id
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span className="block font-mono font-black text-[11px]">{r.ratio}</span>
+                        <span className="block text-[10px] opacity-80">{r.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300 block">Klok &amp; Thema Stijl:</label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'pixel' as TvClockStyle, emoji: '👾', label: 'Pixel' },
+                      { id: 'neon' as TvClockStyle, emoji: '⚡', label: 'Neon' },
+                      { id: 'classic' as TvClockStyle, emoji: '🏛️', label: 'Klassiek' }
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => handleUpdateConfig({ clockStyle: st.id })}
+                        className={`p-2 rounded-xl border text-center transition ${
+                          currentClockStyle === st.id
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span className="block text-sm">{st.emoji}</span>
+                        <span className="block text-[10px] font-bold">{st.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Auto Rotate Toggle */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs font-black text-white block">🔄 Automatisch Wisselen (Afhaal ⇄ Menu)</span>
+                  <span className="text-[11px] text-slate-400 block">
+                    Wisselt elke 15–25 seconden tussen Afhaalbalie Focus en Menukaart Focus met behoud van je widgets.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextRotate = !newsConfig.autoRotate;
+                    handleUpdateConfig({
+                      autoRotate: nextRotate,
+                      tvView: nextRotate && currentTvView === 'split' ? 'pickup' : currentTvView
+                    });
+                  }}
+                  className={`px-4 py-2 rounded-xl text-xs font-black shrink-0 transition ${
+                    newsConfig.autoRotate ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {newsConfig.autoRotate ? 'AAN ✓' : 'UIT'}
+                </button>
+              </div>
+            </div>
+
+            {/* Right 5 cols: Live Visual Layout Preview & Presets */}
+            <div className="xl:col-span-5 bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-cyan-400" />
+                    <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                      Live Schermopbouw Voorbeeld
+                    </h2>
+                  </div>
+                  <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">
+                    {currentTvView} · {currentClockStyle}
+                  </span>
+                </div>
+
+                {/* Schematic Live Mini-TV */}
+                <div className="bg-slate-950 border-2 border-slate-800 rounded-2xl p-3 space-y-2">
+                  {/* Mock TV Header */}
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2 text-[10px]">
+                    <span className="font-black text-white">AFHAALSCHERM</span>
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-emerald-400">
+                      12:34:56 ({currentClockStyle})
+                    </span>
+                  </div>
+
+                  {/* Mock Top Utility Strip */}
+                  {(currentWidgets.waitTime || currentWidgets.deal || currentWidgets.stats) && (
+                    <div
+                      className={`grid gap-1.5 ${
+                        Number(currentWidgets.waitTime) + Number(currentWidgets.deal) + Number(currentWidgets.stats) === 1
+                          ? 'grid-cols-1'
+                          : Number(currentWidgets.waitTime) + Number(currentWidgets.deal) + Number(currentWidgets.stats) === 2
+                          ? 'grid-cols-2'
+                          : 'grid-cols-3'
+                      }`}
+                    >
+                      {currentWidgets.waitTime && (
+                        <div className="px-2 py-1.5 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 truncate">
+                          ⏱️ Wachttijd
+                        </div>
+                      )}
+                      {currentWidgets.deal && (
+                        <div className="px-2 py-1.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-[10px] font-bold text-rose-200 truncate">
+                          🔥 Dagdeal
+                        </div>
+                      )}
+                      {currentWidgets.stats && (
+                        <div className="px-2 py-1.5 rounded-lg bg-indigo-950/60 border border-indigo-500/40 text-[10px] font-bold text-indigo-200 truncate">
+                          📊 Statistieken
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Mock Main Grid */}
+                  {(() => {
+                    const hasOrders = currentWidgets.prep || currentWidgets.ready;
+                    const hasMenu = currentWidgets.menu;
+                    if (!hasOrders && !hasMenu) {
+                      return (
+                        <div className="h-24 rounded-xl border border-dashed border-slate-800 flex items-center justify-center text-[11px] text-slate-500 font-bold">
+                          Logo &amp; Ruststand (geen hoofdwidgets)
+                        </div>
+                      );
+                    }
+                    const ordersSpan =
+                      hasOrders && hasMenu
+                        ? currentTvView === 'menu'
+                          ? 'col-span-4'
+                          : currentTvView === 'pickup'
+                          ? 'col-span-8'
+                          : newsConfig.layout === 'menu_focus'
+                          ? 'col-span-4'
+                          : newsConfig.layout === 'pickup_focus'
+                          ? 'col-span-8'
+                          : 'col-span-5'
+                        : 'col-span-12';
+                    const menuSpan =
+                      hasOrders && hasMenu
+                        ? currentTvView === 'menu'
+                          ? 'col-span-8'
+                          : currentTvView === 'pickup'
+                          ? 'col-span-4'
+                          : newsConfig.layout === 'menu_focus'
+                          ? 'col-span-8'
+                          : newsConfig.layout === 'pickup_focus'
+                          ? 'col-span-4'
+                          : 'col-span-7'
+                        : 'col-span-12';
+
+                    return (
+                      <div className="grid grid-cols-12 gap-2 h-28">
+                        {hasOrders && (
+                          <div className={`${ordersSpan} flex flex-col gap-1.5`}>
+                            {currentWidgets.prep && (
+                              <div className="flex-1 rounded-xl bg-amber-950/40 border border-amber-500/40 p-2 text-[10px] font-black text-amber-300 flex items-center justify-between">
+                                <span>⏳ Bereiden</span>
+                                <span className="font-mono tabular-nums">{prepOrders.length}</span>
+                              </div>
+                            )}
+                            {currentWidgets.ready && (
+                              <div className="flex-1 rounded-xl bg-emerald-950/50 border border-emerald-500/50 p-2 text-[10px] font-black text-emerald-300 flex items-center justify-between">
+                                <span>🔔 Klaar</span>
+                                <span className="font-mono tabular-nums">{readyOrders.length}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {hasMenu && (
+                          <div
+                            className={`${menuSpan} rounded-xl bg-blue-950/40 border border-blue-500/40 p-2 text-[10px] font-black text-blue-200 flex flex-col justify-between`}
+                          >
+                            <span>📖 Live Menukaart</span>
+                            <span className="text-[9px] text-blue-300/70 font-normal">
+                              {hasOrders
+                                ? currentTvView === 'menu'
+                                  ? 'Menu hoofdvlak + live afhaal ernaast'
+                                  : 'Automatisch scrollende prijzen'
+                                : 'Volledige breedte (4 kolommen)'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Mock Ticker */}
+                  {currentWidgets.ticker && (
+                    <div className="px-2.5 py-1.5 rounded-lg bg-[#E3000F]/20 border border-rose-500/40 text-[10px] font-bold text-rose-200 flex items-center justify-between">
+                      <span>💬 NOS Nieuwsbalk</span>
+                      <span className="font-mono uppercase">{newsConfig.category}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Snelle Presets */}
+              <div className="space-y-2 pt-2 border-t border-slate-800">
+                <label className="text-xs font-bold text-slate-300 block">Snelle Widget Presets:</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyTvPreset('Menu + Balie Widgets', {
+                        tvView: 'menu',
+                        layout: 'menu_focus',
+                        autoRotate: false,
+                        widgets: {
+                          prep: true,
+                          ready: true,
+                          menu: true,
+                          deal: true,
+                          waitTime: true,
+                          stats: false,
+                          ticker: true
+                        }
+                      })
+                    }
+                    className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-blue-500/40 text-left transition"
+                  >
+                    <div className="text-xs font-black text-blue-300">📖 Menu + Balie</div>
+                    <div className="text-[10px] text-slate-400">Menukaart met afhaal &amp; deal</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyTvPreset('Alleen Menukaart', {
+                        tvView: 'menu',
+                        layout: 'menu_focus',
+                        autoRotate: false,
+                        widgets: {
+                          prep: false,
+                          ready: false,
+                          menu: true,
+                          deal: true,
+                          waitTime: false,
+                          stats: false,
+                          ticker: true
+                        }
+                      })
+                    }
+                    className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-amber-500/40 text-left transition"
+                  >
+                    <div className="text-xs font-black text-amber-300">🍔 Alleen Menukaart</div>
+                    <div className="text-[10px] text-slate-400">4 kolommen + dagdeal</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyTvPreset('Express Afhaalbalie', {
+                        tvView: 'pickup',
+                        layout: 'pickup_focus',
+                        autoRotate: false,
+                        widgets: {
+                          prep: true,
+                          ready: true,
+                          menu: false,
+                          deal: false,
+                          waitTime: true,
+                          stats: true,
+                          ticker: true
+                        }
+                      })
+                    }
+                    className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/40 text-left transition"
+                  >
+                    <div className="text-xs font-black text-emerald-300">🔔 Express Afhaal</div>
+                    <div className="text-[10px] text-slate-400">Alleen orders, wachttijd &amp; stats</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyTvPreset('Volledig Splitscreen', {
+                        tvView: 'split',
+                        layout: 'split_50',
+                        autoRotate: false,
+                        widgets: { ...DEFAULT_TV_WIDGETS }
+                      })
+                    }
+                    className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-cyan-500/40 text-left transition"
+                  >
+                    <div className="text-xs font-black text-cyan-300">⚡ Alles Aan</div>
+                    <div className="text-[10px] text-slate-400">Splitscreen met alle 7 widgets</div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Row: 7 Individual Interactive Widget Cards */}
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                  2. Widgets In- en Uitschakelen op het Fullscreen Scherm
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Elke widget die je hier aan- of uitzet past het fullscreen afhaalscherm direct aan — ook in Menukaart Focus en Afhaalbalie Focus.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-black text-amber-400 tabular-nums">
+                {activeWidgetCount} van 7 actief
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+              {TV_WIDGET_ITEMS.map((item) => {
+                const enabled = Boolean(currentWidgets[item.key]);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleToggleWidget(item.key)}
+                    className={`p-4 rounded-2xl border-2 text-left transition flex flex-col justify-between gap-3 ${
+                      enabled
+                        ? `${item.accentClass} shadow-md`
+                        : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-2xl">{item.emoji}</span>
+                        <div>
+                          <div className="text-xs font-black text-white">{item.label}</div>
+                          <span className="text-[10px] font-mono uppercase tracking-wider opacity-75">
+                            {item.badgeText}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Crisp Tailwind Toggle Track */}
+                      <div
+                        className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${
+                          enabled ? 'bg-emerald-500' : 'bg-slate-700'
+                        }`}
+                      >
+                        <div
+                          className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
+                            enabled ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] leading-snug opacity-85">{item.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

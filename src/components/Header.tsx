@@ -6,6 +6,7 @@ import { PosScreenType } from '../types';
 import { showToast } from '../services/appToast';
 import { PosLoginModal } from './WerkPayPOS/PosLoginModal';
 import { DiyTerminalModal } from './WerkPayPOS/DiyTerminalModal';
+import { BrandLogo } from './BrandLogo';
 import { 
   Utensils, 
   CreditCard, 
@@ -183,17 +184,12 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
         
         {/* Brand Identification with Brand Switcher */}
         <div className="flex items-center gap-3">
-          <div 
-            className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-2xl shadow-lg transition-all ${
-              hasCustomBrand
-                ? `bg-gradient-to-r ${customBranding.headerGradient} text-white shadow-lg`
-                : isKoekploeg 
-                ? 'bg-gradient-to-br from-amber-500 via-yellow-400 to-amber-600 text-slate-950 shadow-amber-500/30'
-                : 'bg-gradient-to-br from-blue-600 via-blue-500 to-cyan-400 text-white shadow-blue-500/25'
-            }`}
-          >
-            {displayBranding.logoEmoji}
-          </div>
+          <BrandLogo
+            brand={isKoekploeg ? 'koekploeg' : 'werkpay'}
+            customEmoji={hasCustomBrand ? customBranding.logoEmoji : undefined}
+            customGradient={hasCustomBrand ? customBranding.headerGradient : undefined}
+            size={40}
+          />
           <div>
             <div className="flex items-center gap-2">
               <span className="font-extrabold text-lg tracking-tight text-white">{displayBranding.name}</span>

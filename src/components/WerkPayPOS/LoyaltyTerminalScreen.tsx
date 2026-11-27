@@ -28,7 +28,10 @@ import {
   Globe,
   Tag,
   Flame,
-  ArrowLeft
+  ArrowLeft,
+  Radio,
+  CreditCard,
+  Link2
 } from 'lucide-react';
 import { 
   getLoyaltyCustomers, 
@@ -47,10 +50,12 @@ import {
   getTierInfo,
   OPENBARE_DAGDEALS,
   OpenbareDagdeal,
-  createGuestVoucher
+  createGuestVoucher,
+  getLoyaltyCustomerNfcUids
 } from '../../services/loyalty';
 import { LoyaltyFortuneWheel } from './LoyaltyFortuneWheel';
 import { LoyaltyLevelCard } from './LoyaltyLevelCard';
+import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { AudioFX } from '../../services/audio';
 import { euro, INITIAL_POS_USERS } from '../../services/store';
 import { broadcastSync } from '../../services/syncHelpers';
@@ -175,6 +180,8 @@ export const LoyaltyTerminalScreen: React.FC = () => {
   const [showRegisterModal, setShowRegisterModal] = useState<boolean>(false);
   const [newCustName, setNewCustName] = useState<string>('');
   const [newCustPhone, setNewCustPhone] = useState<string>('');
+  const [newCustUid, setNewCustUid] = useState<string>('');
+  const [nfcModalMode, setNfcModalMode] = useState<'scan' | 'link' | null>(null);
   
   // Redeemed voucher success modal
   const [redeemedReward, setRedeemedReward] = useState<{ reward: LoyaltyReward; voucherCode: string } | null>(null);
@@ -311,12 +318,13 @@ export const LoyaltyTerminalScreen: React.FC = () => {
       return;
     }
     const nameToUse = newCustName.trim() || 'Vaste Klant';
-    const newCust = registerLoyaltyCustomer(nameToUse, finalPhone);
+    const newCust = registerLoyaltyCustomer(nameToUse, finalPhone, undefined, newCustUid.trim() || undefined);
     setActiveCustomer(newCust);
     setCustomers(getLoyaltyCustomers());
     setShowRegisterModal(false);
     setNewCustName('');
     setNewCustPhone('');
+    setNewCustUid('');
     setPhoneInput(newCust.phone);
     setSearchError('');
     AudioFX.success();
@@ -479,12 +487,39 @@ export const LoyaltyTerminalScreen: React.FC = () => {
                       {activeCustomer.tier} Klant
                     </span>
                   </div>
-                  <p className="text-xs text-slate-400 font-mono mt-0.5 flex items-center gap-2">
+                  <p className="text-xs text-slate-400 font-mono mt-0.5 flex flex-wrap items-center gap-2">
                     <Phone className="w-3.5 h-3.5 text-amber-400" />
                     <span>{activeCustomer.phone}</span>
                     <span className="text-slate-600">•</span>
                     <span>{activeCustomer.ordersCount} Bestellingen</span>
+                    {getLoyaltyCustomerNfcUids(activeCustomer).length > 0 && (
+                      <>
+                        <span className="text-slate-600">•</span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-bold">
+                          <CreditCard className="w-3 h-3" />
+                          NFC: {getLoyaltyCustomerNfcUids(activeCustomer)[0]}
+                          {getLoyaltyCustomerNfcUids(activeCustomer).length > 1
+                            ? ` (+${getLoyaltyCustomerNfcUids(activeCustomer).length - 1})`
+                            : ''}
+                        </span>
+                      </>
+                    )}
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetIdleTimer();
+                      setNfcModalMode('link');
+                    }}
+                    className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/40 text-[11px] font-black transition"
+                  >
+                    <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>
+                      {getLoyaltyCustomerNfcUids(activeCustomer).length > 0
+                        ? 'NFC Pas Beheren / Extra Koppelen'
+                        : 'NFC Pas Koppelen'}
+                    </span>
+                  </button>
                 </div>
               </div>
 
@@ -1029,25 +1064,37 @@ export const LoyaltyTerminalScreen: React.FC = () => {
               </div>
 
               {/* Action Buttons */}
-              <div className="flex gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                 <button
                   onClick={() => handleOpenRegisterModal()}
-                  className="flex-1 py-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition border border-slate-700"
+                  className="py-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition border border-slate-700"
                 >
                   <UserPlus className="w-4 h-4 text-amber-400" />
                   <span>Nieuw Account</span>
                 </button>
 
                 <button
+                  type="button"
+                  onClick={() => {
+                    AudioFX.click();
+                    setNfcModalMode('scan');
+                  }}
+                  className="py-4 rounded-2xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition border border-cyan-500/50 shadow-lg"
+                >
+                  <Radio className="w-4 h-4 text-cyan-300" />
+                  <span>Scan NFC Pas</span>
+                </button>
+
+                <button
                   onClick={() => handleSearchSubmit()}
                   disabled={!phoneInput}
-                  className={`flex-1 py-4 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition shadow-xl ${
+                  className={`py-4 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition shadow-xl ${
                     phoneInput
                       ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-amber-400/20 active:scale-95'
                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   }`}
                 >
-                  <span>Inloggen / Bekijk Saldo</span>
+                  <span>Inloggen / Saldo</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -1116,6 +1163,20 @@ export const LoyaltyTerminalScreen: React.FC = () => {
                   onChange={e => setNewCustName(e.target.value)}
                   placeholder="Bijv. Alex, Joas, Sanne..."
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-amber-400 font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-400 font-bold block mb-1 flex items-center gap-1">
+                  <Link2 className="w-3.5 h-3.5 text-cyan-400" />
+                  NFC Pas UID (Optioneel — pas later koppelen kan ook)
+                </label>
+                <input
+                  type="text"
+                  value={newCustUid}
+                  onChange={e => setNewCustUid(e.target.value.toUpperCase())}
+                  placeholder="Bijv. 04A1B2C3"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-xs font-mono font-bold text-cyan-300 focus:outline-none focus:border-cyan-400"
                 />
               </div>
             </div>
@@ -1369,6 +1430,25 @@ export const LoyaltyTerminalScreen: React.FC = () => {
             )}
           </div>
         </div>
+      )}
+
+      {nfcModalMode && (
+        <LoyaltyNfcModal
+          mode={nfcModalMode}
+          customer={nfcModalMode === 'link' ? activeCustomer : null}
+          onClose={() => setNfcModalMode(null)}
+          onCustomerFound={(cust) => {
+            setActiveCustomer(cust);
+            setCustomers(getLoyaltyCustomers());
+            setSearchError('');
+            resetIdleTimer();
+          }}
+          onCustomerUpdated={(updated) => {
+            setActiveCustomer(updated);
+            setCustomers(getLoyaltyCustomers());
+            resetIdleTimer();
+          }}
+        />
       )}
 
     </div>

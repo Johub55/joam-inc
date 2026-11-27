@@ -19,7 +19,7 @@ import {
   triggerHardwareTerminalCheckCard,
   HardwareTerminalState
 } from '../../services/firebase';
-import { findLoyaltyCustomerByPhoneOrName } from '../../services/loyalty';
+import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
 import { terminalManager, TerminalCallbacks } from '../../services/terminalService';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { LinkCardModal } from './LinkCardModal';
@@ -2287,8 +2287,9 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             return;
                           }
                           const acc = bankAccounts.find((a) => accountMatchesUid(a, norm));
+                          const loyByUid = findLoyaltyCustomerByNfcUid(norm);
                           if (acc) {
-                            const loy = findLoyaltyCustomerByPhoneOrName(acc.account_holder) || findLoyaltyCustomerByPhoneOrName(acc.username);
+                            const loy = loyByUid || findLoyaltyCustomerByPhoneOrName(acc.account_holder) || findLoyaltyCustomerByPhoneOrName(acc.username);
                             setLastCheckResult({
                               holder: acc.account_holder,
                               username: acc.username,
@@ -2304,11 +2305,25 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             } else {
                               showToast(`Saldo van ${acc.account_holder} opgehaald (voeg een pinapparaat toe om naar Pico te sturen).`, 'info');
                             }
+                          } else if (loyByUid) {
+                            setLastCheckResult({
+                              holder: loyByUid.name,
+                              username: loyByUid.phone,
+                              balance: 0,
+                              coins: loyByUid.coins,
+                              tier: loyByUid.tier,
+                              uid: norm,
+                              at: new Date().toLocaleTimeString('nl-NL')
+                            });
+                            if (selectedTerminalIdRef.current) {
+                              await triggerHardwareTerminalCheckCard(norm, selectedTerminalIdRef.current).catch(() => {});
+                            }
+                            showToast(`WerkLoyalty pas van ${loyByUid.name} (${loyByUid.coins} Coins) gevonden!`, 'success');
                           } else {
                             if (selectedTerminalIdRef.current) {
                               await triggerHardwareTerminalCheckCard(norm, selectedTerminalIdRef.current).catch(() => {});
                             }
-                            showToast(`Pas ${norm} niet gevonden in WerkPay.`, 'error');
+                            showToast(`Pas ${norm} niet gevonden in WerkPay of WerkLoyalty.`, 'error');
                           }
                         }}
                         className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs whitespace-nowrap"

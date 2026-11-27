@@ -97,16 +97,7 @@ const MainLayout: React.FC = () => {
     }
   }, [isEmbedMode, isLoggedInStaff, isSmallScreen, appMode, preferFullPosOnMobile, posScreen, setPosScreen]);
 
-  const showMobilePreLoginShell = Boolean(
-    !isEmbedMode &&
-    posScreen !== 'afhaal' &&
-    posScreen !== 'keuken' &&
-    posScreen !== 'volgscherm' &&
-    isSmallScreen &&
-    !isLoggedInStaff &&
-    appMode === 'pos' &&
-    !preferFullPosOnMobile
-  );
+  const showMobilePreLoginShell = false;
 
   const isCompactSumUpMobileShell = Boolean(
     !isEmbedMode &&

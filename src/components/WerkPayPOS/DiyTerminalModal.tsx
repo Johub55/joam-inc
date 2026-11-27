@@ -8,7 +8,7 @@ import {
 } from '../../services/terminalService';
 import { showToast } from '../../services/appToast';
 import { useApp } from '../../context/AppContext';
-import { findLoyaltyCustomerByPhoneOrName } from '../../services/loyalty';
+import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
 import { accountMatchesUid } from '../../services/store';
 import { FIREBASE_REST_BASE } from '../../services/firebase';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -198,6 +198,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
         return;
       }
       const loyalty =
+        findLoyaltyCustomerByNfcUid(cleanUid) ||
         findLoyaltyCustomerByPhoneOrName(match.account_holder) ||
         findLoyaltyCustomerByPhoneOrName(match.username);
       const coins = loyalty?.coins ?? 0;

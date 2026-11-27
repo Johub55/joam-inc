@@ -15,6 +15,7 @@ import {
 } from '../../services/productImages';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { LinkCardModal } from './LinkCardModal';
+import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { UidManagerPanel } from './UidManagerPanel';
 import { VipWerkPaySubscriptionModal } from './VipWerkPaySubscriptionModal';
 import { ProductOptionsEditor } from './ProductOptionsEditor';
@@ -28,6 +29,7 @@ import {
   registerLoyaltyCustomer, 
   subscribeVipClub, 
   issueVoucherForCustomer, 
+  getLoyaltyCustomerNfcUids,
   LoyaltyCustomer 
 } from '../../services/loyalty';
 import { 
@@ -494,6 +496,8 @@ export const ManagerScreen: React.FC = () => {
   const [loyaltySearch, setLoyaltySearch] = useState<string>('');
   const [newLoyaltyName, setNewLoyaltyName] = useState<string>('');
   const [newLoyaltyPhone, setNewLoyaltyPhone] = useState<string>('');
+  const [newLoyaltyUid, setNewLoyaltyUid] = useState<string>('');
+  const [nfcLinkLoyaltyCustomer, setNfcLinkLoyaltyCustomer] = useState<LoyaltyCustomer | null>(null);
   const [vipModalCustomer, setVipModalCustomer] = useState<{ phone: string; name: string } | null>(null);
 
   const handleOpenBestelstop = () => {
@@ -861,9 +865,15 @@ export const ManagerScreen: React.FC = () => {
       showToast('Vul een naam en telefoonnummer in.', 'warning');
       return;
     }
-    const created = registerLoyaltyCustomer(newLoyaltyName.trim(), newLoyaltyPhone.trim());
+    const created = registerLoyaltyCustomer(
+      newLoyaltyName.trim(),
+      newLoyaltyPhone.trim(),
+      undefined,
+      newLoyaltyUid.trim() || undefined
+    );
     setNewLoyaltyName('');
     setNewLoyaltyPhone('');
+    setNewLoyaltyUid('');
     setLoyaltyCustomers(getLoyaltyCustomers());
     showToast(`WerkLoyalty account '${created.name}' (${created.phone}) aangemaakt!`, 'success');
   };
@@ -1305,7 +1315,13 @@ export const ManagerScreen: React.FC = () => {
               
               <button
                 onClick={() => {
-                  saveNewsConfig(newsConfig);
+                  saveNewsConfig({
+                    ...getNewsConfig(),
+                    layout: newsConfig.layout,
+                    category: newsConfig.category,
+                    widgets: { ...getNewsConfig().widgets, ...newsConfig.widgets },
+                    lastUpdated: Date.now()
+                  });
                   showToast('TV & Nieuws instellingen live bijgewerkt!', 'success');
                 }}
                 className="w-full mt-2 py-2 rounded-lg font-bold bg-cyan-600 hover:bg-cyan-500 text-white text-xs"
@@ -3860,7 +3876,7 @@ export const ManagerScreen: React.FC = () => {
                 type="text"
                 value={loyaltySearch}
                 onChange={e => setLoyaltySearch(e.target.value)}
-                placeholder="🔍 Zoek klant op naam, telefoonnummer of tier..."
+                placeholder="🔍 Zoek klant op naam, telefoonnummer, NFC UID of tier..."
                 className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-amber-400 outline-none"
               />
             </div>
@@ -3870,21 +3886,33 @@ export const ManagerScreen: React.FC = () => {
                 .filter(cust => {
                   if (!loyaltySearch) return true;
                   const q = loyaltySearch.toLowerCase();
+                  const uids = getLoyaltyCustomerNfcUids(cust);
                   return cust.name.toLowerCase().includes(q) ||
                          cust.phone.toLowerCase().includes(q) ||
-                         cust.tier.toLowerCase().includes(q);
+                         cust.tier.toLowerCase().includes(q) ||
+                         uids.some(u => u.toLowerCase().includes(q));
                 })
                 .map(cust => {
                   const isVip = cust.vipSubscriptionActive || cust.tier.includes('VIP');
+                  const custUids = getLoyaltyCustomerNfcUids(cust);
                   return (
                     <div key={cust.id} className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 hover:border-slate-700 transition">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <span className="text-base">{isVip ? '💎' : cust.tier === 'Goud' ? '🥇' : cust.tier === 'Zilver' ? '🥈' : '🥉'}</span>
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-extrabold text-white text-sm">{cust.name}</span>
                               <span className="font-mono text-xs text-slate-400">({cust.phone})</span>
+                              {custUids.map((u, idx) => (
+                                <span
+                                  key={u}
+                                  className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono text-[10px] font-bold"
+                                >
+                                  {idx === 0 ? '💳 ' : '🏷️ '}
+                                  {u}
+                                </span>
+                              ))}
                             </div>
                             <div className="text-[10px] text-slate-500">
                               Lid sinds: {cust.joinedDate || '2026'} • Total spent: <strong className="text-emerald-400">{euro(cust.totalSpent)}</strong>
@@ -3922,7 +3950,16 @@ export const ManagerScreen: React.FC = () => {
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setNfcLinkLoyaltyCustomer(cust)}
+                            className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 font-bold border border-cyan-500/30 text-[11px] flex items-center gap-1"
+                          >
+                            <Radio className="w-3 h-3" />
+                            <span>{custUids.length > 0 ? 'NFC Beheren' : 'Koppel NFC Pas'}</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {
@@ -4005,6 +4042,17 @@ export const ManagerScreen: React.FC = () => {
                 onChange={e => setNewLoyaltyPhone(e.target.value)}
                 placeholder="0612345678"
                 className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-300 font-bold block">NFC Pas UID (Optioneel):</label>
+              <input
+                type="text"
+                value={newLoyaltyUid}
+                onChange={e => setNewLoyaltyUid(e.target.value.toUpperCase())}
+                placeholder="Bijv. 04A1B2C3"
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-cyan-300 font-mono outline-none focus:border-cyan-400"
               />
             </div>
 
@@ -5338,6 +5386,18 @@ export const ManagerScreen: React.FC = () => {
         <LinkCardModal
           onClose={() => setShowPairingModal(false)}
           username={pairingUser.username}
+        />
+      )}
+
+      {nfcLinkLoyaltyCustomer && (
+        <LoyaltyNfcModal
+          mode="link"
+          customer={nfcLinkLoyaltyCustomer}
+          onClose={() => setNfcLinkLoyaltyCustomer(null)}
+          onCustomerUpdated={(updated) => {
+            setLoyaltyCustomers(getLoyaltyCustomers());
+            setNfcLinkLoyaltyCustomer(updated);
+          }}
         />
       )}
 

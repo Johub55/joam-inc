@@ -1,16 +1,23 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { AudioFX, SpeechVoiceOption, TtsEngineMode, AudioDiagnosticStatus } from '../../services/audio';
-import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
+import { getStatusMeta, isOrderInProgress, isOrderReady, isOrderFinished } from '../../services/orderStatus';
 import { fsGetCollection, fsSetDoc } from '../../services/firebase';
 import { tvPresetDocId } from '../../services/firestoreSync';
 import { showToast } from '../../services/appToast';
+import { BrandLogo } from '../BrandLogo';
 import { 
   getNewsConfig, 
+  saveNewsConfig,
   getCustomNewsItems, 
   REAL_NOS_FALLBACK_HEADLINES, 
+  DEFAULT_TV_WIDGETS,
   NewsTickerConfig, 
-  NewsItem 
+  NewsItem,
+  TvWidgetKey,
+  TvWidgetsConfig,
+  TvViewMode,
+  TvClockStyle
 } from '../../services/newsService';
 import { 
   Tv, 
@@ -189,23 +196,26 @@ const AutoScrollContainer: React.FC<AutoScrollContainerProps> = ({ children, cla
   );
 };
 
-const getPickupEmbedOptions = (): { startTv: boolean; initialView: 'pickup' | 'menu' | 'split' } => {
-  if (typeof window === 'undefined') return { startTv: false, initialView: 'split' };
+const getPickupEmbedOptions = (): { startTv: boolean; forceFullTv: boolean; initialView: TvViewMode; hasExplicitViewParam: boolean } => {
+  if (typeof window === 'undefined') return { startTv: false, forceFullTv: false, initialView: 'split', hasExplicitViewParam: false };
   try {
     const params = new URLSearchParams(window.location.search);
     const tv = (params.get('tv') || params.get('mode') || '').toLowerCase().trim();
-    const embed = (params.get('embed') || '').toLowerCase().trim();
+    const embed = (params.get('embed') || params.get('widget') || '').toLowerCase().trim();
+    const fullTvParam = (params.get('fulltv') || '').toLowerCase().trim();
     const viewParam = (params.get('tvview') || params.get('tv_view') || '').toLowerCase().trim();
-    const startTv = tv === '1' || tv === 'true' || tv === 'tv' || embed === 'tv';
-    const initialView: 'pickup' | 'menu' | 'split' =
+    const forceFullTv = fullTvParam === '1' || fullTvParam === 'true';
+    const startTv = tv === '1' || tv === 'true' || tv === 'tv' || embed === 'tv' || forceFullTv;
+    const hasExplicitViewParam = viewParam === 'pickup' || viewParam === 'afhaal' || viewParam === 'menu' || viewParam === 'split';
+    const initialView: TvViewMode =
       viewParam === 'pickup' || viewParam === 'afhaal'
         ? 'pickup'
         : viewParam === 'menu'
         ? 'menu'
         : 'split';
-    return { startTv, initialView };
+    return { startTv, forceFullTv, initialView, hasExplicitViewParam };
   } catch {
-    return { startTv: false, initialView: 'split' };
+    return { startTv: false, forceFullTv: false, initialView: 'split', hasExplicitViewParam: false };
   }
 };
 
@@ -228,52 +238,45 @@ export const PickupScreen: React.FC = () => {
       }
     };
   }, [isTvMode]);
-  const [tvView, setTvView] = useState<'pickup' | 'menu' | 'split'>(embedOptions.initialView);
-  const [autoRotate, setAutoRotate] = useState<boolean>(true);
+  const initialNewsCfg = React.useMemo(() => getNewsConfig(), []);
+  const [tvView, setTvView] = useState<TvViewMode>(() =>
+    embedOptions.hasExplicitViewParam ? embedOptions.initialView : (initialNewsCfg.tvView || 'split')
+  );
+  const [autoRotate, setAutoRotate] = useState<boolean>(() => Boolean(initialNewsCfg.autoRotate));
   const [timeStr, setTimeStr] = useState<string>('');
   const [dateStr, setDateStr] = useState<string>('');
-  const [clockStyle, setClockStyle] = useState<'pixel' | 'neon' | 'classic'>(() => {
-    return (typeof window !== 'undefined' ? localStorage.getItem('wd_tv_clock_style') || 'pixel' : 'pixel') as any;
-  });
+  const [clockStyle, setClockStyle] = useState<TvClockStyle>(() => initialNewsCfg.clockStyle || 'pixel');
 
-  // Active Widgets Toggles (like phone home screen customization)
-  const [activeWidgets, setActiveWidgets] = useState<{
-    prep: boolean;
-    ready: boolean;
-    menu: boolean;
-    ticker: boolean;
-    deal: boolean;
-    waitTime: boolean;
-    stats: boolean;
-  }>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('wd_tv_widgets');
-        if (saved) return JSON.parse(saved);
-      } catch {}
-    }
-    return { prep: true, ready: true, menu: true, ticker: true, deal: true, waitTime: true, stats: true };
-  });
+  // Active Widgets Toggles (synced with TV & Nieuws Beheer + Setup Modal)
+  const [activeWidgets, setActiveWidgets] = useState<TvWidgetsConfig>(() => ({
+    ...DEFAULT_TV_WIDGETS,
+    ...(initialNewsCfg.widgets || {})
+  }));
 
-  const [layoutRatio, setLayoutRatio] = useState<'split_50' | 'menu_focus' | 'pickup_focus'>(() => {
-    return (typeof window !== 'undefined' ? localStorage.getItem('wd_tv_layout_ratio') || 'split_50' : 'split_50') as any;
-  });
+  const [layoutRatio, setLayoutRatio] = useState<'split_50' | 'menu_focus' | 'pickup_focus'>(() =>
+    initialNewsCfg.layout || 'split_50'
+  );
 
-  const [nosCategory, setNosCategory] = useState<'general' | 'sport' | 'tech' | 'binnenland'>('general');
+  const [nosCategory, setNosCategory] = useState<'general' | 'sport' | 'tech' | 'binnenland'>(
+    initialNewsCfg.category || 'general'
+  );
 
-  // Sync with NewsConfig (TV Layout/Widgets)
+  // Sync with NewsConfig (TV Layout/Widgets/View/ClockStyle)
   useEffect(() => {
     const handleSync = () => {
       const cfg = getNewsConfig();
-      if (cfg.widgets) setActiveWidgets(cfg.widgets);
+      if (cfg.widgets) setActiveWidgets({ ...DEFAULT_TV_WIDGETS, ...cfg.widgets });
       if (cfg.layout) setLayoutRatio(cfg.layout);
+      if (cfg.clockStyle) setClockStyle(cfg.clockStyle);
+      if (typeof cfg.autoRotate === 'boolean') setAutoRotate(cfg.autoRotate);
+      if (cfg.tvView && !embedOptions.hasExplicitViewParam) setTvView(cfg.tvView);
       setNosCategory(cfg.category);
     };
 
     handleSync();
     window.addEventListener('wd_news_config_updated', handleSync);
     return () => window.removeEventListener('wd_news_config_updated', handleSync);
-  }, []);
+  }, [embedOptions.hasExplicitViewParam]);
   const [showNewsModal, setShowNewsModal] = useState<boolean>(false);
   const [newsArticles, setNewsArticles] = useState<Array<{ title: string; link: string; pubDate?: string; description?: string }>>([
     { title: 'Kabinet presenteert nieuwe plannen voor verduurzaming van de horeca', link: 'https://nos.nl' },
@@ -565,7 +568,8 @@ export const PickupScreen: React.FC = () => {
     preparingOrders,
     packingOrders,
     prepOrders,
-    readyOrders
+    readyOrders,
+    completedOrdersCount
   } = useMemo(() => {
     const pickup = orders.filter(
       o => o.orderType !== 'delivery' && !o.identifier?.toLowerCase().includes('bezorg')
@@ -577,7 +581,8 @@ export const PickupScreen: React.FC = () => {
         .slice(0, 15),
       packingOrders: pickup.filter(o => o.status === 'inpakken').slice(0, 15),
       prepOrders: pickup.filter(o => isOrderInProgress(o.status)).slice(0, 30),
-      readyOrders: pickup.filter(o => isOrderReady(o.status)).slice(0, 30)
+      readyOrders: pickup.filter(o => isOrderReady(o.status)).slice(0, 30),
+      completedOrdersCount: pickup.filter(o => isOrderFinished(o.status) && o.status !== 'cancelled' && o.status !== 'geannuleerd').length
     };
   }, [orders]);
 
@@ -585,52 +590,53 @@ export const PickupScreen: React.FC = () => {
     setShowTvSetupModal(true);
   };
 
-  const handleSelectClockStyle = (style: 'pixel' | 'neon' | 'classic') => {
+  const syncTvConfigUpdate = (updates: Partial<NewsTickerConfig>) => {
+    const current = getNewsConfig();
+    saveNewsConfig({
+      ...current,
+      ...updates,
+      widgets: updates.widgets ? { ...current.widgets, ...updates.widgets } : current.widgets,
+      lastUpdated: Date.now()
+    });
+  };
+
+  const handleSelectClockStyle = (style: TvClockStyle) => {
     setClockStyle(style);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('wd_tv_clock_style', style);
-    }
+    syncTvConfigUpdate({ clockStyle: style });
   };
 
   const handleApplyPreset = (preset: {
     id: string;
     name: string;
-    clockStyle: 'pixel' | 'neon' | 'classic';
-    tvView: 'split' | 'pickup' | 'menu';
+    clockStyle: TvClockStyle;
+    tvView: TvViewMode;
     autoRotate: boolean;
     layoutRatio?: 'split_50' | 'menu_focus' | 'pickup_focus';
-    widgets: { prep: boolean; ready: boolean; menu: boolean; ticker: boolean; deal: boolean; waitTime: boolean; stats: boolean };
+    widgets: TvWidgetsConfig;
   }) => {
+    const nextWidgets: TvWidgetsConfig = {
+      ...DEFAULT_TV_WIDGETS,
+      ...preset.widgets
+    };
+    const nextLayout = preset.layoutRatio || layoutRatio;
     setClockStyle(preset.clockStyle);
     setTvView(preset.tvView);
     setAutoRotate(preset.autoRotate);
-    setActiveWidgets({
-      prep: preset.widgets.prep ?? true,
-      ready: preset.widgets.ready ?? true,
-      menu: preset.widgets.menu ?? true,
-      ticker: preset.widgets.ticker ?? true,
-      deal: preset.widgets.deal ?? true,
-      waitTime: preset.widgets.waitTime ?? true,
-      stats: preset.widgets.stats ?? true
+    setActiveWidgets(nextWidgets);
+    setLayoutRatio(nextLayout);
+    syncTvConfigUpdate({
+      clockStyle: preset.clockStyle,
+      tvView: preset.tvView,
+      autoRotate: preset.autoRotate,
+      layout: nextLayout,
+      widgets: nextWidgets
     });
-    if (preset.layoutRatio) {
-      setLayoutRatio(preset.layoutRatio);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('wd_tv_layout_ratio', preset.layoutRatio);
-      }
-    }
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('wd_tv_clock_style', preset.clockStyle);
-      localStorage.setItem('wd_tv_widgets', JSON.stringify(preset.widgets));
-    }
   };
 
-  const handleToggleWidget = (key: 'prep' | 'ready' | 'menu' | 'ticker' | 'deal' | 'waitTime' | 'stats') => {
+  const handleToggleWidget = (key: TvWidgetKey) => {
     setActiveWidgets(prev => {
       const next = { ...prev, [key]: !prev[key] };
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('wd_tv_widgets', JSON.stringify(next));
-      }
+      syncTvConfigUpdate({ widgets: next });
       return next;
     });
   };
@@ -717,6 +723,187 @@ export const PickupScreen: React.FC = () => {
     setIsAudioUnlocked(true);
     AudioFX.speakOrder(orderNum, targetName, 'dine_in');
   };
+
+  // =========================================================================
+  // MINIMALIST WIDGET / EMBED VIEW (ALLEEN WORDT BEREID + GEREED OM AF TE HALEN)
+  // =========================================================================
+  if (isEmbedMode && !embedOptions.forceFullTv) {
+    if (orderStopActive || pickupClosed) {
+      return (
+        <div
+          id="werkdonalds-widget-closed-root"
+          className="h-screen w-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center select-none overflow-hidden"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center text-2xl mb-3">
+            {orderStopActive ? (orderStopConfig?.icon || '⚠️') : '🔴'}
+          </div>
+          <h1 className="text-xl sm:text-2xl font-black uppercase tracking-tight">
+            {orderStopActive ? (orderStopConfig?.title || 'Tijdelijke bestelstop') : 'Afhaalbalie gesloten'}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-400 mt-1.5 max-w-md">
+            {orderStopActive
+              ? (orderStopText || 'We bereiden eerst de lopende bestellingen.')
+              : `De afhaalbalie van ${brandTitle} is momenteel gesloten.`}
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        id="werkdonalds-widget-root"
+        onClick={() => {
+          if (!isAudioUnlocked) {
+            AudioFX.unlock();
+            setIsAudioUnlocked(true);
+          }
+        }}
+        className="h-screen w-screen bg-slate-950 text-white p-3 sm:p-4 select-none overflow-hidden"
+      >
+        <div className="h-full grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 overflow-hidden">
+          {/* KOLOM 1: WORDT BEREID (INCL. ALLE ITEMS) */}
+          <section className="flex flex-col bg-slate-900/90 border-2 border-amber-500/40 rounded-2xl p-3.5 sm:p-4 overflow-hidden">
+            <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-5 h-5 text-amber-400 shrink-0" />
+                <h2 className="text-lg sm:text-xl font-black text-amber-400 uppercase tracking-tight">
+                  Wordt bereid
+                </h2>
+              </div>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono font-black border border-amber-500/40">
+                {prepOrders.length}
+              </span>
+            </div>
+
+            <AutoScrollContainer className="flex-1 pr-0.5">
+              {prepOrders.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-slate-500 font-bold text-sm">
+                  Geen bestellingen in bereiding
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {prepOrders.map(o => {
+                    const meta = getStatusMeta(o.status);
+                    const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
+                    const items = Array.isArray(o.items) ? o.items : [];
+
+                    return (
+                      <div
+                        key={o.no}
+                        className="p-3 rounded-xl bg-slate-950 border border-amber-500/30 flex flex-col justify-between gap-2 shadow"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-mono font-black text-xl text-amber-300 tracking-tight shrink-0">
+                                #{o.no}
+                              </span>
+                              <span className="text-xs font-bold text-slate-200 truncate" title={displayName}>
+                                {displayName}
+                              </span>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-black border shrink-0 ${meta.badgeBg} ${meta.badgeBorder} ${meta.badgeText}`}>
+                              {meta.shortLabel}
+                            </span>
+                          </div>
+
+                          {items.length > 0 && (
+                            <ul className="mt-2 pt-2 border-t border-slate-800/80 space-y-1">
+                              {items.map((item, idx) => (
+                                <li key={`${o.no}_${idx}`} className="text-xs leading-snug">
+                                  <div className="flex items-start justify-between gap-1.5 text-slate-100 font-semibold">
+                                    <span className="truncate">
+                                      <span className="font-mono font-black text-amber-300">{item.qty}×</span>{' '}
+                                      {item.name}
+                                    </span>
+                                  </div>
+                                  {item.itemNote && (
+                                    <p className="text-[11px] text-amber-200/80 pl-4 leading-tight">
+                                      + {item.itemNote}
+                                    </p>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {o.notes && (
+                            <p className="mt-1.5 text-[11px] text-slate-300 bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1">
+                              {o.notes}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="pt-1.5 border-t border-slate-900 flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                          <span>{o.orderType === 'dine_in' ? '🍽️ Aan tafel' : '🛍️ Afhalen'}</span>
+                          <span>{o.time}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </AutoScrollContainer>
+          </section>
+
+          {/* KOLOM 2: GEREED OM AF TE HALEN */}
+          <section className="flex flex-col bg-slate-900 border-2 border-emerald-500/70 rounded-2xl p-3.5 sm:p-4 overflow-hidden">
+            <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <BellRing className="w-5 h-5 text-emerald-400 shrink-0" />
+                <h2 className="text-lg sm:text-xl font-black text-emerald-400 uppercase tracking-tight">
+                  Gereed om af te halen
+                </h2>
+              </div>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-black border border-emerald-500/40">
+                {readyOrders.length}
+              </span>
+            </div>
+
+            <AutoScrollContainer className="flex-1 pr-0.5">
+              {readyOrders.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-slate-500 font-bold text-sm">
+                  Geen bestellingen gereed
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {readyOrders.map(o => {
+                    const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
+                    return (
+                      <div
+                        key={o.no}
+                        className="p-3.5 rounded-xl bg-gradient-to-br from-emerald-950/90 to-slate-950 border-2 border-emerald-400/80 flex flex-col justify-between gap-2 shadow-lg"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-black text-3xl text-emerald-300 tracking-tight">
+                              #{o.no}
+                            </span>
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                          </div>
+                          <div className="mt-1 font-black text-sm text-white truncate" title={displayName}>
+                            voor <span className="text-emerald-300">{displayName}</span>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-emerald-500/30 flex items-center justify-between text-[11px] font-bold text-emerald-300">
+                          <span className="flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Gereed om af te halen</span>
+                          </span>
+                          <span className="font-mono text-emerald-400/80">{o.time}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </AutoScrollContainer>
+          </section>
+        </div>
+      </div>
+    );
+  }
 
   // =========================================================================
   // DEDICATED FULLSCREEN FASTFOOD TV MODE BOARD
@@ -869,9 +1056,12 @@ export const PickupScreen: React.FC = () => {
           
           {/* Left: Brand Identifier */}
           <div className="col-span-3 flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 flex items-center justify-center text-2xl shadow-xl font-black shrink-0 ring-2 ring-amber-400/40">
-              {brandEmoji}
-            </div>
+            <BrandLogo
+              brand={isKoekploeg ? 'koekploeg' : 'werkpay'}
+              customEmoji={hasCustomBrand ? customBranding.logoEmoji : undefined}
+              customGradient={hasCustomBrand ? customBranding.headerGradient : undefined}
+              size={48}
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white uppercase truncate">
@@ -1031,601 +1221,164 @@ export const PickupScreen: React.FC = () => {
           </div>
         )}
 
-        {/* TV SLIDE VIEWS BODY */}
-        <div className="flex-1 overflow-hidden relative">
+        {/* TV SLIDE VIEWS BODY (Dynamic Widget-Driven Layout across Split, Afhaal & Menu) */}
+        <div className="flex-1 overflow-hidden flex flex-col gap-3.5 relative">
+          <style>{`
+            .no-scrollbar::-webkit-scrollbar {
+              display: none;
+            }
+            .no-scrollbar {
+              -ms-overflow-style: none;
+              scrollbar-width: none;
+            }
+          `}</style>
 
-          {/* VIEW S: SPLIT-SCREEN (AFHAAL + MENUKAART COMBINATIE) */}
-          <div 
-            className={`absolute inset-0 w-full h-full transition-all duration-500 transform ${
-              tvView === 'split' 
-                ? 'opacity-100 scale-100 pointer-events-auto z-10' 
-                : 'opacity-0 scale-95 pointer-events-none z-0'
-            }`}
-          >
-            <div className="h-full grid grid-cols-12 gap-5 overflow-hidden">
-              
-              {/* LEFT SIDE: LIVE AFHAALBESTELLINGEN */}
-              {(activeWidgets.prep || activeWidgets.ready) && (
-                <div className={`${
-                  activeWidgets.menu 
-                    ? (layoutRatio === 'menu_focus' ? 'col-span-4' : layoutRatio === 'pickup_focus' ? 'col-span-8' : 'col-span-5') 
-                    : 'col-span-12'
-                } flex flex-col gap-3.5 h-full overflow-hidden`}>
+          {/* TOP UTILITY WIDGET STRIP: Wait Time, Dagdeal Promo & Live Stats (active in ALL modes!) */}
+          {(activeWidgets.waitTime || activeWidgets.deal || activeWidgets.stats) && (() => {
+            const utilCount = Number(activeWidgets.waitTime) + Number(activeWidgets.deal) + Number(activeWidgets.stats);
+            const gridColsClass = utilCount === 1 ? 'grid-cols-1' : utilCount === 2 ? 'grid-cols-2' : 'grid-cols-3';
 
-                  {/* WACHT TIJD ESTIMATOR WIDGET */}
-                  {activeWidgets.waitTime && (
-                    <div className={`p-2.5 rounded-2xl border flex items-center justify-between shrink-0 ${
-                      clockStyle === 'pixel' 
-                        ? 'bg-slate-950 border-emerald-500/60 text-emerald-300 font-mono' 
-                        : clockStyle === 'neon' 
-                        ? 'bg-slate-900 border-amber-500/50 text-amber-300 font-mono' 
-                        : 'bg-slate-900 border-slate-800 text-slate-300'
+            return (
+              <div className={`grid ${gridColsClass} gap-3.5 shrink-0`}>
+                {activeWidgets.waitTime && (
+                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 ${
+                    clockStyle === 'pixel'
+                      ? 'bg-slate-950 border-emerald-500/60 text-emerald-300 font-mono'
+                      : clockStyle === 'neon'
+                      ? 'bg-slate-900 border-amber-500/50 text-amber-300 font-mono'
+                      : 'bg-slate-900 border-slate-800 text-slate-200'
+                  }`}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="text-xl shrink-0">⏱️</span>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-black uppercase tracking-wider opacity-80">Geschatte Bereidingstijd</p>
+                        <p className="text-sm font-black truncate tabular-nums">
+                          {prepOrders.length === 0 ? 'Direct klaar (~2-3 min)' : `~${Math.max(3, prepOrders.length * 2)} tot ${Math.max(5, prepOrders.length * 3)} min`}
+                        </p>
+                      </div>
+                    </div>
+                    <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 tabular-nums ${
+                      clockStyle === 'pixel' ? 'bg-emerald-950 text-emerald-400 border border-emerald-500/40' : 'bg-slate-800 text-amber-400'
                     }`}>
-                      <div className="flex items-center gap-2">
-                        <span className="text-lg animate-pulse">⏱️</span>
-                        <div>
-                          <p className="text-[10px] font-black uppercase tracking-wider opacity-80">Geschatte Bereidingstijd</p>
-                          <p className="text-xs font-black">
-                            {prepOrders.length === 0 ? 'Direct klaar (~2-3 min)' : `~${Math.max(3, prepOrders.length * 2)} tot ${Math.max(5, prepOrders.length * 3)} min wachttijd`}
-                          </p>
-                        </div>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                        clockStyle === 'pixel' ? 'bg-emerald-950 text-emerald-400 border border-emerald-500/40' : 'bg-slate-800 text-amber-400'
-                      }`}>
-                        {prepOrders.length} in wachtrij
-                      </span>
-                    </div>
-                  )}
+                      {prepOrders.length} wachtrij
+                    </span>
+                  </div>
+                )}
 
-                  {/* BEREIDEN KEUKEN */}
-                  {activeWidgets.prep && (
-                    <div className="flex flex-col gap-3 flex-1 overflow-hidden">
-                      {/* SUB-COLUMN: WACHTEN OP BEREIDING */}
-                      <div className={`rounded-3xl p-3.5 shadow-xl flex flex-col shrink-0 max-h-36 overflow-hidden transition ${
-                        clockStyle === 'pixel'
-                          ? 'bg-slate-950/90 border-2 border-emerald-500/40 font-mono'
-                          : clockStyle === 'neon'
-                          ? 'bg-slate-900/90 border-2 border-slate-700'
-                          : 'bg-slate-900/90 border-2 border-slate-800'
-                      }`}>
-                        <div className="flex items-center justify-between pb-2 border-b border-slate-800 shrink-0 mb-2">
-                          <div className="flex items-center gap-2">
-                            <span className={`w-2 h-2 rounded-full animate-pulse ${clockStyle === 'pixel' ? 'bg-emerald-400' : 'bg-slate-400'}`} />
-                            <h3 className={`text-sm font-black uppercase tracking-tight ${clockStyle === 'pixel' ? 'text-emerald-300 font-mono tracking-wider' : 'text-slate-300'}`}>
-                              {clockStyle === 'pixel' ? '📥 WACHTEN OP BEREIDING' : '⏳ Wachten op Bereiding'} ({waitingOrders.length})
-                            </h3>
-                          </div>
-                        </div>
-                        <div className="overflow-y-auto no-scrollbar">
-                          {waitingOrders.length === 0 ? (
-                            <p className={`text-[11px] font-bold py-1.5 text-center italic ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>
-                              Geen bestellingen wachten op bereiding
-                            </p>
-                          ) : (
-                            <div className="flex flex-wrap gap-1.5 pt-0.5">
-                              {waitingOrders.map(o => (
-                                <button
-                                  type="button"
-                                  key={o.no}
-                                  onClick={() => setTrackedOrderNo(o.no)}
-                                  className={`px-2.5 py-1 rounded-xl border text-left transition hover:scale-[1.03] flex items-center gap-1.5 ${
-                                    clockStyle === 'pixel'
-                                      ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300 font-mono'
-                                      : 'bg-slate-950 border-slate-700/80 text-slate-200 hover:border-slate-500'
-                                  }`}
-                                >
-                                  <span className="font-mono font-black text-sm">#{o.no}</span>
-                                  {o.identifier && (
-                                    <span className="text-[10px] font-bold opacity-75 truncate max-w-[90px]">{o.identifier}</span>
-                                  )}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* SUB-COLUMN: WORDT BEREID */}
-                      <div className={`rounded-3xl p-4 shadow-xl flex flex-col flex-1 overflow-hidden transition ${
-                        clockStyle === 'pixel'
-                          ? 'bg-slate-950/90 border-2 border-emerald-500/60 shadow-[0_0_20px_rgba(34,197,94,0.15)] font-mono'
-                          : clockStyle === 'neon'
-                          ? 'bg-slate-900/90 border-2 border-amber-500/50 shadow-[0_0_20px_rgba(245,158,11,0.2)]'
-                          : 'bg-slate-900/90 border-2 border-slate-800'
-                      }`}>
-                        <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-2">
-                          <div className="flex items-center gap-2">
-                            <span className={`w-2.5 h-2.5 rounded-full animate-ping ${clockStyle === 'pixel' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                            <h3 className={`text-lg font-black uppercase tracking-tight ${clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-wider' : clockStyle === 'neon' ? 'text-amber-400 font-mono' : 'text-amber-400'}`}>
-                              {clockStyle === 'pixel' ? '👾 IN BEREIDING' : '⏳ Wordt Bereid'} ({preparingOrders.length})
-                            </h3>
-                          </div>
-                        </div>
-                        <div className="flex-1 overflow-y-auto no-scrollbar">
-                          {preparingOrders.length === 0 ? (
-                            <p className={`text-xs font-bold py-6 text-center italic ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-600'}`}>
-                              Geen bestellingen in bereiding
-                            </p>
-                          ) : (
-                            <div className="grid grid-cols-2 gap-2 pt-1">
-                              {preparingOrders.map(o => (
-                                <div key={o.no} className={`p-2.5 rounded-xl border transition-all duration-300 transform hover:scale-[1.03] animate-order-pop ${clockStyle === 'pixel' ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 font-mono' : 'bg-slate-950 border-amber-500/30 text-white'}`}>
-                                  <span className={`font-mono font-black text-lg ${clockStyle === 'pixel' ? 'text-emerald-300' : 'text-white'}`}>#{o.no}</span>
-                                  <p className={`text-[10px] font-bold truncate ${clockStyle === 'pixel' ? 'text-emerald-400/80 font-mono' : 'text-slate-400'}`}>voor {o.identifier || 'Afhaal'}</p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* SUB-COLUMN: WORDT INGEPAKT */}
-                      <div className={`rounded-3xl p-4 shadow-xl flex flex-col flex-1 overflow-hidden transition ${
-                        clockStyle === 'pixel'
-                          ? 'bg-slate-950/90 border-2 border-emerald-500/60 shadow-[0_0_20px_rgba(34,197,94,0.15)] font-mono'
-                          : clockStyle === 'neon'
-                          ? 'bg-slate-900/90 border-2 border-blue-500/50 shadow-[0_0_20px_rgba(59,130,246,0.2)]'
-                          : 'bg-slate-900/90 border-2 border-slate-800'
-                      }`}>
-                        <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-2">
-                          <div className="flex items-center gap-2">
-                            <span className="w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse" />
-                            <h3 className={`text-lg font-black uppercase tracking-tight ${clockStyle === 'pixel' ? 'text-blue-400 font-mono tracking-wider' : 'text-blue-400'}`}>
-                              📦 Wordt Ingepakt ({packingOrders.length})
-                            </h3>
-                          </div>
-                        </div>
-                        <div className="flex-1 overflow-y-auto no-scrollbar">
-                          {packingOrders.length === 0 ? (
-                            <p className={`text-xs font-bold py-6 text-center italic ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-600'}`}>
-                              Geen bestellingen die worden ingepakt
-                            </p>
-                          ) : (
-                            <div className="grid grid-cols-2 gap-2 pt-1">
-                              {packingOrders.map(o => (
-                                <div key={o.no} className={`p-2.5 rounded-xl border transition-all duration-300 transform hover:scale-[1.03] animate-order-pop ${clockStyle === 'pixel' ? 'bg-blue-950/40 border-blue-500/30 text-blue-300 font-mono' : 'bg-slate-950 border-blue-500/30 text-white'}`}>
-                                  <span className={`font-mono font-black text-lg ${clockStyle === 'pixel' ? 'text-blue-300' : 'text-white'}`}>#{o.no}</span>
-                                  <p className={`text-[10px] font-bold truncate ${clockStyle === 'pixel' ? 'text-blue-400/80 font-mono' : 'text-slate-400'}`}>voor {o.identifier || 'Afhaal'}</p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* GEREED VOOR AFHAAL */}
-                  {activeWidgets.ready && (
-                    <div className={`rounded-3xl p-4 shadow-2xl flex flex-col flex-1 overflow-hidden transition ${
-                      clockStyle === 'pixel'
-                        ? 'bg-slate-950/90 border-4 border-emerald-500 shadow-[0_0_25px_rgba(34,197,94,0.3)] ring-4 ring-emerald-500/20 font-mono'
-                        : clockStyle === 'neon'
-                        ? 'bg-slate-900/90 border-4 border-amber-500 shadow-[0_0_25px_rgba(245,158,11,0.3)] ring-4 ring-amber-500/20'
-                        : 'bg-slate-900/90 border-4 border-emerald-500 ring-4 ring-emerald-500/20'
-                    }`}>
-                      <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-2">
-                        <div className="flex items-center gap-2">
-                          <BellRing className={`w-5 h-5 animate-bounce ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-400'}`} />
-                          <h3 className={`text-lg font-black uppercase tracking-tight ${clockStyle === 'pixel' ? 'text-emerald-300 font-mono tracking-widest' : 'text-emerald-400'}`}>
-                            {clockStyle === 'pixel' ? '★ KLAAR OM AF TE HALEN' : '🔔 Klaar om Af te Halen'} ({readyOrders.length})
-                          </h3>
-                        </div>
-                      </div>
-                      <div className="flex-1 overflow-y-auto no-scrollbar">
-                        {readyOrders.length === 0 ? (
-                          <div className={`h-full flex flex-col items-center justify-center font-bold text-xs ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-600'}`}>
-                            <span>✨ Geen bestellingen klaar</span>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                            {readyOrders.map(o => (
-                              <div 
-                                key={o.no} 
-                                className={`p-3 rounded-xl border flex flex-col justify-between animate-ready-glow ${
-                                  activeAnnouncement?.orderNo === o.no 
-                                    ? 'bg-emerald-900 border-2 border-amber-400 scale-[1.02]' 
-                                    : clockStyle === 'pixel'
-                                    ? 'bg-emerald-950/80 border-emerald-400/60 font-mono'
-                                    : 'bg-slate-950 border-emerald-500/40'
-                                  }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className={`font-mono font-black text-2xl ${clockStyle === 'pixel' ? 'text-emerald-300' : 'text-emerald-400'}`}>#{o.no}</span>
-                                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-                                </div>
-                                <p className={`text-xs font-bold truncate ${clockStyle === 'pixel' ? 'text-emerald-200 font-mono' : 'text-white'}`}>voor {o.identifier || 'Klant'}</p>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* RIGHT SIDE: LIVE DIGITAL MENU BOARD */}
-              {activeWidgets.menu && (
-                <div className={`${
-                  (activeWidgets.prep || activeWidgets.ready) 
-                    ? (layoutRatio === 'menu_focus' ? 'col-span-8' : layoutRatio === 'pickup_focus' ? 'col-span-4' : 'col-span-7') 
-                    : 'col-span-12'
-                } rounded-3xl p-4 shadow-2xl flex flex-col h-full overflow-hidden transition ${
-                  clockStyle === 'pixel'
-                    ? 'bg-slate-950/95 border-2 border-emerald-500/50 font-mono'
-                    : clockStyle === 'neon'
-                    ? 'bg-slate-900/95 border-2 border-amber-500/40'
-                    : 'bg-slate-900/95 border-2 border-slate-800'
-                }`}>
-                
-                {/* PROMO DEAL BANNER WIDGET */}
                 {activeWidgets.deal && (
-                  <div className={`mb-3 p-2.5 rounded-2xl border flex items-center justify-between shrink-0 shadow-lg ${
+                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shadow-lg ${
                     clockStyle === 'pixel'
                       ? 'bg-emerald-950/80 border-emerald-400 text-emerald-300 font-mono'
                       : clockStyle === 'neon'
                       ? 'bg-amber-950/80 border-amber-400 text-amber-300'
                       : 'bg-gradient-to-r from-amber-500/20 to-orange-500/20 border-amber-500/40 text-amber-300'
                   }`}>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xl animate-bounce">🔥</span>
-                      <div>
-                        <span className="text-[10px] font-black uppercase tracking-wider block opacity-90">DAGDEAL / PROMO van de DAG</span>
-                        <span className="text-xs font-black block">{hasCustomBrand ? `${brandEmoji} ${brandTitle} Special Deal` : '🍔 Werkdonalds Super Deal Menu + Vers Gekoelde Drank'}</span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="text-xl shrink-0">🔥</span>
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-black uppercase tracking-wider block opacity-90">Dagdeal / Promo van de Dag</span>
+                        <span className="text-sm font-black block truncate">
+                          {hasCustomBrand ? `${brandEmoji} ${brandTitle} Special Deal` : '🍔 Werkdonalds Super Deal Menu + Drank'}
+                        </span>
                       </div>
                     </div>
-                    <span className="bg-amber-400 text-slate-950 font-mono font-black text-xs px-2.5 py-1 rounded-xl shadow">
-                      Slechts €8,95
+                    <span className="bg-amber-400 text-slate-950 font-mono font-black text-xs px-2.5 py-1 rounded-xl shadow shrink-0 tabular-nums">
+                      €8,95
                     </span>
                   </div>
                 )}
 
-                <div className="pb-2.5 border-b border-slate-800 flex items-center justify-between shrink-0 mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl">{brandEmoji}</span>
-                    <div>
-                      <h3 className={`text-lg font-black uppercase tracking-tight ${
-                        clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-widest' : 'text-amber-400'
-                      }`}>
-                        {clockStyle === 'pixel' ? '📖 PIXEL MENUKAART' : '📖 LIVE DIGITAL MENUKAART'}
-                      </h3>
-                      <p className={`text-[10px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-500 font-mono' : 'text-slate-400'}`}>
-                        Overzicht van onze verse gerechten &amp; prijzen
-                      </p>
-                    </div>
-                  </div>
-                  <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold ${
-                    clockStyle === 'pixel' ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/40 font-mono' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                {activeWidgets.stats && (
+                  <div className={`px-4 py-2 rounded-2xl border flex items-center justify-between gap-3 ${
+                    clockStyle === 'pixel'
+                      ? 'bg-slate-950 border-emerald-500/50 text-emerald-300 font-mono'
+                      : clockStyle === 'neon'
+                      ? 'bg-slate-900 border-cyan-500/40 text-cyan-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-200'
                   }`}>
-                    Afhaal &amp; Restaurant
-                  </span>
-                </div>
-
-                {(() => {
-                  const splitCol1 = customBranding.realRestaurantMode
-                    ? brandProducts.slice(0, Math.ceil(brandProducts.length / 2))
-                    : products.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Snack') || p.cat.includes('Meal')));
-                  const splitCol2 = customBranding.realRestaurantMode
-                    ? brandProducts.slice(Math.ceil(brandProducts.length / 2))
-                    : products.filter(p => p.id >= 200 || p.cat.includes('Friet') || p.cat.includes('Drank') || p.cat.includes('Dessert'));
-
-                  return (
-                    <div className="flex-1 grid grid-cols-2 gap-4 overflow-hidden">
-                      <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden ${
-                        clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
-                      }`}>
-                        <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 flex items-center justify-between ${
-                          clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
-                        }`}>
-                          <span>{customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 1)` : '🍔 Burgers & Snacks'}</span>
-                        </h4>
-                        <AutoScrollingColumn className="flex-1 space-y-2.5">
-                          {splitCol1.map(p => (
-                            <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
-                              <div className="min-w-0">
-                                <p className={`text-xs font-bold truncate ${
-                                  !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
-                                }`}>
-                                  {p.emoji || brandEmoji} {p.name}
-                                </p>
-                                {!p.inStock ? (
-                                  <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
-                                    UITVERKOCHT
-                                  </span>
-                                ) : (
-                                  <span className={`text-[9px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>{p.cat || 'Vers bereid'}</span>
-                                )}
-                              </div>
-                              <span className={`font-mono text-xs font-black shrink-0 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
-                                €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
-                              </span>
-                            </div>
-                          ))}
-                        </AutoScrollingColumn>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Activity className={`w-5 h-5 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-cyan-400'}`} />
+                      <span className="text-[10px] font-black uppercase tracking-wider opacity-85 hidden xl:inline">Live Balie</span>
+                    </div>
+                    <div className="flex items-center gap-4 tabular-nums">
+                      <div className="text-center">
+                        <span className="block text-[9px] uppercase font-bold text-slate-400">Bereiden</span>
+                        <span className="text-sm font-black text-amber-400">{prepOrders.length}</span>
                       </div>
-
-                      <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden ${
-                        clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
-                      }`}>
-                        <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 flex items-center justify-between ${
-                          clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
-                        }`}>
-                          <span>{customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 2)` : '🥤 Frites & Dranken'}</span>
-                        </h4>
-                        <AutoScrollingColumn className="flex-1 space-y-2.5">
-                          {splitCol2.map(p => (
-                            <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
-                              <div className="min-w-0">
-                                <p className={`text-xs font-bold truncate ${
-                                  !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
-                                }`}>
-                                  {p.emoji || brandEmoji} {p.name}
-                                </p>
-                                {!p.inStock ? (
-                                  <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
-                                    UITVERKOCHT
-                                  </span>
-                                ) : (
-                                  <span className={`text-[9px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-600 font-mono' : 'text-slate-500'}`}>{p.cat || 'Vers bereid'}</span>
-                                )}
-                              </div>
-                              <span className={`font-mono text-xs font-black shrink-0 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
-                                €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
-                              </span>
-                            </div>
-                          ))}
-                        </AutoScrollingColumn>
+                      <div className="text-center">
+                        <span className="block text-[9px] uppercase font-bold text-slate-400">Klaar</span>
+                        <span className="text-sm font-black text-emerald-400">{readyOrders.length}</span>
+                      </div>
+                      <div className="text-center">
+                        <span className="block text-[9px] uppercase font-bold text-slate-400">Vandaag</span>
+                        <span className="text-sm font-black text-cyan-300">{completedOrdersCount}</span>
                       </div>
                     </div>
-                  );
-                })()}
+                  </div>
+                )}
               </div>
-              )}
+            );
+          })()}
 
-            </div>
-          </div>
+          {/* MAIN TV WIDGET STAGE */}
+          {(() => {
+            const hasOrders = activeWidgets.prep || activeWidgets.ready;
+            const hasMenu = activeWidgets.menu;
+            const hasUtility = activeWidgets.waitTime || activeWidgets.deal || activeWidgets.stats;
 
-          {/* VIEW A: LIVE AFHAAL LIJST (ORDERS) */}
-          <div 
-            className={`absolute inset-0 w-full h-full transition-all duration-500 transform ${
-              tvView === 'pickup' 
-                ? 'opacity-100 scale-100 pointer-events-auto z-10' 
-                : 'opacity-0 scale-95 pointer-events-none z-0'
-            }`}
-          >
-            <div className="h-full grid grid-cols-2 gap-6 overflow-hidden">
-              {/* COLUMN 1: WACHTEN & WORDT BEREID */}
-              <section className="flex flex-col bg-slate-900/80 border-2 border-amber-500/40 rounded-3xl p-5 shadow-2xl overflow-hidden">
-                <div className="flex items-center justify-between pb-4 border-b-2 border-slate-800 shrink-0 mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center shadow-inner">
-                      <Clock className="w-6 h-6 animate-pulse" />
-                    </div>
-                    <div>
-                      <h2 className="text-2xl sm:text-3xl font-black text-amber-400 uppercase tracking-tight flex items-center gap-3">
-                        <span>⏳ Bereiden</span>
-                        <span className="text-sm px-3 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono font-black border border-amber-500/40">
-                          {prepOrders.length}
-                        </span>
-                      </h2>
-                      <span className="text-xs sm:text-sm text-slate-400">Onze keukenploeg maakt uw gerechten vers</span>
-                    </div>
+            if (!hasOrders && !hasMenu) {
+              if (hasUtility) {
+                return (
+                  <div className="flex-1 rounded-3xl bg-slate-900/70 border border-slate-800 flex flex-col items-center justify-center p-8 text-center">
+                    <BrandLogo
+                      brand={isKoekploeg ? 'koekploeg' : 'werkpay'}
+                      customEmoji={hasCustomBrand ? customBranding.logoEmoji : undefined}
+                      customGradient={hasCustomBrand ? customBranding.headerGradient : undefined}
+                      size={72}
+                    />
+                    <h2 className="text-2xl font-black text-white mt-4 uppercase tracking-tight">{brandTitle}</h2>
+                    <p className="text-sm text-slate-400 mt-1">{brandTagline}</p>
                   </div>
+                );
+              }
+              return (
+                <div className="flex-1 rounded-3xl bg-slate-900/70 border-2 border-dashed border-slate-800 flex flex-col items-center justify-center p-8 text-center">
+                  <Tv className="w-12 h-12 text-slate-600 mb-3" />
+                  <h2 className="text-xl font-black text-slate-300">Geen TV-widgets actief</h2>
+                  <p className="text-xs text-slate-500 mt-1 max-w-md">
+                    Schakel widgets in via TV &amp; Nieuws Beheer → TV Scherm &amp; Widgets om dit scherm direct te vullen.
+                  </p>
                 </div>
+              );
+            }
 
-                {/* WACHTEN OP BEREIDING LIST */}
-                <div className="mb-4 pb-4 border-b border-slate-800 shrink-0">
-                  <h3 className="text-xs font-black text-slate-300 uppercase tracking-widest flex items-center gap-2 mb-2.5">
-                    <span className="w-2 h-2 rounded-full bg-slate-400 animate-pulse" />
-                    ⏳ WACHTEN OP BEREIDING ({waitingOrders.length})
-                  </h3>
-                  {waitingOrders.length === 0 ? (
-                    <p className="py-2 px-3 rounded-xl bg-slate-950/30 text-slate-500 text-xs font-bold border border-dashed border-slate-800/85">
-                      Geen bestellingen wachten op bereiding
-                    </p>
-                  ) : (
-                    <div className="flex flex-wrap gap-2 max-h-[85px] overflow-y-auto">
-                      {waitingOrders.map(o => (
-                        <button
-                          type="button"
-                          key={o.no}
-                          onClick={() => setTrackedOrderNo(o.no)}
-                          className="px-3.5 py-1 rounded-xl bg-slate-950 border border-slate-700 hover:border-slate-500 flex items-center gap-1.5 font-mono font-black text-base text-slate-200 shadow-sm transition"
-                        >
-                          <span className="text-slate-500 text-xs">#</span>
-                          <span>{o.no}</span>
-                          {o.identifier && (
-                            <span className="font-sans text-[11px] font-bold text-slate-400 truncate max-w-[110px]">
-                              · {o.identifier}
-                            </span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+            // Compute dynamic column spans based on tvView + layoutRatio + activeWidgets
+            let ordersColSpan = 'col-span-12';
+            let menuColSpan = 'col-span-12';
 
-                {/* WORDT BEREID & WORDT INGEPAKT DETAILS */}
-                <AutoScrollContainer className="flex-1 pr-1 space-y-6">
-                  {/* WORDT BEREID */}
-                  <div>
-                    <h3 className="text-xs font-black text-amber-400 uppercase tracking-widest flex items-center gap-2 mb-3">
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
-                      🍳 BEREIDEN IN DE KEUKEN ({preparingOrders.length})
-                    </h3>
+            if (hasOrders && hasMenu) {
+              if (tvView === 'menu') {
+                // Menu hoofdmodus MET actieve afhaal/keuken widgets zichtbaar ernaast!
+                ordersColSpan = 'col-span-4';
+                menuColSpan = 'col-span-8';
+              } else if (tvView === 'pickup') {
+                // Afhaal hoofdmodus MET actieve menukaart zichtbaar ernaast!
+                ordersColSpan = 'col-span-8';
+                menuColSpan = 'col-span-4';
+              } else {
+                // Split modus
+                ordersColSpan = layoutRatio === 'menu_focus' ? 'col-span-4' : layoutRatio === 'pickup_focus' ? 'col-span-8' : 'col-span-5';
+                menuColSpan = layoutRatio === 'menu_focus' ? 'col-span-8' : layoutRatio === 'pickup_focus' ? 'col-span-4' : 'col-span-7';
+              }
+            }
 
-                    {preparingOrders.length === 0 ? (
-                      <p className="py-3 px-4 rounded-xl bg-slate-950/40 text-slate-500 text-xs font-bold border border-dashed border-slate-800">
-                        Geen bestellingen in actieve bereiding
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
-                        {preparingOrders.map(o => {
-                          const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
-                          return (
-                             <div
-                              key={o.no}
-                              className="p-3.5 rounded-2xl bg-slate-950 border border-amber-500/30 text-left shadow-lg flex flex-col justify-between transition-all duration-300 transform hover:scale-[1.03] animate-order-pop"
-                            >
-                              <div>
-                                <div className="flex items-center justify-between">
-                                  <span className="font-mono font-black text-xl text-amber-300 tracking-tight">
-                                    #{o.no}
-                                  </span>
-                                  <span className="text-sm">
-                                    {o.orderType === 'dine_in' ? '🍽️' : '🛍️'}
-                                  </span>
-                                </div>
-                                <div className="mt-1 font-bold text-[11px] text-slate-300 truncate">
-                                  voor <span className="text-amber-200">{displayName}</span>
-                                </div>
-                              </div>
-                              <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between text-[10px] text-amber-400/95 font-black">
-                                <span>Bereiden...</span>
-                                <span className="font-mono text-slate-500">{o.time}</span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+            const isOrdersPrimaryWide = !hasMenu || tvView === 'pickup' || (tvView === 'split' && layoutRatio === 'pickup_focus');
+            const isMenuFullWidth = hasMenu && !hasOrders;
 
-                  {/* WORDT INGEPAKT */}
-                  <div>
-                    <h3 className="text-xs font-black text-blue-400 uppercase tracking-widest flex items-center gap-2 mb-3">
-                      <span className="w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse" />
-                      📦 INPAKKEN / TRAYEN ({packingOrders.length})
-                    </h3>
-
-                    {packingOrders.length === 0 ? (
-                      <p className="py-3 px-4 rounded-xl bg-slate-950/40 text-slate-500 text-xs font-bold border border-dashed border-slate-800">
-                        Geen bestellingen die worden ingepakt
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
-                        {packingOrders.map(o => {
-                          const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
-                          return (
-                             <div
-                              key={o.no}
-                              className="p-3.5 rounded-2xl bg-slate-950 border border-blue-500/30 text-left shadow-lg flex flex-col justify-between transition-all duration-300 transform hover:scale-[1.03] animate-order-pop"
-                            >
-                              <div>
-                                <div className="flex items-center justify-between">
-                                  <span className="font-mono font-black text-xl text-blue-300 tracking-tight">
-                                    #{o.no}
-                                  </span>
-                                  <span className="text-sm">
-                                    {o.orderType === 'dine_in' ? '🍽️' : '🛍️'}
-                                  </span>
-                                </div>
-                                <div className="mt-1 font-bold text-[11px] text-slate-300 truncate">
-                                  voor <span className="text-blue-200">{displayName}</span>
-                                </div>
-                              </div>
-                              <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between text-[10px] text-blue-400/95 font-black">
-                                <span>Inpakken...</span>
-                                <span className="font-mono text-slate-500">{o.time}</span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </AutoScrollContainer>
-              </section>
-
-              {/* COLUMN 2: GEREED OM AF TE HALEN */}
-              <section className="flex flex-col bg-slate-900 border-4 border-emerald-500 rounded-3xl p-5 shadow-2xl overflow-hidden ring-4 ring-emerald-500/20">
-                <div className="flex items-center justify-between pb-4 border-b-2 border-slate-800 shrink-0">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shadow-inner">
-                      <BellRing className="w-7 h-7 animate-bounce" />
-                    </div>
-                    <div>
-                      <h2 className="text-2xl sm:text-3xl font-black text-emerald-400 uppercase tracking-tight flex items-center gap-3">
-                        <span>🔔 Ophalen bij balie</span>
-                        <span className="text-sm px-3 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono font-black border border-emerald-500/40">
-                          {readyOrders.length}
-                        </span>
-                      </h2>
-                      <span className="text-xs sm:text-sm text-slate-400">Kom direct naar de afhaalbalie</span>
-                    </div>
-                  </div>
-                </div>
-
-                <AutoScrollContainer className="flex-1 pt-4">
-                  {readyOrders.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center text-slate-600 font-bold text-lg">
-                      <span className="text-5xl mb-2">✨</span>
-                      <span>Geen bestellingen gereed</span>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      {readyOrders.map(o => {
-                        const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
-                        const isCurrentAnnounced = activeAnnouncement?.orderNo === o.no;
-
-                        return (
-                          <div
-                            key={o.no}
-                            className={`p-4 rounded-2xl text-left shadow-2xl flex flex-col justify-between transition-all animate-ready-glow ${
-                              isCurrentAnnounced 
-                                ? 'bg-gradient-to-br from-emerald-900 to-amber-950 border-4 border-amber-400 scale-[1.03] ring-4 ring-amber-400/50' 
-                                : 'bg-gradient-to-br from-emerald-950 to-slate-950 border-2 border-emerald-400'
-                            }`}
-                          >
-                            <div>
-                              <div className="flex items-center justify-between">
-                                <span className="font-mono font-black text-3xl sm:text-4xl lg:text-5xl text-emerald-300 tracking-tight">
-                                  #{o.no}
-                                </span>
-                                <span className="w-4 h-4 rounded-full bg-emerald-400 animate-ping" />
-                              </div>
-
-                              <div className="mt-2 font-black text-base text-white truncate">
-                                voor <span className="text-emerald-300 font-black">{displayName}</span>
-                              </div>
-
-                              <p className="text-xs font-bold text-emerald-400 mt-0.5">
-                                ✓ Gereed voor afhaal!
-                              </p>
-                            </div>
-
-                            <div className="mt-3.5 pt-2 border-t border-emerald-500/30 flex items-center justify-between text-xs font-bold text-emerald-300">
-                              <span className="flex items-center gap-1">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                                <span>Balie</span>
-                              </span>
-                              <span className="font-mono text-emerald-400/80">{o.time}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </AutoScrollContainer>
-              </section>
-            </div>
-          </div>
-
-          {/* VIEW B: DIGITAL MENUKAART / MENU BOARD */}
-          <div 
-            className={`absolute inset-0 w-full h-full transition-all duration-500 transform ${
-              tvView === 'menu' 
-                ? 'opacity-100 scale-100 pointer-events-auto z-10' 
-                : 'opacity-0 scale-95 pointer-events-none z-0'
-            }`}
-          >
-            {(() => {
+            // Prepare menu categories/columns dynamically so menu adapts cleanly to 4, 8, or 12 cols
             const customCats = Array.from(new Set(brandProducts.filter(p => p.inStock).map(p => p.cat || 'Menu')));
             const allInStock = products.filter(p => p.inStock);
-
-            const columns = customBranding.realRestaurantMode
+            const menuColumns = customBranding.realRestaurantMode
               ? (customCats.length > 0 ? customCats.slice(0, 4) : ['Menu']).map((catName, idx) => ({
                   brand: `${brandEmoji} ${brandTitle.toUpperCase()}`,
                   title: catName,
@@ -1635,114 +1388,366 @@ export const PickupScreen: React.FC = () => {
                 }))
               : [
                   {
-                    brand: "🍔 WERKDONALDS",
-                    title: "Burgers & Wraps",
-                    icon: "🍔",
+                    brand: '🍔 WERKDONALDS',
+                    title: 'Burgers & Wraps',
+                    icon: '🍔',
                     items: allInStock.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Meal') || p.cat.includes('Voordeel'))),
-                    brandColor: "border-red-500/30 text-red-400 bg-red-950/20"
+                    brandColor: 'border-red-500/30 text-red-400 bg-red-950/20'
                   },
                   {
-                    brand: "🍟 WERKDONALDS",
-                    title: "Snacks, Frites & Dips",
-                    icon: "🍟",
+                    brand: '🍟 WERKDONALDS',
+                    title: 'Snacks, Frites & Dips',
+                    icon: '🍟',
                     items: allInStock.filter(p => p.id < 200 && (p.cat.includes('Snack') || p.cat.includes('Friet') || p.cat.includes('Saus') || p.cat.includes('Dip'))),
-                    brandColor: "border-amber-500/30 text-amber-400 bg-amber-950/20"
+                    brandColor: 'border-amber-500/30 text-amber-400 bg-amber-950/20'
                   },
                   {
-                    brand: "🥤 WERKDONALDS",
-                    title: "Dranken & Desserts",
-                    icon: "🍦",
+                    brand: '🥤 WERKDONALDS',
+                    title: 'Dranken & Desserts',
+                    icon: '🍦',
                     items: allInStock.filter(p => p.id < 200 && (p.cat.includes('Drank') || p.cat.includes('Dessert') || p.cat.includes('IJs') || p.cat.includes('Koffie'))),
-                    brandColor: "border-sky-500/30 text-sky-400 bg-sky-950/20"
+                    brandColor: 'border-sky-500/30 text-sky-400 bg-sky-950/20'
                   },
                   {
-                    brand: "🧇 KOEKPLOEG",
-                    title: "Koeken & Stroopwafels",
-                    icon: "🧇",
+                    brand: '🧇 KOEKPLOEG',
+                    title: 'Koeken & Stroopwafels',
+                    icon: '🧇',
                     items: allInStock.filter(p => p.id >= 200),
-                    brandColor: "border-amber-400/30 text-amber-300 bg-amber-950/30"
+                    brandColor: 'border-amber-400/30 text-amber-300 bg-amber-950/30'
                   }
                 ];
 
-            return (
-              <div className="h-full flex flex-col bg-slate-900/95 border border-slate-800 rounded-3xl p-5 shadow-2xl animate-in fade-in zoom-in-95 duration-200 overflow-hidden">
-                <style>{`
-                  .no-scrollbar::-webkit-scrollbar {
-                    display: none;
-                  }
-                  .no-scrollbar {
-                    -ms-overflow-style: none;
-                    scrollbar-width: none;
-                  }
-                `}</style>
-
-                <div className="pb-3 border-b border-slate-800 flex items-center justify-between shrink-0 mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold">
-                      📖
-                    </div>
-                    <div>
-                      <h2 className="text-xl sm:text-2xl font-black text-amber-400 uppercase tracking-tight">
-                        📖 {customBranding.realRestaurantMode ? `${brandTitle.toUpperCase()} MENUKAART` : 'GEZAMENLIJKE MENUKAART'}
-                      </h2>
-                      <p className="text-xs text-slate-400">
-                        {customBranding.realRestaurantMode ? brandTagline : 'Geniet van onze Werkdonalds & Koekploeg specialiteiten'}
-                      </p>
-                    </div>
+            const renderPrepSection = (expanded: boolean) => (
+              <section className={`flex flex-col rounded-3xl p-4 shadow-xl overflow-hidden transition ${
+                expanded ? 'h-full' : 'flex-1 min-h-0'
+              } ${
+                clockStyle === 'pixel'
+                  ? 'bg-slate-950/90 border-2 border-emerald-500/50 font-mono'
+                  : clockStyle === 'neon'
+                  ? 'bg-slate-900/90 border-2 border-amber-500/40 shadow-[0_0_20px_rgba(245,158,11,0.15)]'
+                  : 'bg-slate-900/90 border-2 border-slate-800'
+              }`}>
+                <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className={`w-2.5 h-2.5 rounded-full animate-ping ${clockStyle === 'pixel' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                    <h2 className={`text-lg font-black uppercase tracking-tight ${
+                      clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-wider' : 'text-amber-400'
+                    }`}>
+                      {clockStyle === 'pixel' ? '👾 WORDT BEREID' : '⏳ Wordt Bereid'} ({prepOrders.length})
+                    </h2>
                   </div>
-                  <span className="text-xs bg-slate-800 text-slate-300 px-3 py-1 rounded-full border border-slate-700 font-bold">
-                    🔄 Automatisch scrollende menukaart
+                  <span className="text-[10px] font-mono font-bold text-slate-400 tabular-nums">
+                    {waitingOrders.length} wacht · {preparingOrders.length} keuken · {packingOrders.length} inpak
                   </span>
                 </div>
 
-                <div className="flex-1 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6 overflow-hidden">
-                  {columns.map((col, idx) => (
-                    <div key={idx} className="bg-slate-950/50 rounded-2xl p-4 border border-slate-800/80 flex flex-col overflow-hidden">
-                      <div className="pb-2 border-b border-slate-900 shrink-0 space-y-1">
-                        <span className={`px-2 py-0.5 rounded text-[9px] font-black border uppercase tracking-wider inline-block ${col.brandColor}`}>
-                          {col.brand}
-                        </span>
-                        <h3 className="text-sm font-black text-amber-400 uppercase tracking-wider flex items-center gap-2">
-                          <span>{col.icon}</span>
-                          <span className="truncate">{col.title}</span>
-                          <span className="text-slate-500 text-xs font-medium">({col.items.length})</span>
-                        </h3>
-                      </div>
-
-                      <AutoScrollingColumn className="flex-1 space-y-3 pt-3.5 pr-1.5">
-                        {col.items.length === 0 ? (
-                          <p className="text-slate-600 text-xs font-bold py-4 text-center">Tijdelijk uitverkocht</p>
-                        ) : (
-                          col.items.map(p => (
-                            <div key={p.id} className="flex items-center justify-between border-b border-slate-900/40 pb-2 gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span className="text-xl shrink-0">{p.emoji || col.icon}</span>
-                                <div className="min-w-0">
-                                  <p className="text-xs font-black text-white truncate">{p.name}</p>
-                                  <p className="text-[10px] text-slate-500 font-medium">Vers bereid</p>
-                                </div>
-                              </div>
-                              <div className="text-right font-mono text-xs font-black text-amber-300 shrink-0">
-                                {p.onSale && p.salePrice > 0 ? (
-                                  <div className="flex flex-col items-end">
-                                    <span className="text-[10px] text-slate-500 line-through">€{p.price.toFixed(2)}</span>
-                                    <span className="text-emerald-400">€{p.salePrice.toFixed(2)}</span>
-                                  </div>
-                                ) : (
-                                  <span>€{p.price.toFixed(2)}</span>
-                                )}
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </AutoScrollingColumn>
+                {/* Wachten op bereiding */}
+                {waitingOrders.length > 0 && (
+                  <div className="mb-3 pb-2.5 border-b border-slate-800/80 shrink-0">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
+                      ⏳ Wachten ({waitingOrders.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto no-scrollbar">
+                      {waitingOrders.map(o => (
+                        <button
+                          type="button"
+                          key={o.no}
+                          onClick={() => setTrackedOrderNo(o.no)}
+                          className={`px-2.5 py-1 rounded-xl border text-left transition flex items-center gap-1.5 ${
+                            clockStyle === 'pixel'
+                              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300 font-mono'
+                              : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-slate-500'
+                          }`}
+                        >
+                          <span className="font-mono font-black text-xs">#{o.no}</span>
+                          {o.identifier && (
+                            <span className="text-[10px] font-bold opacity-75 truncate max-w-[80px]">{o.identifier}</span>
+                          )}
+                        </button>
+                      ))}
                     </div>
-                  ))}
+                  </div>
+                )}
+
+                <AutoScrollContainer className="flex-1 space-y-3 pr-1">
+                  {/* In Bereiding */}
+                  <div>
+                    <h3 className={`text-[11px] font-black uppercase tracking-wider mb-2 ${
+                      clockStyle === 'pixel' ? 'text-emerald-300' : 'text-amber-300'
+                    }`}>
+                      🍳 In Bereiding ({preparingOrders.length})
+                    </h3>
+                    {preparingOrders.length === 0 ? (
+                      <p className="text-xs text-slate-500 italic py-2">Geen bestellingen in bereiding</p>
+                    ) : (
+                      <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-2.5' : 'grid-cols-2 gap-2'}`}>
+                        {preparingOrders.map(o => (
+                          <div key={o.no} className={`p-2.5 rounded-xl border animate-order-pop ${
+                            clockStyle === 'pixel' ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200' : 'bg-slate-950 border-amber-500/30 text-white'
+                          }`}>
+                            <div className="flex items-center justify-between">
+                              <span className="font-mono font-black text-lg">#{o.no}</span>
+                              <span className="text-[10px] font-mono text-slate-500">{o.time}</span>
+                            </div>
+                            <p className="text-[11px] font-bold text-slate-300 truncate">voor {o.identifier || 'Afhaal'}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Wordt Ingepakt */}
+                  <div>
+                    <h3 className="text-[11px] font-black uppercase tracking-wider text-blue-400 mb-2">
+                      📦 Wordt Ingepakt ({packingOrders.length})
+                    </h3>
+                    {packingOrders.length === 0 ? (
+                      <p className="text-xs text-slate-500 italic py-2">Geen bestellingen die worden ingepakt</p>
+                    ) : (
+                      <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-2.5' : 'grid-cols-2 gap-2'}`}>
+                        {packingOrders.map(o => (
+                          <div key={o.no} className={`p-2.5 rounded-xl border animate-order-pop ${
+                            clockStyle === 'pixel' ? 'bg-blue-950/40 border-blue-500/30 text-blue-200' : 'bg-slate-950 border-blue-500/30 text-white'
+                          }`}>
+                            <div className="flex items-center justify-between">
+                              <span className="font-mono font-black text-lg">#{o.no}</span>
+                              <span className="text-[10px] font-mono text-slate-500">{o.time}</span>
+                            </div>
+                            <p className="text-[11px] font-bold text-slate-300 truncate">voor {o.identifier || 'Afhaal'}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </AutoScrollContainer>
+              </section>
+            );
+
+            const renderReadySection = (expanded: boolean) => (
+              <section className={`rounded-3xl p-4 shadow-2xl flex flex-col overflow-hidden transition ${
+                expanded ? 'h-full' : 'flex-1 min-h-0'
+              } ${
+                clockStyle === 'pixel'
+                  ? 'bg-slate-950/90 border-4 border-emerald-500 shadow-[0_0_25px_rgba(34,197,94,0.3)] ring-2 ring-emerald-500/20 font-mono'
+                  : clockStyle === 'neon'
+                  ? 'bg-slate-900/90 border-4 border-amber-500 shadow-[0_0_25px_rgba(245,158,11,0.3)] ring-2 ring-amber-500/20'
+                  : 'bg-slate-900/90 border-4 border-emerald-500 ring-2 ring-emerald-500/20'
+              }`}>
+                <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-3">
+                  <div className="flex items-center gap-2.5">
+                    <BellRing className={`w-5 h-5 animate-bounce ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-400'}`} />
+                    <h2 className={`text-lg font-black uppercase tracking-tight ${
+                      clockStyle === 'pixel' ? 'text-emerald-300 font-mono tracking-widest' : 'text-emerald-400'
+                    }`}>
+                      {clockStyle === 'pixel' ? '★ KLAAR OM AF TE HALEN' : '🔔 Klaar om Af te Halen'} ({readyOrders.length})
+                    </h2>
+                  </div>
                 </div>
+
+                <AutoScrollContainer className="flex-1">
+                  {readyOrders.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center font-bold text-xs text-slate-500 py-8">
+                      <span className="text-3xl mb-1">✨</span>
+                      <span>Geen bestellingen klaar</span>
+                    </div>
+                  ) : (
+                    <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-3' : 'grid-cols-1 sm:grid-cols-2 gap-2.5'}`}>
+                      {readyOrders.map(o => {
+                        const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
+                        const isCurrentAnnounced = activeAnnouncement?.orderNo === o.no;
+                        return (
+                          <div
+                            key={o.no}
+                            className={`p-3 rounded-2xl border flex flex-col justify-between animate-ready-glow ${
+                              isCurrentAnnounced
+                                ? 'bg-emerald-900 border-2 border-amber-400 scale-[1.02]'
+                                : clockStyle === 'pixel'
+                                ? 'bg-emerald-950/80 border-emerald-400/60 font-mono'
+                                : 'bg-gradient-to-br from-emerald-950 to-slate-950 border-emerald-500/50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className={`font-mono font-black ${expanded ? 'text-3xl' : 'text-2xl'} ${
+                                clockStyle === 'pixel' ? 'text-emerald-300' : 'text-emerald-400'
+                              }`}>
+                                #{o.no}
+                              </span>
+                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                            </div>
+                            <p className="text-xs font-bold text-white truncate mt-1">voor {displayName}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </AutoScrollContainer>
+              </section>
+            );
+
+            return (
+              <div className="flex-1 grid grid-cols-12 gap-4 overflow-hidden min-h-0">
+                {/* ORDERS COLUMN (Wordt Bereid / Klaar om Af te Halen) */}
+                {hasOrders && (
+                  <div className={`${ordersColSpan} h-full overflow-hidden min-h-0 ${
+                    isOrdersPrimaryWide && activeWidgets.prep && activeWidgets.ready
+                      ? 'grid grid-cols-2 gap-4'
+                      : 'flex flex-col gap-3.5'
+                  }`}>
+                    {activeWidgets.prep && renderPrepSection(isOrdersPrimaryWide && activeWidgets.ready || !activeWidgets.ready)}
+                    {activeWidgets.ready && renderReadySection(isOrdersPrimaryWide && activeWidgets.prep || !activeWidgets.prep)}
+                  </div>
+                )}
+
+                {/* MENUKAART COLUMN */}
+                {hasMenu && (
+                  <div className={`${menuColSpan} rounded-3xl p-4 shadow-2xl flex flex-col h-full overflow-hidden min-h-0 transition ${
+                    clockStyle === 'pixel'
+                      ? 'bg-slate-950/95 border-2 border-emerald-500/50 font-mono'
+                      : clockStyle === 'neon'
+                      ? 'bg-slate-900/95 border-2 border-amber-500/40'
+                      : 'bg-slate-900/95 border-2 border-slate-800'
+                  }`}>
+                    <div className="pb-2.5 border-b border-slate-800 flex items-center justify-between shrink-0 mb-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xl">{brandEmoji}</span>
+                        <div>
+                          <h2 className={`text-lg font-black uppercase tracking-tight ${
+                            clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-widest' : 'text-amber-400'
+                          }`}>
+                            {clockStyle === 'pixel' ? '📖 PIXEL MENUKAART' : '📖 LIVE DIGITAL MENUKAART'}
+                          </h2>
+                          <p className={`text-[10px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-500 font-mono' : 'text-slate-400'}`}>
+                            {customBranding.realRestaurantMode ? brandTagline : 'Vers bereide gerechten & actuele prijzen'}
+                          </p>
+                        </div>
+                      </div>
+                      <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold ${
+                        clockStyle === 'pixel' ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/40 font-mono' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                      }`}>
+                        {tvView === 'menu' && hasOrders ? 'Menu + Live Balie' : 'Afhaal & Restaurant'}
+                      </span>
+                    </div>
+
+                    {isMenuFullWidth ? (
+                      /* 4-koloms volledige breedte menukaart */
+                      <div className="flex-1 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 overflow-hidden min-h-0">
+                        {menuColumns.map((col, idx) => (
+                          <div key={idx} className="bg-slate-950/50 rounded-2xl p-3.5 border border-slate-800/80 flex flex-col overflow-hidden min-h-0">
+                            <div className="pb-2 border-b border-slate-900 shrink-0 space-y-1">
+                              <span className={`px-2 py-0.5 rounded text-[9px] font-black border uppercase tracking-wider inline-block ${col.brandColor}`}>
+                                {col.brand}
+                              </span>
+                              <h3 className="text-sm font-black text-amber-400 uppercase tracking-wider flex items-center gap-2">
+                                <span>{col.icon}</span>
+                                <span className="truncate">{col.title}</span>
+                                <span className="text-slate-500 text-xs font-medium">({col.items.length})</span>
+                              </h3>
+                            </div>
+                            <AutoScrollingColumn className="flex-1 space-y-2.5 pt-3 pr-1">
+                              {col.items.length === 0 ? (
+                                <p className="text-slate-600 text-xs font-bold py-4 text-center">Tijdelijk uitverkocht</p>
+                              ) : (
+                                col.items.map(p => (
+                                  <div key={p.id} className="flex items-center justify-between border-b border-slate-900/40 pb-2 gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="text-lg shrink-0">{p.emoji || col.icon}</span>
+                                      <p className="text-xs font-black text-white truncate">{p.name}</p>
+                                    </div>
+                                    <span className="font-mono text-xs font-black text-amber-300 shrink-0 tabular-nums">
+                                      €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </AutoScrollingColumn>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      /* 2-koloms (split/menu+widgets) of 1-koloms (pickup-focus compact) menukaart */
+                      (() => {
+                        const isCompactSideMenu = menuColSpan === 'col-span-4';
+                        const splitCol1 = customBranding.realRestaurantMode
+                          ? brandProducts.slice(0, Math.ceil(brandProducts.length / 2))
+                          : products.filter(p => p.id < 200 && (p.cat.includes('Burger') || p.cat.includes('Snack') || p.cat.includes('Meal')));
+                        const splitCol2 = customBranding.realRestaurantMode
+                          ? brandProducts.slice(Math.ceil(brandProducts.length / 2))
+                          : products.filter(p => p.id >= 200 || p.cat.includes('Friet') || p.cat.includes('Drank') || p.cat.includes('Dessert'));
+
+                        return (
+                          <div className={`flex-1 grid ${isCompactSideMenu ? 'grid-cols-1' : 'grid-cols-2'} gap-3.5 overflow-hidden min-h-0`}>
+                            <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden min-h-0 ${
+                              clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
+                            }`}>
+                              <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 ${
+                                clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
+                              }`}>
+                                {customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 1)` : '🍔 Burgers & Snacks'}
+                              </h4>
+                              <AutoScrollingColumn className="flex-1 space-y-2">
+                                {(isCompactSideMenu ? [...splitCol1, ...splitCol2] : splitCol1).map(p => (
+                                  <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
+                                    <div className="min-w-0">
+                                      <p className={`text-xs font-bold truncate ${
+                                        !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
+                                      }`}>
+                                        {p.emoji || brandEmoji} {p.name}
+                                      </p>
+                                      {!p.inStock && (
+                                        <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
+                                          UITVERKOCHT
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className={`font-mono text-xs font-black shrink-0 tabular-nums ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                      €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </AutoScrollingColumn>
+                            </div>
+
+                            {!isCompactSideMenu && (
+                              <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden min-h-0 ${
+                                clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
+                              }`}>
+                                <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 ${
+                                  clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
+                                }`}>
+                                  {customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 2)` : '🥤 Frites & Dranken'}
+                                </h4>
+                                <AutoScrollingColumn className="flex-1 space-y-2">
+                                  {splitCol2.map(p => (
+                                    <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
+                                      <div className="min-w-0">
+                                        <p className={`text-xs font-bold truncate ${
+                                          !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
+                                        }`}>
+                                          {p.emoji || brandEmoji} {p.name}
+                                        </p>
+                                        {!p.inStock && (
+                                          <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
+                                            UITVERKOCHT
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className={`font-mono text-xs font-black shrink-0 tabular-nums ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                        €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </AutoScrollingColumn>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                )}
               </div>
             );
           })()}
-          </div>
 
         </div>
 
@@ -1888,14 +1893,14 @@ export const PickupScreen: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const baseUrl = `${window.location.origin}${window.location.pathname}`;
-                  const tvEmbedUrl = `${baseUrl}?screen=afhaal&tv=1&embed=1`;
-                  navigator.clipboard?.writeText(tvEmbedUrl).then(
-                    () => showToast(`TV Embed URL gekopieerd: ${tvEmbedUrl}`, 'success'),
-                    () => showToast(`Gebruik deze URL: ${tvEmbedUrl}`, 'info')
+                  const widgetUrl = `${baseUrl}?screen=afhaal&embed=1`;
+                  navigator.clipboard?.writeText(widgetUrl).then(
+                    () => showToast(`Widget URL gekopieerd: ${widgetUrl}`, 'success'),
+                    () => showToast(`Gebruik deze URL: ${widgetUrl}`, 'info')
                   );
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 transition"
-                title="Kopieer directe Web Embed URL voor Linux Home-Screens of kiosk"
+                title="Kopieer minimale widget URL (alleen Wordt bereid en Gereed om af te halen)"
               >
                 <Link className="w-3.5 h-3.5" />
                 <span>Widget URL</span>
@@ -2375,7 +2380,7 @@ export const PickupScreen: React.FC = () => {
                   onClick={() => {
                     setTvView('split');
                     setAutoRotate(false);
-                    if (typeof window !== 'undefined') localStorage.setItem('wd_tv_view', 'split');
+                    syncTvConfigUpdate({ tvView: 'split', autoRotate: false });
                   }}
                   className={`p-2.5 rounded-2xl border-2 text-center transition ${
                     tvView === 'split' && !autoRotate
@@ -2384,7 +2389,7 @@ export const PickupScreen: React.FC = () => {
                   }`}
                 >
                   <span className="text-xl block">⚡</span>
-                  <span className="text-xs font-bold block mt-1">Splitscreen (Beide)</span>
+                  <span className="text-xs font-bold block mt-1">Splitscreen</span>
                   <span className="text-[9px] text-slate-400 block mt-0.5">Afhaal + Menukaart</span>
                 </button>
 
@@ -2392,7 +2397,8 @@ export const PickupScreen: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setTvView('pickup');
-                    if (typeof window !== 'undefined') localStorage.setItem('wd_tv_view', 'pickup');
+                    setAutoRotate(false);
+                    syncTvConfigUpdate({ tvView: 'pickup', autoRotate: false });
                   }}
                   className={`p-2.5 rounded-2xl border-2 text-center transition ${
                     tvView === 'pickup' && !autoRotate
@@ -2401,15 +2407,16 @@ export const PickupScreen: React.FC = () => {
                   }`}
                 >
                   <span className="text-xl block">🛍️</span>
-                  <span className="text-xs font-bold block mt-1">Afhaallijst</span>
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Volledig Scherm</span>
+                  <span className="text-xs font-bold block mt-1">Afhaal Focus</span>
+                  <span className="text-[9px] text-slate-400 block mt-0.5">Balie + Widgets</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
                     setTvView('menu');
-                    if (typeof window !== 'undefined') localStorage.setItem('wd_tv_view', 'menu');
+                    setAutoRotate(false);
+                    syncTvConfigUpdate({ tvView: 'menu', autoRotate: false });
                   }}
                   className={`p-2.5 rounded-2xl border-2 text-center transition ${
                     tvView === 'menu' && !autoRotate
@@ -2418,8 +2425,8 @@ export const PickupScreen: React.FC = () => {
                   }`}
                 >
                   <span className="text-xl block">🍔</span>
-                  <span className="text-xs font-bold block mt-1">Menukaart</span>
-                  <span className="text-[9px] text-slate-400 block mt-0.5">Volledig Scherm</span>
+                  <span className="text-xs font-bold block mt-1">Menu Focus</span>
+                  <span className="text-[9px] text-slate-400 block mt-0.5">Menu + Widgets</span>
                 </button>
               </div>
 
@@ -2427,16 +2434,16 @@ export const PickupScreen: React.FC = () => {
               <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between">
                 <div>
                   <span className="text-xs font-black text-white block">🔄 Auto-Wisselen Schermen</span>
-                  <span className="text-[10px] text-slate-400 block">Wisselt automatisch om de 15s tussen Afhaallijst &amp; Menukaart</span>
+                  <span className="text-[10px] text-slate-400 block">Wisselt automatisch om de 15s tussen Afhaal &amp; Menu</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
                     const next = !autoRotate;
+                    const nextView = next && tvView === 'split' ? 'pickup' : tvView;
                     setAutoRotate(next);
-                    if (next && tvView === 'split') {
-                      setTvView('pickup');
-                    }
+                    if (nextView !== tvView) setTvView(nextView);
+                    syncTvConfigUpdate({ autoRotate: next, tvView: nextView });
                   }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
                     autoRotate ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
@@ -2455,7 +2462,7 @@ export const PickupScreen: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setLayoutRatio('split_50');
-                        if (typeof window !== 'undefined') localStorage.setItem('wd_tv_layout_ratio', 'split_50');
+                        syncTvConfigUpdate({ layout: 'split_50' });
                       }}
                       className={`p-2 rounded-xl border text-center transition ${
                         layoutRatio === 'split_50' ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold' : 'bg-slate-950/60 border-slate-800 text-slate-400'
@@ -2469,7 +2476,7 @@ export const PickupScreen: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setLayoutRatio('menu_focus');
-                        if (typeof window !== 'undefined') localStorage.setItem('wd_tv_layout_ratio', 'menu_focus');
+                        syncTvConfigUpdate({ layout: 'menu_focus' });
                       }}
                       className={`p-2 rounded-xl border text-center transition ${
                         layoutRatio === 'menu_focus' ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold' : 'bg-slate-950/60 border-slate-800 text-slate-400'
@@ -2483,7 +2490,7 @@ export const PickupScreen: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setLayoutRatio('pickup_focus');
-                        if (typeof window !== 'undefined') localStorage.setItem('wd_tv_layout_ratio', 'pickup_focus');
+                        syncTvConfigUpdate({ layout: 'pickup_focus' });
                       }}
                       className={`p-2 rounded-xl border text-center transition ${
                         layoutRatio === 'pickup_focus' ? 'bg-amber-500/20 border-amber-400 text-amber-300 font-bold' : 'bg-slate-950/60 border-slate-800 text-slate-400'
@@ -2516,7 +2523,7 @@ export const PickupScreen: React.FC = () => {
                     activeWidgets.ready ? 'bg-emerald-500/20 border-emerald-400 text-white' : 'bg-slate-950/60 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <span className="text-xs font-bold">🔔 Klaar om Af te Halen</span>
+                  <span className="text-xs font-bold">🔔 Klaar Balie</span>
                   {activeWidgets.ready ? <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <X className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                 </button>
 
@@ -2538,7 +2545,7 @@ export const PickupScreen: React.FC = () => {
                     activeWidgets.deal ? 'bg-rose-500/20 border-rose-400 text-white' : 'bg-slate-950/60 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <span className="text-xs font-bold">🔥 Promo Deal Banner</span>
+                  <span className="text-xs font-bold">🔥 Dagdeal Promo</span>
                   {activeWidgets.deal ? <Check className="w-3.5 h-3.5 text-rose-400 shrink-0" /> : <X className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                 </button>
 
@@ -2549,8 +2556,19 @@ export const PickupScreen: React.FC = () => {
                     activeWidgets.waitTime ? 'bg-cyan-500/20 border-cyan-400 text-white' : 'bg-slate-950/60 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <span className="text-xs font-bold">⏱️ Wachttijd Estimator</span>
+                  <span className="text-xs font-bold">⏱️ Wachttijd</span>
                   {activeWidgets.waitTime ? <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> : <X className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleToggleWidget('stats')}
+                  className={`p-2.5 rounded-xl border text-left flex items-center justify-between transition ${
+                    activeWidgets.stats ? 'bg-indigo-500/20 border-indigo-400 text-white' : 'bg-slate-950/60 border-slate-800 text-slate-500'
+                  }`}
+                >
+                  <span className="text-xs font-bold">📊 Statistieken</span>
+                  {activeWidgets.stats ? <Check className="w-3.5 h-3.5 text-indigo-400 shrink-0" /> : <X className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                 </button>
 
                 <button
@@ -2560,7 +2578,7 @@ export const PickupScreen: React.FC = () => {
                     activeWidgets.ticker ? 'bg-purple-500/20 border-purple-400 text-white' : 'bg-slate-950/60 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <span className="text-xs font-bold">💬 Onderste Ticker</span>
+                  <span className="text-xs font-bold">💬 NOS Ticker</span>
                   {activeWidgets.ticker ? <Check className="w-3.5 h-3.5 text-purple-400 shrink-0" /> : <X className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                 </button>
               </div>
@@ -2592,42 +2610,42 @@ export const PickupScreen: React.FC = () => {
             {/* Section 5: Linux / Home-Screens Web Embed URLs */}
             <div className="space-y-2 pt-2 border-t border-slate-800">
               <label className="text-xs font-black uppercase tracking-wider text-cyan-400 block">
-                5. Web Embed URL voor Linux Home-Screens / Widgets
+                5. Web Embed URL voor Widgets &amp; TV Schermen
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    const url = `${window.location.origin}${window.location.pathname}?screen=afhaal&tv=1&embed=1`;
-                    navigator.clipboard?.writeText(url).then(
-                      () => showToast('TV Bord Embed URL gekopieerd!', 'success'),
-                      () => showToast(url, 'info')
-                    );
-                  }}
-                  className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-cyan-500/40 text-left transition flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-black text-cyan-300">📺 Volledig TV Bord (Embed)</div>
-                    <div className="text-[10px] font-mono text-slate-400 truncate">?screen=afhaal&amp;tv=1&amp;embed=1</div>
-                  </div>
-                  <Link className="w-4 h-4 text-cyan-400 shrink-0" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     const url = `${window.location.origin}${window.location.pathname}?screen=afhaal&embed=1`;
                     navigator.clipboard?.writeText(url).then(
-                      () => showToast('Compact Afhaal Embed URL gekopieerd!', 'success'),
+                      () => showToast('Afhaal Widget URL gekopieerd!', 'success'),
                       () => showToast(url, 'info')
                     );
                   }}
                   className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/40 text-left transition flex items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-black text-emerald-300">📋 Compacte Afhaal-Widget</div>
-                    <div className="text-[10px] font-mono text-slate-400 truncate">?screen=afhaal&amp;embed=1</div>
+                    <div className="text-xs font-black text-emerald-300">📋 Minimale Afhaal-Widget</div>
+                    <div className="text-[10px] font-mono text-slate-400 truncate">Alleen Wordt bereid &amp; Gereed</div>
                   </div>
                   <Link className="w-4 h-4 text-emerald-400 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = `${window.location.origin}${window.location.pathname}?screen=afhaal&tv=1&fulltv=1&embed=1`;
+                    navigator.clipboard?.writeText(url).then(
+                      () => showToast('Volledig TV Bord URL gekopieerd!', 'success'),
+                      () => showToast(url, 'info')
+                    );
+                  }}
+                  className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-cyan-500/40 text-left transition flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-cyan-300">📺 Volledig TV Bord (Menu + Klok)</div>
+                    <div className="text-[10px] font-mono text-slate-400 truncate">?screen=afhaal&amp;tv=1&amp;fulltv=1&amp;embed=1</div>
+                  </div>
+                  <Link className="w-4 h-4 text-cyan-400 shrink-0" />
                 </button>
               </div>
             </div>

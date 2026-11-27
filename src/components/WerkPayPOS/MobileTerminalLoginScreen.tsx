@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
+import { BrandLogo } from '../BrandLogo';
 import { AlertCircle, CreditCard, Lock, LogIn, Monitor, User } from 'lucide-react';
 
 interface MobileTerminalLoginScreenProps {
@@ -43,15 +44,12 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
       {/* Compact Brand Bar */}
       <header className="max-w-md w-full mx-auto flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center text-2xl shrink-0 shadow-lg ${
-              isKoekploeg
-                ? 'bg-gradient-to-br from-amber-500 to-yellow-400 text-slate-950'
-                : 'bg-gradient-to-br from-blue-600 to-cyan-500 text-white'
-            }`}
-          >
-            {brandEmoji}
-          </div>
+          <BrandLogo
+            brand={isKoekploeg ? 'koekploeg' : 'werkpay'}
+            customEmoji={showCustom ? brandEmoji : undefined}
+            customGradient={showCustom ? customBranding.headerGradient : undefined}
+            size={44}
+          />
           <div className="min-w-0">
             <h1 className="text-base font-black text-white truncate">{brandName}</h1>
             <p className="text-xs text-cyan-400 font-semibold truncate">

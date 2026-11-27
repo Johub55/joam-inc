@@ -28,8 +28,10 @@ import {
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
   addCoinsToCustomer, 
-  deductCoinsFromCustomer 
+  deductCoinsFromCustomer,
+  getLoyaltyCustomerNfcUids
 } from '../../services/loyalty';
+import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { 
   CreditCard, 
   Coins, 
@@ -155,6 +157,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const [showCreateLoyaltyModal, setShowCreateLoyaltyModal] = useState<boolean>(false);
   const [newCustNameInput, setNewCustNameInput] = useState<string>('');
   const [newCustPhoneInput, setNewCustPhoneInput] = useState<string>('');
+  const [newCustUidInput, setNewCustUidInput] = useState<string>('');
+  const [loyaltyNfcMode, setLoyaltyNfcMode] = useState<'scan' | 'link' | null>(null);
 
   // Totals
   const rawSubtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
@@ -860,10 +864,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                           }
                         }
                       }}
-                      placeholder="Zoek mobiel (bijv. 0612345678) of naam..."
+                      placeholder="Zoek 06-nummer, naam of pas-UID..."
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400"
                     />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setLoyaltyNfcMode('scan')}
+                    className="px-2.5 py-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 rounded-xl text-xs font-black transition flex items-center gap-1"
+                    title="Scan WerkLoyalty of WerkPay NFC pas"
+                  >
+                    <Radio className="w-3.5 h-3.5 text-cyan-300" />
+                    <span>NFC</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -887,7 +900,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                 )}
 
                 <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
-                  <span>💡 Tip: Koppel vaste klanten voor automatisch spaarpunten &amp; beloningen.</span>
+                  <span>💡 Tip: Scan NFC-pas of zoek nummer — vaste klanten sparen automatisch.</span>
                   <button
                     type="button"
                     onClick={() => setShowCreateLoyaltyModal(true)}
@@ -899,24 +912,39 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
               </div>
             ) : (
               <div className="p-3 bg-slate-900/90 border border-amber-500/40 rounded-xl space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-black text-xs text-white">{activeLoyaltyCustomer.name}</span>
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
                         👑 {activeLoyaltyCustomer.tier}
                       </span>
+                      {getLoyaltyCustomerNfcUids(activeLoyaltyCustomer).length > 0 && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 font-mono border border-cyan-500/30">
+                          💳 {getLoyaltyCustomerNfcUids(activeLoyaltyCustomer)[0]}
+                        </span>
+                      )}
                     </div>
                     <span className="text-[10px] font-mono text-slate-400">📱 {activeLoyaltyCustomer.phone}</span>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveLoyaltyCustomer(null)}
-                    className="text-[10px] text-rose-400 hover:underline font-bold"
-                  >
-                    Ontkoppelen
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLoyaltyNfcMode('link')}
+                      className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 flex items-center gap-1"
+                    >
+                      <Radio className="w-3 h-3" />
+                      <span>NFC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveLoyaltyCustomer(null)}
+                      className="text-[10px] text-rose-400 hover:underline font-bold"
+                    >
+                      Ontkoppelen
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-xs">
@@ -2015,6 +2043,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                 />
               </div>
 
+              <div>
+                <label className="text-xs text-slate-400 font-semibold block mb-1">
+                  NFC Pas UID (Optioneel)
+                </label>
+                <input
+                  type="text"
+                  value={newCustUidInput}
+                  onChange={e => setNewCustUidInput(e.target.value.toUpperCase())}
+                  placeholder="bijv. 04A1B2C3"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-cyan-300 font-mono focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
               <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-[11px] text-amber-300 font-bold flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>Inclusief +50 Gratis Welkomst-WerkCoins bij aanmelding!</span>
@@ -2037,11 +2078,17 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                     return;
                   }
                   const nameToUse = newCustNameInput.trim() || 'Vaste Klant';
-                  const newCust = registerLoyaltyCustomer(nameToUse, newCustPhoneInput.trim());
+                  const newCust = registerLoyaltyCustomer(
+                    nameToUse,
+                    newCustPhoneInput.trim(),
+                    undefined,
+                    newCustUidInput.trim() || undefined
+                  );
                   setActiveLoyaltyCustomer(newCust);
                   setShowCreateLoyaltyModal(false);
                   setNewCustNameInput('');
                   setNewCustPhoneInput('');
+                  setNewCustUidInput('');
                   setErrorMessage('');
                 }}
                 className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-xs transition"
@@ -2051,6 +2098,21 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
             </div>
           </div>
         </div>
+      )}
+
+      {loyaltyNfcMode && (
+        <LoyaltyNfcModal
+          mode={loyaltyNfcMode}
+          customer={loyaltyNfcMode === 'link' ? activeLoyaltyCustomer : null}
+          onClose={() => setLoyaltyNfcMode(null)}
+          onCustomerFound={(cust) => {
+            setActiveLoyaltyCustomer(cust);
+            setLoyaltyFeedback('');
+          }}
+          onCustomerUpdated={(updated) => {
+            setActiveLoyaltyCustomer(updated);
+          }}
+        />
       )}
 
     </div>
