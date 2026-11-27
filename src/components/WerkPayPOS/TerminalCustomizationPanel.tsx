@@ -19,6 +19,7 @@ import {
   TerminalTextStatusKey,
   triggerHardwareTerminalBell,
 } from '../../services/firebase';
+import { useApp } from '../../context/AppContext';
 import {
   BellRing,
   Check,
@@ -74,6 +75,8 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
   terminalId,
   liveState,
 }) => {
+  const { currentPosUser, authorizeCashStaffUser, managerOverride } = useApp();
+  const canRespondToBell = Boolean(managerOverride || authorizeCashStaffUser(currentPosUser));
   const effective = useMemo(() => getHardwareTerminalEffectiveConfig(liveState), [liveState]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const conn = useMemo(() => getHardwareTerminalConnectionStatus(liveState, nowMs), [liveState, nowMs]);
@@ -410,8 +413,8 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
 
   return (
     <div className="space-y-4 text-slate-200">
-      {/* Live Balie Bel Status Banner (als actief) */}
-      {liveState?.bellActive && (
+      {/* Live Balie Bel Status Banner (alleen met contant-rechten) */}
+      {liveState?.bellActive && canRespondToBell && (
         <div className="rounded-2xl border-2 border-cyan-400 bg-cyan-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pulse">
           <div className="flex items-center gap-3">
             <BellRing className="w-6 h-6 text-cyan-300 shrink-0" />
@@ -423,10 +426,17 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => replyToHardwareTerminalBell(terminalId, 'Medewerker komt', 'Moment geduld!', 8)}
+              onClick={() => replyToHardwareTerminalBell(terminalId, 'Ik kom eraan!', 'Een momentje aub', 8)}
               className="px-3 py-1.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-black"
             >
-              Stuur: Ik kom eraan!
+              Ik kom eraan!
+            </button>
+            <button
+              type="button"
+              onClick={() => replyToHardwareTerminalBell(terminalId, 'Order is klaar!', 'Haal maar op!', 8)}
+              className="px-3 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-black"
+            >
+              Order is klaar
             </button>
             <button
               type="button"

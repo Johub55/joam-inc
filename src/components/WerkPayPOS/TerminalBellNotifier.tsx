@@ -21,17 +21,19 @@ interface ActiveBellItem {
 }
 
 const QUICK_REPLIES: Array<{ title: string; line1: string; line2: string }> = [
-  { title: 'Ik kom eraan!', line1: 'Medewerker komt', line2: 'Moment geduld!' },
-  { title: 'Even geduld', line1: 'Even geduld aub', line2: 'Zo bij u!' },
-  { title: 'Bestelling klaar', line1: 'Bestelling klaar', line2: 'Komt u maar!' },
-  { title: 'Hulp onderweg', line1: 'Hulp onderweg!', line2: 'Ik kom kijken' },
+  { title: 'Ik kom eraan', line1: 'Ik kom eraan!', line2: 'Een momentje aub' },
+  { title: 'Order is klaar', line1: 'Order is klaar!', line2: 'Haal maar op!' },
+  { title: 'Nog ca. 2 min', line1: 'Even heel druk!', line2: 'Nog ca. 2 min' },
+  { title: 'Pas opnieuw scannen', line1: 'Houd pas opnieuw', line2: 'tegen NFC-lezer' },
+  { title: 'Andere kassa open', line1: 'Kassa 2 is open!', line2: 'Loop gerust door' },
+  { title: 'Contant / vragen', line1: 'Contant betalen?', line2: 'Bij de kassa aub' },
 ];
 
 export const TerminalBellNotifier: React.FC = () => {
-  const { currentPosUser, posScreen } = useApp();
+  const { currentPosUser, posScreen, authorizeCashStaffUser, managerOverride } = useApp();
   const [bellMap, setBellMap] = useState<Record<string, ActiveBellItem>>({});
-  const [replyLine1, setReplyLine1] = useState<string>('Medewerker komt');
-  const [replyLine2, setReplyLine2] = useState<string>('Moment geduld!');
+  const [replyLine1, setReplyLine1] = useState<string>('Ik kom eraan!');
+  const [replyLine2, setReplyLine2] = useState<string>('Een momentje aub');
   const [replyDurationSec, setReplyDurationSec] = useState<number>(8);
   const [sending, setSending] = useState<boolean>(false);
 
@@ -46,8 +48,17 @@ export const TerminalBellNotifier: React.FC = () => {
     posScreen === 'volgscherm' ||
     posScreen === 'loyalty_terminal';
 
+  const hasCashBellPermission =
+    !isPublicOrKioskScreen &&
+    Boolean(managerOverride || authorizeCashStaffUser(currentPosUser));
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!hasCashBellPermission) {
+      setBellMap({});
+      return;
+    }
+
     let active = true;
     let unsubs: Array<() => void> = [];
 
@@ -85,11 +96,9 @@ export const TerminalBellNotifier: React.FC = () => {
             const bellId = st.bellId || `bell_${st.bellAt || st.updatedAt || tid}`;
             if (lastPlayedBellIdRef.current[tid] !== bellId) {
               lastPlayedBellIdRef.current[tid] = bellId;
-              if (!isPublicOrKioskScreen) {
-                try {
-                  AudioFX.bell();
-                } catch {}
-              }
+              try {
+                AudioFX.bell();
+              } catch {}
             }
 
             setBellMap((prev) => ({
@@ -116,10 +125,10 @@ export const TerminalBellNotifier: React.FC = () => {
       window.removeEventListener(HARDWARE_TERMINAL_EVENT, setup);
       unsubs.forEach((u) => u());
     };
-  }, [isPublicOrKioskScreen]);
+  }, [hasCashBellPermission]);
 
   const activeBells: ActiveBellItem[] = Object.keys(bellMap).map((k) => bellMap[k]);
-  if (isPublicOrKioskScreen || activeBells.length === 0) return null;
+  if (!hasCashBellPermission || activeBells.length === 0) return null;
 
   const currentBell = activeBells[0];
 
