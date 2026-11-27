@@ -262,12 +262,15 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
 
         if (!claimRes.acquired) {
           unregisterInTabClaimToken(claimTokenRef.current);
-          if (claimRes.notFound) {
-            setNotFoundError(true);
+          if (claimRes.notFound || claimRes.offline) {
+            setNotFoundError(Boolean(claimRes.notFound));
             setSaveError(
-              claimRes.busyMessage || `Pinapparaat "${currentTerminal}" niet gevonden in Firebase Cloud.`
+              claimRes.busyMessage ||
+                (claimRes.offline
+                  ? `Pinapparaat "${currentTerminal}" is offline (geen stroom of WiFi).`
+                  : `Pinapparaat "${currentTerminal}" niet gevonden in Firebase Cloud.`)
             );
-            setStatus('Pinapparaat niet gevonden.');
+            setStatus(claimRes.offline ? 'Pinapparaat is offline (geen stroom of WiFi).' : 'Pinapparaat niet gevonden.');
             return;
           }
           setSaveError(

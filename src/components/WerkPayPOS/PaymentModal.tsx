@@ -9,6 +9,8 @@ import {
   claimHardwareTerminalPayMode,
   extractTerminalLockOwner,
   getActiveHardwareTerminalId,
+  getHardwareTerminalConnectionStatus,
+  getHardwareTerminalEffectiveConfig,
   getTerminalTabSessionId,
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalState,
@@ -305,9 +307,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     setTerminalNotFoundMsg('');
   };
 
+  const [terminalNowTickMs, setTerminalNowTickMs] = useState<number>(() => Date.now());
+
   // Monitor live terminal busy state & server existence when viewing DIY Pinapparaat tab
   useEffect(() => {
     if (paymentMethod !== 'workpay' || werkpayMode !== 'terminal') return;
+    setTerminalNowTickMs(Date.now());
+    const tickTimer = window.setInterval(() => setTerminalNowTickMs(Date.now()), 5000);
     if (selectedTerminalId) {
       runTerminalProbe(selectedTerminalId);
     } else {
@@ -317,6 +323,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     const unsub = subscribeHardwareTerminal(
       (state) => {
         setTerminalLiveState(state);
+        setTerminalNowTickMs(Date.now());
         if (state) {
           setTerminalNotFoundMsg('');
         }
@@ -324,7 +331,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
       () => {},
       selectedTerminalId
     );
-    return () => unsub();
+    return () => {
+      window.clearInterval(tickTimer);
+      unsub();
+    };
   }, [paymentMethod, werkpayMode, selectedTerminalId]);
 
   useEffect(() => {
@@ -421,6 +431,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     ? isHardwareTerminalBusy(terminalLiveState, activeClaimTokenRef.current || undefined)
     : { busy: false };
 
+  const terminalLiveConn = selectedTerminalId
+    ? getHardwareTerminalConnectionStatus(terminalLiveState, terminalNowTickMs)
+    : null;
+  const terminalEffectiveCfg = getHardwareTerminalEffectiveConfig(terminalLiveState);
+  const terminalOfflineBlocked = Boolean(terminalLiveConn && terminalLiveConn.statusKind === 'offline_stale');
+  const terminalFeatureBlocked = !terminalEffectiveCfg.nfcEnabled || !terminalEffectiveCfg.keypadEnabled;
+
   const handleStartTerminalPayment = async (allowCreateIfMissing = false) => {
     setErrorMessage('');
     setTerminalNotFoundMsg('');
@@ -443,7 +460,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
         claimToken,
         undefined,
         selectedTerminalIdRef.current,
-        { requireExisting: !allowCreateIfMissing }
+        { requireExisting: !allowCreateIfMissing, allowOffline: allowCreateIfMissing }
       );
       if (!claimRes.acquired) {
         activeClaimTokenRef.current = '';
@@ -1523,15 +1540,25 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                       <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
                         terminalCloudWaiting || terminalWaitingCard
                           ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 animate-pulse'
-                          : terminalConnected 
-                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
+                          : terminalOfflineBlocked || terminalNotFoundMsg
+                          ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                          : terminalLiveConn?.statusKind === 'no_heartbeat'
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                          : terminalConnected
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                           : 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
                       }`}>
                         {terminalCloudWaiting || terminalWaitingCard
                           ? '📡 Wachten op Pas & PIN...'
+                          : terminalOfflineBlocked
+                          ? '● Offline (Geen stroom/WiFi)'
+                          : terminalNotFoundMsg
+                          ? '● Niet gevonden'
+                          : terminalLiveConn?.statusKind === 'no_heartbeat'
+                          ? '● Geen hartslag'
                           : terminalConnected
-                          ? '● USB + Cloud Gereed'
-                          : '☁️ Firebase Cloud Gereed'}
+                          ? '● USB + Cloud Online'
+                          : '☁️ Cloud Online'}
                       </span>
                     </div>
 
@@ -1545,6 +1572,33 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                     <p className="text-[11px] text-slate-300 leading-relaxed">
                       Klik op <strong>Activeer Pinapparaat</strong> om het bedrag draadloos naar het gekozen Pico W pinapparaat (via Firebase Cloud) en/of USB te sturen. Maximaal 1 betaling tegelijk actief.
                     </p>
+
+                    {terminalOfflineBlocked && !terminalCloudWaiting && !terminalNotFoundMsg && (
+                      <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] space-y-2">
+                        <div className="font-bold flex items-start gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                          <span>{terminalLiveConn?.headline} · {terminalLiveConn?.detail}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
+                          className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[10px]"
+                        >
+                          Controleer opnieuw
+                        </button>
+                      </div>
+                    )}
+
+                    {!terminalOfflineBlocked && !terminalNotFoundMsg && terminalFeatureBlocked && !terminalCloudWaiting && (
+                      <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] font-semibold flex items-start gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span>
+                          {!terminalEffectiveCfg.nfcEnabled
+                            ? 'NFC-lezer is uitgeschakeld op dit pinapparaat. Schakel NFC weer in via het tandwiel/schuifje.'
+                            : 'Keypad is uitgeschakeld op dit pinapparaat (vereist voor pincode).'}
+                        </span>
+                      </div>
+                    )}
 
                     {terminalNotFoundMsg && !terminalCloudWaiting && (
                       <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] space-y-2">
@@ -1571,7 +1625,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                       </div>
                     )}
 
-                    {terminalBusyCheck.busy && !terminalCloudWaiting && !terminalNotFoundMsg && (
+                    {terminalBusyCheck.busy && !terminalCloudWaiting && !terminalNotFoundMsg && !terminalOfflineBlocked && (
                       <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] space-y-1.5">
                         <div className="font-bold flex items-center gap-1.5">
                           <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1600,7 +1654,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                     <div className="flex gap-2 pt-1">
                       <button
                         type="button"
-                        disabled={!selectedTerminalId || terminalCloudWaiting || terminalWaitingCard || terminalProbing || Boolean(terminalBusyCheck.busy) || Boolean(terminalNotFoundMsg)}
+                        disabled={!selectedTerminalId || terminalCloudWaiting || terminalWaitingCard || terminalProbing || Boolean(terminalBusyCheck.busy) || Boolean(terminalNotFoundMsg) || terminalOfflineBlocked || terminalFeatureBlocked}
                         onClick={() => handleStartTerminalPayment(false)}
                         className="flex-1 py-2 px-3 rounded-xl text-xs font-black bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 flex items-center justify-center gap-1.5 transition"
                       >
@@ -1863,10 +1917,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
             
             <button
               type="button"
-              disabled={isProcessing || Boolean(waitingCashRequest)}
+              disabled={isProcessing || Boolean(waitingCashRequest) || (paymentMethod === 'workpay' && werkpayMode === 'terminal' && terminalCloudWaiting && (!wpCardUid.trim() || !wpPin.trim()))}
               onClick={handleConfirmPayment}
               className={`flex-[2] py-3 px-6 rounded-xl text-sm font-black flex items-center justify-center gap-2 transition-all shadow-lg ${
-                isProcessing || Boolean(waitingCashRequest)
+                isProcessing || Boolean(waitingCashRequest) || (paymentMethod === 'workpay' && werkpayMode === 'terminal' && terminalCloudWaiting && (!wpCardUid.trim() || !wpPin.trim()))
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/20 active:translate-y-0.5'
               }`}
@@ -1875,6 +1929,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                 <span>Bezig met verwerken...</span>
               ) : waitingCashRequest ? (
                 <span>Wachten op medewerker...</span>
+              ) : paymentMethod === 'workpay' && werkpayMode === 'terminal' && terminalCloudWaiting && (!wpCardUid.trim() || !wpPin.trim()) ? (
+                <span>Wachten op Pas &amp; PIN op terminal...</span>
               ) : (
                 <>
                   <span>{paymentMethod === 'cash' && !isAuthorizedCashier ? 'Verstuur Verzoek naar Medewerker' : `Betaling Bevestigen (${euro(finalTotal)})`}</span>

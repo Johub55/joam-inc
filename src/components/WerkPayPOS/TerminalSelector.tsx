@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   getActiveHardwareTerminalId,
   getConfiguredHardwareTerminals,
+  getHardwareTerminalConnectionStatus,
+  getHardwareTerminalEffectiveConfig,
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalProbeResult,
   HardwareTerminalProfile,
@@ -13,7 +15,19 @@ import {
   setActiveHardwareTerminalId,
   subscribeHardwareTerminal,
 } from '../../services/firebase';
-import { Cpu, Plus, Trash2, Check, RefreshCw, Loader2, CheckCircle2, AlertTriangle, WifiOff } from 'lucide-react';
+import { TerminalCustomizationModal } from './TerminalCustomizationPanel';
+import {
+  Cpu,
+  Plus,
+  Trash2,
+  Check,
+  RefreshCw,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  WifiOff,
+  SlidersHorizontal,
+} from 'lucide-react';
 
 interface TerminalSelectorProps {
   value?: string;
@@ -22,6 +36,7 @@ interface TerminalSelectorProps {
   compact?: boolean;
   label?: string;
   className?: string;
+  hideCustomizeButton?: boolean;
 }
 
 export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
@@ -31,6 +46,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
   compact = false,
   label = 'Pinapparaat:',
   className = '',
+  hideCustomizeButton = false,
 }) => {
   const [terminals, setTerminals] = useState<HardwareTerminalProfile[]>(() =>
     getConfiguredHardwareTerminals()
@@ -39,13 +55,20 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     value !== undefined ? normalizeHardwareTerminalId(value) : getActiveHardwareTerminalId()
   );
   const [showAdd, setShowAdd] = useState<boolean>(() => getConfiguredHardwareTerminals().length === 0);
+  const [showCustomizeModal, setShowCustomizeModal] = useState<boolean>(false);
   const [newId, setNewId] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [probing, setProbing] = useState<boolean>(false);
   const [probe, setProbe] = useState<HardwareTerminalProbeResult | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
 
   const selectedId =
     value !== undefined ? normalizeHardwareTerminalId(value) : internalId;
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTickMs(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const runProbe = useCallback(async (id: string) => {
     if (!id) {
@@ -55,6 +78,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     }
     setProbing(true);
     const res = await probeHardwareTerminal(id);
+    setNowTickMs(Date.now());
     setProbe((prev) => {
       // Negeer verouderd antwoord als selectie ondertussen veranderd is
       if (res.terminalId !== id) return prev;
@@ -89,6 +113,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     setProbing(true);
     probeHardwareTerminal(selectedId).then((res) => {
       if (!mounted) return;
+      setNowTickMs(Date.now());
       setProbe(res);
       setProbing(false);
     });
@@ -96,6 +121,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     const unsub = subscribeHardwareTerminal(
       (st) => {
         if (!mounted) return;
+        setNowTickMs(Date.now());
         setProbe((prev) => {
           if (!st) {
             if (!prev || prev.terminalId !== selectedId) return prev;
@@ -104,10 +130,12 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
               exists: false,
               busy: false,
               state: null,
+              connection: getHardwareTerminalConnectionStatus(null),
               errorMessage: `Pinapparaat "${selectedId}" niet gevonden in Firebase Cloud.`
             };
           }
           const busyCheck = isHardwareTerminalBusy(st);
+          const connection = getHardwareTerminalConnectionStatus(st);
           return {
             terminalId: selectedId,
             configured: true,
@@ -115,7 +143,8 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
             exists: true,
             busy: busyCheck.busy,
             busyReason: busyCheck.reason,
-            state: st
+            state: st,
+            connection,
           };
         });
       },
@@ -160,6 +189,9 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     }
   };
 
+  const liveConn = probe?.exists ? getHardwareTerminalConnectionStatus(probe.state, nowTickMs) : null;
+  const effectiveCfg = probe?.exists ? getHardwareTerminalEffectiveConfig(probe.state) : null;
+
   return (
     <div className={`space-y-1.5 ${className}`}>
       <div className="flex items-center gap-1.5 flex-wrap">
@@ -194,9 +226,20 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
             disabled={probing}
             onClick={() => runProbe(selectedId)}
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-cyan-300 disabled:opacity-50 transition"
-            title="Controleer opnieuw of het pinapparaat gevonden kan worden"
+            title="Controleer opnieuw of het pinapparaat online is"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${probing ? 'animate-spin text-cyan-400' : ''}`} />
+          </button>
+        )}
+
+        {selectedId && !hideCustomizeButton && (
+          <button
+            type="button"
+            onClick={() => setShowCustomizeModal(true)}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-purple-300 hover:text-purple-200 transition"
+            title="Schermtekst, NFC, Keypad & A/B/C/D knoppen aanpassen"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
         )}
 
@@ -225,7 +268,7 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
       </div>
 
       {selectedId && (
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold px-0.5">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold px-0.5">
           {probing && !probe ? (
             <span className="inline-flex items-center gap-1 text-cyan-300">
               <Loader2 className="w-3 h-3 animate-spin" />
@@ -241,17 +284,41 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
               <AlertTriangle className="w-3 h-3 text-rose-400" />
               <span>Niet gevonden ({selectedId}) · check stroom/wifi/ID</span>
             </span>
+          ) : liveConn && liveConn.statusKind === 'offline_stale' ? (
+            <span className="inline-flex items-center gap-1 text-rose-300">
+              <WifiOff className="w-3 h-3 text-rose-400" />
+              <span>Offline · Geen stroom of WiFi (laatst {liveConn.lastSeenLabel})</span>
+            </span>
+          ) : liveConn && liveConn.statusKind === 'no_heartbeat' ? (
+            <span className="inline-flex items-center gap-1 text-amber-300">
+              <AlertTriangle className="w-3 h-3 text-amber-400" />
+              <span>Geen live hartslag (zet aan of update naar v3.6)</span>
+            </span>
           ) : probe && probe.busy ? (
             <span className="inline-flex items-center gap-1 text-amber-300">
               <AlertTriangle className="w-3 h-3 text-amber-400" />
-              <span>Gevonden · Bezig ({probe.state?.status || 'ACTIEF'})</span>
+              <span>Online · Bezig ({probe.state?.status || 'ACTIEF'})</span>
             </span>
-          ) : probe && probe.exists ? (
+          ) : liveConn && liveConn.online ? (
             <span className="inline-flex items-center gap-1 text-emerald-300">
               <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              <span>Gevonden · Klaar voor gebruik</span>
+              <span>
+                Online · Klaar voor gebruik ({liveConn.lastSeenLabel}
+                {liveConn.fw ? ` · ${liveConn.fw}` : ''})
+              </span>
             </span>
           ) : null}
+
+          {effectiveCfg && !effectiveCfg.nfcEnabled && (
+            <span className="px-1.5 py-0.5 rounded bg-rose-950/70 border border-rose-500/40 text-rose-300 text-[10px]">
+              NFC uit
+            </span>
+          )}
+          {effectiveCfg && !effectiveCfg.keypadEnabled && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-amber-300 text-[10px]">
+              Keypad uit
+            </span>
+          )}
         </div>
       )}
 
@@ -284,6 +351,13 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
           </button>
         </form>
       )}
+
+      <TerminalCustomizationModal
+        isOpen={showCustomizeModal}
+        onClose={() => setShowCustomizeModal(false)}
+        terminalId={selectedId}
+        liveState={probe?.state ?? null}
+      />
     </div>
   );
 };

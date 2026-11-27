@@ -4,6 +4,8 @@ import {
   claimHardwareTerminalLinkMode,
   claimHardwareTerminalPayMode,
   extractTerminalLockOwner,
+  getHardwareTerminalConnectionStatus,
+  getHardwareTerminalEffectiveConfig,
   getTerminalTabSessionId,
   HardwareTerminalState,
   isHardwareTerminalBusy,
@@ -52,8 +54,10 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
 
   const [terminalId, setTerminalId] = useState<string>(() => getActiveHardwareTerminalId());
   const [waiting, setWaiting] = useState<boolean>(false);
+  const [claiming, setClaiming] = useState<boolean>(false);
   const [verifying, setVerifying] = useState<boolean>(false);
   const [liveState, setLiveState] = useState<HardwareTerminalState | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [statusNote, setStatusNote] = useState<string>('');
   const [busyWarning, setBusyWarning] = useState<string>('');
@@ -150,8 +154,12 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const id = window.setInterval(() => {
+      if (isMountedRef.current) setNowTickMs(Date.now());
+    }, 5000);
     return () => {
       isMountedRef.current = false;
+      window.clearInterval(id);
     };
   }, []);
 
@@ -173,6 +181,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
       async (st) => {
         if (!isMountedRef.current) return;
         setLiveState(st);
+        setNowTickMs(Date.now());
 
         if (!waitingRef.current) {
           const check = isHardwareTerminalBusy(st, activeClaimTokenRef.current || undefined);
@@ -199,7 +208,8 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
           st.status === 'SUBMITTED' &&
           st.scannedUid &&
           st.enteredPin &&
-          belongsToSession
+          belongsToSession &&
+          (sawActiveForClaimRef.current || lockOwner === expectedToken)
         ) {
           const sig = `pin:${st.scannedUid}:${st.enteredPin}:${st.updatedAt}`;
           if (handledSigRef.current === sig) return;
@@ -212,7 +222,8 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
           authStyleRef.current === 'quick' &&
           st.status === 'CARD_SCANNED' &&
           st.scannedUid &&
-          belongsToSession
+          belongsToSession &&
+          (sawActiveForClaimRef.current || lockOwner === expectedToken)
         ) {
           const sig = `quick:${st.scannedUid}:${st.updatedAt}`;
           if (handledSigRef.current === sig) return;
@@ -275,9 +286,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
     }
 
     const token = `${getTerminalTabSessionId()}_login_${Date.now()}`;
-    activeClaimTokenRef.current = token;
-    waitingRef.current = true;
-    setWaiting(true);
+    setClaiming(true);
 
     try {
       const label = forcePinOnly
@@ -289,14 +298,11 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
         : 'Inloggen';
       const claimRes =
         effectiveAuthStyle === 'pin'
-          ? await claimHardwareTerminalPayMode(0, 0, token, label, targetTermId)
-          : await claimHardwareTerminalLinkMode(label, token, targetTermId);
+          ? await claimHardwareTerminalPayMode(0, 0, token, label, targetTermId, { requireExisting: true })
+          : await claimHardwareTerminalLinkMode(label, token, targetTermId, { requireExisting: true });
 
       if (!claimRes.acquired) {
-        waitingRef.current = false;
-        activeClaimTokenRef.current = '';
         if (isMountedRef.current) {
-          setWaiting(false);
           setErrorMsg(
             claimRes.busyMessage ||
               'Het pinapparaat is momenteel bezig met een betaling of andere sessie.'
@@ -306,16 +312,23 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
       }
 
       if (!isMountedRef.current) {
-        waitingRef.current = false;
-        activeClaimTokenRef.current = '';
         releaseHardwareTerminalIfOwned(token, targetTermId).catch(() => {});
+        return;
       }
+
+      activeClaimTokenRef.current = token;
+      waitingRef.current = true;
+      setWaiting(true);
     } catch (err: any) {
       waitingRef.current = false;
       activeClaimTokenRef.current = '';
       if (isMountedRef.current) {
         setWaiting(false);
         setErrorMsg(err?.message || 'Kon pinapparaat niet activeren.');
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setClaiming(false);
       }
     }
   };
@@ -337,11 +350,16 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
     showToast(`Pinapparaat (${terminalIdRef.current}) vrijgegeven (IDLE).`, 'info');
   };
 
+  const liveConn = terminalId ? getHardwareTerminalConnectionStatus(liveState, nowTickMs) : null;
+  const effectiveCfg = getHardwareTerminalEffectiveConfig(liveState);
+  const isOfflineBlocked = Boolean(liveConn && (liveConn.statusKind === 'offline_stale' || liveConn.statusKind === 'missing'));
+  const isFeatureDisabled = !effectiveCfg.nfcEnabled || (effectiveAuthStyle === 'pin' && !effectiveCfg.keypadEnabled);
+
   return (
     <div className={`${inlineStrip ? 'space-y-2' : 'space-y-3'} ${compact ? 'text-xs' : 'text-xs'}`}>
       <TerminalSelector
         compact
-        disabled={waiting || verifying}
+        disabled={waiting || verifying || claiming}
         value={terminalId}
         onChange={setTerminalId}
       />
@@ -354,8 +372,26 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
         </div>
       )}
 
+      {isOfflineBlocked && !waiting && (
+        <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] font-semibold flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <span>{liveConn?.headline}: {liveConn?.detail}</span>
+        </div>
+      )}
+
+      {!isOfflineBlocked && isFeatureDisabled && !waiting && (
+        <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-[11px] font-semibold flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            {!effectiveCfg.nfcEnabled
+              ? 'NFC-lezer is uitgeschakeld op dit pinapparaat. Schakel NFC eerst weer in via de terminal-instellingen.'
+              : 'Keypad is uitgeschakeld op dit pinapparaat (nodig voor 2FA pincode).'}
+          </span>
+        </div>
+      )}
+
       {/* Busy indicator if another checkout/terminal owns Pico */}
-      {busyWarning && !waiting && (
+      {busyWarning && !waiting && !isOfflineBlocked && (
         <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200 space-y-2">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -383,12 +419,12 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
             )}
             <button
               type="button"
-              disabled={!terminalId || Boolean(busyWarning)}
+              disabled={!terminalId || claiming || Boolean(busyWarning) || isOfflineBlocked || isFeatureDisabled}
               onClick={handleStartScan}
               className="w-full min-h-[42px] py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 disabled:opacity-45 text-cyan-200 font-black text-xs flex items-center justify-center gap-2 transition"
             >
-              <Radio className="w-4 h-4 text-cyan-400" />
-              <span>{forcePinOnly ? 'Scan NFC pas (2FA)' : 'Scan NFC pas'}</span>
+              {claiming ? <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" /> : <Radio className="w-4 h-4 text-cyan-400" />}
+              <span>{claiming ? 'Verbinden...' : forcePinOnly ? 'Scan NFC pas (2FA)' : 'Scan NFC pas'}</span>
             </button>
           </div>
         ) : (
@@ -417,12 +453,12 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
 
             <button
               type="button"
-              disabled={!terminalId || Boolean(busyWarning)}
+              disabled={!terminalId || claiming || Boolean(busyWarning) || isOfflineBlocked || isFeatureDisabled}
               onClick={handleStartScan}
               className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-500/20"
             >
-              <Radio className="w-4 h-4" />
-              <span>{forcePinOnly ? 'Scan NFC pas (2FA)' : 'Scan NFC pas'}</span>
+              {claiming ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radio className="w-4 h-4" />}
+              <span>{claiming ? 'Terminal activeren...' : forcePinOnly ? 'Scan NFC pas (2FA)' : 'Scan NFC pas'}</span>
             </button>
           </div>
         )

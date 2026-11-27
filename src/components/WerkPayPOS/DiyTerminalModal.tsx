@@ -10,7 +10,18 @@ import { showToast } from '../../services/appToast';
 import { useApp } from '../../context/AppContext';
 import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
 import { accountMatchesUid } from '../../services/store';
-import { FIREBASE_REST_BASE } from '../../services/firebase';
+import {
+  FIREBASE_REST_BASE,
+  getActiveHardwareTerminalId,
+  getHardwareTerminalEffectiveConfig,
+  HARDWARE_TERMINAL_EVENT,
+  HardwareTerminalKeyAction,
+  HardwareTerminalState,
+  subscribeHardwareTerminal,
+  TERMINAL_KEY_ACTION_OPTIONS,
+} from '../../services/firebase';
+import { TerminalSelector } from './TerminalSelector';
+import { TerminalCustomizationPanel } from './TerminalCustomizationPanel';
 import firebaseConfig from '../../../firebase-applet-config.json';
 import { 
   Cpu, 
@@ -28,7 +39,8 @@ import {
   HelpCircle,
   Smartphone,
   Info,
-  ShieldAlert
+  ShieldAlert,
+  SlidersHorizontal
 } from 'lucide-react';
 
 interface DiyTerminalModalProps {
@@ -47,7 +59,9 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [downloaded, setDownloaded] = useState<boolean>(false);
   const [secretsCopied, setSecretsCopied] = useState<boolean>(false);
   const [secretsDownloaded, setSecretsDownloaded] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState<'code' | 'wiring' | 'guide' | 'connect' | 'simulator'>('code');
+  const [activeTab, setActiveTab] = useState<'code' | 'wiring' | 'guide' | 'connect' | 'customize' | 'simulator'>('code');
+  const [activeTerminalId, setActiveTerminalId] = useState<string>(() => getActiveHardwareTerminalId());
+  const [liveTerminalState, setLiveTerminalState] = useState<HardwareTerminalState | null>(null);
 
   // Simulator State
   const [simLcdLine1, setSimLcdLine1] = useState<string>('WerkPay Terminal');
@@ -55,6 +69,9 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [simUid, setSimUid] = useState<string>('4129883155049012');
   const [simPin, setSimPin] = useState<string>('');
   const [simState, setSimState] = useState<'idle' | 'check_card' | 'card_scanned' | 'approved' | 'declined'>('idle');
+  const [simBacklight, setSimBacklight] = useState<boolean>(true);
+  const [simTempClearedId, setSimTempClearedId] = useState<string>('');
+  const [simLastReceipt, setSimLastReceipt] = useState<string>('');
 
   const currentSketchCode = selectedBoard === 'pico_w' 
     ? (nfcMode === 'i2c' ? PICO_W_I2C_NFC_SKETCH_CODE : PICO_W_SKETCH_CODE)
@@ -80,6 +97,61 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     };
     terminalManager.setCallbacks(callbacks);
   }, [onSimulateCardScan]);
+
+  useEffect(() => {
+    const sync = () => setActiveTerminalId(getActiveHardwareTerminalId());
+    window.addEventListener(HARDWARE_TERMINAL_EVENT, sync);
+    return () => window.removeEventListener(HARDWARE_TERMINAL_EVENT, sync);
+  }, []);
+
+  useEffect(() => {
+    if (!activeTerminalId) {
+      setLiveTerminalState(null);
+      return;
+    }
+    return subscribeHardwareTerminal(
+      (st) => setLiveTerminalState(st),
+      () => {},
+      activeTerminalId
+    );
+  }, [activeTerminalId]);
+
+  const effectiveCfg = getHardwareTerminalEffectiveConfig(liveTerminalState);
+
+  useEffect(() => {
+    setSimBacklight(effectiveCfg.backlightEnabled);
+  }, [effectiveCfg.backlightEnabled]);
+
+  useEffect(() => {
+    if (simState !== 'idle') return;
+    const hasTemp = Boolean(effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId && (effectiveCfg.tempLine1 || effectiveCfg.tempLine2));
+    if (hasTemp) {
+      setSimLcdLine1(effectiveCfg.tempLine1.slice(0, 16));
+      setSimLcdLine2(effectiveCfg.tempLine2.slice(0, 16));
+      if (effectiveCfg.tempDurationSec > 0) {
+        const tmId = effectiveCfg.tempMsgId;
+        const timer = window.setTimeout(() => setSimTempClearedId(tmId), effectiveCfg.tempDurationSec * 1000);
+        return () => window.clearTimeout(timer);
+      }
+      return;
+    }
+    if (effectiveCfg.customLine1 || effectiveCfg.customLine2) {
+      setSimLcdLine1(effectiveCfg.customLine1.slice(0, 16));
+      setSimLcdLine2(effectiveCfg.customLine2.slice(0, 16));
+    } else {
+      setSimLcdLine1('WerkPay Terminal');
+      setSimLcdLine2('B=Saldo/PasCheck');
+    }
+  }, [
+    simState,
+    effectiveCfg.customLine1,
+    effectiveCfg.customLine2,
+    effectiveCfg.tempMsgId,
+    effectiveCfg.tempLine1,
+    effectiveCfg.tempLine2,
+    effectiveCfg.tempDurationSec,
+    simTempClearedId,
+  ]);
 
   const handleConnectUsb = async () => {
     const res = await terminalManager.connect();
@@ -178,7 +250,29 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   // Simulator actions
   const normalizeSimUid = (val: string) => val.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 
+  const restoreSimIdleScreen = () => {
+    setSimState('idle');
+    const hasTemp = Boolean(effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId && (effectiveCfg.tempLine1 || effectiveCfg.tempLine2));
+    if (hasTemp) {
+      setSimLcdLine1(effectiveCfg.tempLine1.slice(0, 16));
+      setSimLcdLine2(effectiveCfg.tempLine2.slice(0, 16));
+    } else if (effectiveCfg.customLine1 || effectiveCfg.customLine2) {
+      setSimLcdLine1(effectiveCfg.customLine1.slice(0, 16));
+      setSimLcdLine2(effectiveCfg.customLine2.slice(0, 16));
+    } else {
+      setSimLcdLine1('WerkPay Terminal');
+      setSimLcdLine2('B=Saldo/PasCheck');
+    }
+  };
+
   const handleSimTapCard = async () => {
+    if (!effectiveCfg.nfcEnabled) {
+      setSimLcdLine1('NFC Uitgeschak.');
+      setSimLcdLine2('Zet aan in web');
+      setTimeout(restoreSimIdleScreen, 1800);
+      return;
+    }
+
     if (simState === 'check_card') {
       const cleanUid = normalizeSimUid(simUid);
       const match = bankAccounts.find((acc) => accountMatchesUid(acc, cleanUid));
@@ -189,11 +283,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
           setSimState('declined');
           setSimLcdLine1('Geweigerd!');
           setSimLcdLine2('Pas onbekend!');
-          setTimeout(() => {
-            setSimState('idle');
-            setSimLcdLine1('WerkPay Terminal');
-            setSimLcdLine2('');
-          }, 2600);
+          setTimeout(restoreSimIdleScreen, 2600);
         }, 450);
         return;
       }
@@ -209,11 +299,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
         setSimState('approved');
         setSimLcdLine1(line1);
         setSimLcdLine2(line2);
-        setTimeout(() => {
-          setSimState('idle');
-          setSimLcdLine1('WerkPay Terminal');
-          setSimLcdLine2('B=Saldo/PasCheck');
-        }, 4200);
+        setTimeout(restoreSimIdleScreen, 4200);
       }, 450);
       return;
     }
@@ -224,60 +310,109 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     setSimPin('');
   };
 
-  const handleSimKeyPress = (char: string) => {
-    if (simState === 'idle') {
-      if (char === 'B') {
-        setSimState('check_card');
-        setSimLcdLine1('Scan pas: Saldo');
-        setSimLcdLine2('Houd pas  A=Stop');
+  const submitSimPin = () => {
+    if (simPin.length >= 4) {
+      setSimLcdLine1('Controleren...');
+      setSimLcdLine2('Even geduld...');
+      setTimeout(() => {
+        setSimState('approved');
+        setSimLastReceipt(`Bon #SIM-${String(Date.now()).slice(-4)}`);
+        setSimLcdLine1('Betaald! Bedankt');
+        setSimLcdLine2('Betaling OK');
+        if (onSimulateCardScan) {
+          onSimulateCardScan(simUid, simPin);
+        }
+        setTimeout(() => {
+          setSimPin('');
+          restoreSimIdleScreen();
+        }, 2500);
+      }, 1000);
+    }
+  };
+
+  const executeSimCustomKeyAction = (action: HardwareTerminalKeyAction) => {
+    if (action === 'none') return;
+    if (action === 'cancel') {
+      if (simState !== 'idle') {
+        setSimLcdLine1('Geannuleerd!');
+        setSimLcdLine2('Terug naar start');
+        setSimPin('');
+        setTimeout(restoreSimIdleScreen, 1000);
       }
+      return;
+    }
+    if (action === 'clear') {
+      if (simState === 'card_scanned') {
+        setSimPin((prev) => prev.slice(0, -1));
+      } else if (simState === 'idle' && effectiveCfg.tempMsgId && effectiveCfg.tempMsgId !== simTempClearedId) {
+        setSimTempClearedId(effectiveCfg.tempMsgId);
+        restoreSimIdleScreen();
+      }
+      return;
+    }
+    if (action === 'confirm') {
+      if (simState === 'card_scanned') {
+        submitSimPin();
+      }
+      return;
+    }
+    if (action === 'balance_check') {
+      setSimState('check_card');
+      setSimLcdLine1('Scan pas: Saldo');
+      setSimLcdLine2('Houd pas  A=Stop');
+      return;
+    }
+    if (action === 'receipt') {
+      setSimLcdLine1(simLastReceipt ? 'Laatste Bon:' : 'Geen recente bon');
+      setSimLcdLine2(simLastReceipt || 'Nog niet betaald');
+      setTimeout(restoreSimIdleScreen, 2400);
+      return;
+    }
+    if (action === 'wifi_info') {
+      setSimLcdLine1(`ID: ${activeTerminalId || 'SIM'}`.slice(0, 16));
+      setSimLcdLine2((liveTerminalState?.picoIp || 'Browser Sim v3.6').slice(0, 16));
+      setTimeout(restoreSimIdleScreen, 3200);
+      return;
+    }
+    if (action === 'backlight') {
+      setSimBacklight((prev) => !prev);
+      return;
+    }
+    if (action === 'beep') {
+      setSimLcdLine1('Balie Bel!');
+      setSimLcdLine2('*Piep Piep*');
+      setTimeout(restoreSimIdleScreen, 1800);
+      return;
+    }
+    if (action === 'custom_msg') {
+      setSimLcdLine1((effectiveCfg.customLine1 || 'Welkom bij').slice(0, 16));
+      setSimLcdLine2((effectiveCfg.customLine2 || 'WerkPay POS!').slice(0, 16));
+      setTimeout(restoreSimIdleScreen, 3000);
+      return;
+    }
+  };
+
+  const handleSimKeyPress = (char: string) => {
+    if (!effectiveCfg.keypadEnabled) {
+      setSimLcdLine1('Keypad Geblok.');
+      setSimLcdLine2('Zet aan in web');
+      setTimeout(restoreSimIdleScreen, 1500);
       return;
     }
 
-    if (simState === 'check_card') {
-      if (char === 'A' || char === 'D') {
-        setSimState('idle');
-        setSimLcdLine1('WerkPay Terminal');
-        setSimLcdLine2('B=Saldo/PasCheck');
-      }
-      return;
-    }
+    if (char === 'A') return executeSimCustomKeyAction(effectiveCfg.keyActionA);
+    if (char === 'B') return executeSimCustomKeyAction(effectiveCfg.keyActionB);
+    if (char === 'C') return executeSimCustomKeyAction(effectiveCfg.keyActionC);
+    if (char === 'D') return executeSimCustomKeyAction(effectiveCfg.keyActionD);
 
     if (simState !== 'card_scanned') return;
 
-    if (char === '*' || char === 'C') {
+    if (char === '*') {
       setSimPin(prev => prev.slice(0, -1));
       return;
     }
-    if (char === 'A' || char === 'D') {
-      setSimState('idle');
-      setSimLcdLine1('Geannuleerd!');
-      setSimLcdLine2('Terug naar start');
-      setTimeout(() => {
-        setSimLcdLine1('WerkPay Terminal');
-        setSimLcdLine2('B=Saldo/PasCheck');
-      }, 1000);
-      return;
-    }
     if (char === '#') {
-      if (simPin.length >= 4) {
-        setSimLcdLine1('Controleren...');
-        setSimLcdLine2('Even geduld...');
-        setTimeout(() => {
-          setSimState('approved');
-          setSimLcdLine1('Betaald! Bedankt');
-          setSimLcdLine2('Betaling OK');
-          if (onSimulateCardScan) {
-            onSimulateCardScan(simUid, simPin);
-          }
-          setTimeout(() => {
-            setSimState('idle');
-            setSimLcdLine1('WerkPay Terminal');
-            setSimLcdLine2('');
-            setSimPin('');
-          }, 2500);
-        }, 1000);
-      }
+      submitSimPin();
       return;
     }
     if (/^[0-9]$/.test(char) && simPin.length < 6) {
@@ -438,6 +573,17 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
 
           <button
             type="button"
+            onClick={() => setActiveTab('customize')}
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl transition whitespace-nowrap ${
+              activeTab === 'customize' ? 'bg-purple-500 text-white font-black shadow' : 'text-slate-400 hover:bg-slate-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Scherm &amp; Knoppen</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('simulator')}
             className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl transition whitespace-nowrap ${
               activeTab === 'simulator' ? 'bg-cyan-500 text-slate-950 font-black shadow' : 'text-slate-400 hover:bg-slate-800'
@@ -450,6 +596,21 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
 
         {/* Tab Content */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {activeTab === 'customize' && (
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-slate-800 bg-slate-950 p-4">
+                <TerminalSelector
+                  hideCustomizeButton
+                  value={activeTerminalId}
+                  onChange={setActiveTerminalId}
+                />
+              </div>
+              <TerminalCustomizationPanel
+                terminalId={activeTerminalId}
+                liveState={liveTerminalState}
+              />
+            </div>
+          )}
           
           {/* TAB: WIRING */}
           {activeTab === 'wiring' && (
@@ -923,7 +1084,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                   </span>
                   {selectedBoard === 'pico_w' && nfcMode === 'i2c' && (
                     <span className="font-mono text-emerald-300 bg-emerald-950/60 px-2 py-0.5 rounded text-[11px] border border-emerald-500/40 font-black">
-                      v3.5 (Soft-I2C Fallback NFC + Secrets)
+                      v3.6 (Live Hartslag + Scherm/NFC/Keypad/ABCD Custom + Secrets)
                     </span>
                   )}
                 </span>
@@ -1024,7 +1185,11 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                   </div>
 
                   {/* 16x2 I2C LCD Emulatie */}
-                  <div className="bg-[#003882] border-4 border-slate-800 p-3.5 rounded-xl shadow-inner font-mono text-cyan-100 space-y-1 select-none">
+                  <div
+                    className={`border-4 border-slate-800 p-3.5 rounded-xl shadow-inner font-mono space-y-1 select-none transition-colors ${
+                      simBacklight ? 'bg-[#003882] text-cyan-100' : 'bg-slate-900 text-slate-500'
+                    }`}
+                  >
                     <div className="text-xs font-bold tracking-widest h-4 overflow-hidden whitespace-pre">
                       {simLcdLine1.padEnd(16, ' ')}
                     </div>
@@ -1039,23 +1204,29 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                   </div>
 
                   {/* RFID Tap Zone */}
-                  <div 
+                  <div
                     onClick={handleSimTapCard}
                     className={`p-3 rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-1 cursor-pointer transition ${
-                      simState === 'card_scanned' 
-                        ? 'border-emerald-500 bg-emerald-950/30 text-emerald-300' 
+                      !effectiveCfg.nfcEnabled
+                        ? 'border-rose-500/40 bg-rose-950/25 text-rose-300'
+                        : simState === 'card_scanned'
+                        ? 'border-emerald-500 bg-emerald-950/30 text-emerald-300'
                         : 'border-cyan-500/40 bg-cyan-950/20 text-cyan-300 hover:border-cyan-400'
                     }`}
                   >
-                    <Radio className="w-6 h-6 animate-pulse" />
+                    <Radio className={`w-6 h-6 ${effectiveCfg.nfcEnabled ? 'animate-pulse' : 'opacity-50'}`} />
                     <span className="text-xs font-black">
-                      {simState === 'card_scanned' ? '✓ Pas Aangeboden' : 'Houd Pas Hier (Klik om te scannen)'}
+                      {!effectiveCfg.nfcEnabled
+                        ? 'NFC Uitgeschakeld'
+                        : simState === 'card_scanned'
+                        ? '✓ Pas Aangeboden'
+                        : 'Houd Pas Hier (Klik om te scannen)'}
                     </span>
                     <span className="text-[10px] text-slate-400 font-mono">UID: {simUid}</span>
                   </div>
 
                   {/* 4x4 Matrix Keypad */}
-                  <div className="grid grid-cols-4 gap-2">
+                  <div className={`grid grid-cols-4 gap-2 ${!effectiveCfg.keypadEnabled ? 'opacity-45' : ''}`}>
                     {[
                       '1','2','3','A',
                       '4','5','6','B',
@@ -1067,8 +1238,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                         type="button"
                         onClick={() => handleSimKeyPress(key)}
                         className={`h-10 rounded-xl font-mono font-black text-sm transition shadow flex items-center justify-center ${
-                          key === '#' || key === 'A' 
-                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white' 
+                          key === '#' || key === 'A'
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                             : key === '*' || key === 'D'
                             ? 'bg-rose-600 hover:bg-rose-500 text-white'
                             : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
@@ -1079,16 +1250,15 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                     ))}
                   </div>
                   <div className="text-[10px] text-slate-400 text-center flex flex-col gap-1">
-                    <div>
-                      Toets: <strong>[B]</strong> Saldo/Coins Check, <strong>[0-9]</strong> PIN, <strong>[DEL/*]</strong> Wissen, <strong>[OK/#]</strong> Bevestigen
+                    {!effectiveCfg.keypadEnabled && (
+                      <div className="text-amber-300 font-bold">Keypad uitgeschakeld via Scherm &amp; Knoppen</div>
+                    )}
+                    <div className="grid grid-cols-2 gap-1 text-left bg-slate-950/80 border border-slate-800 rounded-lg p-2">
+                      <div><strong>A:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionA)?.label}</div>
+                      <div><strong>B:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionB)?.label}</div>
+                      <div><strong>C:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionC)?.label}</div>
+                      <div><strong>D:</strong> {TERMINAL_KEY_ACTION_OPTIONS.find(o => o.value === effectiveCfg.keyActionD)?.label}</div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleSimKeyPress('B')}
-                      className="mx-auto px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-[10px]"
-                    >
-                      Saldo Check (B) Starten
-                    </button>
                   </div>
                 </div>
 
@@ -1105,8 +1275,16 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                     />
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Wanneer je op "Houd Pas Hier" klikt en 4 cijfers intoetst gevolgd door <strong># (OK)</strong>, wordt dit direct doorgestuurd naar de Werkdonalds kassa alsof de fysieke hardware verbonden is!
+                    Deze simulator gebruikt live de instellingen van <strong>{activeTerminalId || 'standaard'}</strong> (custom tekst, tijdelijke berichten, NFC/keypad schakelaars en A/B/C/D knopacties).
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('customize')}
+                    className="w-full py-2 px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Open Scherm &amp; Knoppen Aanpassen</span>
+                  </button>
                 </div>
               </div>
             </div>

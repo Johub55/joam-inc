@@ -111,7 +111,7 @@ char hexaKeys[ROWS][COLS] = {
 byte rowPins[ROWS] = {13, 12, 11, 10};
 byte colPins[COLS] = {9, 8, 7, 6};
 
-#define FIRMWARE_VERSION "v3.5"
+#define FIRMWARE_VERSION "v3.6"
 
 unsigned long laatsteToetsTijd = 0;
 unsigned long lastKeyActivityMs = 0;
@@ -150,6 +150,35 @@ int lastCloudHttpCode = 0;
 String lastCloudNote = "Nog niet verbonden";
 String lastUidSeen = "";
 char lastKeySeen = 0;
+
+// --- UTC KLOK (VIA HTTP DATE HEADER) & HEARTBEAT TELEMETRY ---
+bool hasServerEpoch = false;
+int64_t serverEpochOffsetSec = 0;
+unsigned long lastHeartbeatMs = 0;
+bool sentInitialHeartbeat = false;
+const unsigned long HEARTBEAT_INTERVAL_MS = 15000;
+
+// --- LIVE TERMINAL CUSTOMIZATION (UIT FIRESTORE) ---
+String cfgCustomLine1 = "";
+String cfgCustomLine2 = "";
+String cfgTempLine1 = "";
+String cfgTempLine2 = "";
+unsigned long cfgTempDurationSec = 0;
+String cfgTempMsgId = "";
+String dismissedTempMsgId = "";
+unsigned long tempMsgStartedMs = 0;
+bool tempMsgActive = false;
+
+bool cfgNfcEnabled = true;
+bool cfgKeypadEnabled = true;
+bool cfgBacklightEnabled = true;
+bool hasAppliedInitialBacklight = false;
+bool localBacklightState = true;
+
+String cfgKeyActionA = "cancel";
+String cfgKeyActionB = "balance_check";
+String cfgKeyActionC = "clear";
+String cfgKeyActionD = "receipt";
 
 enum TerminalState {
   STATE_IDLE,
@@ -237,6 +266,15 @@ bool patchCheckCard(const String& uid);
 bool patchPaymentSubmitted(const String& uid, const String& pin);
 void annuleerDirect();
 void simuleerBonPrinten();
+void submitPinCode();
+String getKeyActionForChar(char key);
+void handleConfiguredKeyAction(const String& action);
+void updateEpochFromHttpDateHeader(const String& dateHdr);
+int64_t getCurrentUtcEpoch();
+String formatIsoUtc(int64_t epochSec);
+bool patchHeartbeat();
+void applyCustomizationFromFields(JsonObject fields);
+void showCheckResultOnLcd(JsonObject fields);
 void startBalanceCheckState();
 void startLinkingState(const String& user);
 void startPayState(double amt, const String& ordNo, const String& payUser);
@@ -680,6 +718,10 @@ void handleApiStatus() {
   json += "\"cloudNote\":\"" + escapeJsonStr(lastCloudNote) + "\",";
   json += "\"lastUid\":\"" + escapeJsonStr(lastUidSeen) + "\",";
   json += "\"lastKey\":\"" + escapeJsonStr(keyStr) + "\",";
+  json += "\"nfcEnabled\":" + String(cfgNfcEnabled ? "true" : "false") + ",";
+  json += "\"keypadEnabled\":" + String(cfgKeypadEnabled ? "true" : "false") + ",";
+  json += "\"backlightEnabled\":" + String(localBacklightState ? "true" : "false") + ",";
+  json += "\"utcSynced\":" + String(hasServerEpoch ? "true" : "false") + ",";
   json += "\"uptimeSec\":" + String(millis() / 1000UL);
   json += "}";
   setupPortalServer.send(200, "application/json", json);
@@ -917,6 +959,10 @@ void setIdleScreen() {
     lcdShow("WiFi:WerkPay-Set", "IP: 192.168.4.1");
   } else if (activeTerminalId.length() == 0) {
     lcdShow("Geen Terminal-ID", WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("AP: 192.168.4.1"));
+  } else if (tempMsgActive && (cfgTempLine1.length() > 0 || cfgTempLine2.length() > 0)) {
+    lcdShow(cfgTempLine1, cfgTempLine2);
+  } else if (cfgCustomLine1.length() > 0 || cfgCustomLine2.length() > 0) {
+    lcdShow(cfgCustomLine1, cfgCustomLine2);
   } else {
     String top = (activeTerminalId.length() <= 7) ? ("WerkPay " + activeTerminalId) : String("WerkPay " + String(FIRMWARE_VERSION));
     String bot = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("Geen WiFi");
@@ -987,6 +1033,9 @@ char readRawKeypadStable() {
 
 // Directe 1-pass toetsdetectie: mist nooit een toets ook tijdens netwerkpolling
 char scanKeypad() {
+  if (!cfgKeypadEnabled) {
+    return 0;
+  }
   char raw = readRawKeypadStable();
   unsigned long now = millis();
 
@@ -1561,11 +1610,17 @@ bool firestoreRequestEx(const String& method, const String& url, const String& b
       http.addHeader("Content-Type", "application/json");
     }
     http.addHeader("Connection", "close");
+    const char* headerKeys[] = {"Date"};
+    http.collectHeaders(headerKeys, 1);
 
     outCode = (method == "GET") ? http.GET() : http.sendRequest(method.c_str(), body);
     yield();
 
     if (outCode > 0) {
+      String dateHdr = http.header("Date");
+      if (dateHdr.length() >= 20) {
+        updateEpochFromHttpDateHeader(dateHdr);
+      }
       outPayload = http.getString();
       http.end();
       secureClient.stop();
@@ -1615,6 +1670,83 @@ bool patchFirestore(const String& maskQuery, const JsonDocument& doc) {
   return false;
 }
 
+void updateEpochFromHttpDateHeader(const String& dateHdr) {
+  // Verwacht formaat: "Fri, 27 Nov 2026 02:20:04 GMT"
+  int comma = dateHdr.indexOf(',');
+  if (comma < 0) return;
+  String rest = dateHdr.substring(comma + 1);
+  rest.trim();
+  int sp1 = rest.indexOf(' ');
+  int sp2 = (sp1 > 0) ? rest.indexOf(' ', sp1 + 1) : -1;
+  int sp3 = (sp2 > 0) ? rest.indexOf(' ', sp2 + 1) : -1;
+  int sp4 = (sp3 > 0) ? rest.indexOf(' ', sp3 + 1) : -1;
+  if (sp1 <= 0 || sp2 <= sp1 || sp3 <= sp2 || sp4 <= sp3) return;
+
+  int d = rest.substring(0, sp1).toInt();
+  String monStr = rest.substring(sp1 + 1, sp2);
+  int y = rest.substring(sp2 + 1, sp3).toInt();
+  String hms = rest.substring(sp3 + 1, sp4);
+  if (hms.length() < 8) return;
+  int hh = hms.substring(0, 2).toInt();
+  int mm = hms.substring(3, 5).toInt();
+  int ss = hms.substring(6, 8).toInt();
+
+  int m = 0;
+  if (monStr == "Jan") m = 1;
+  else if (monStr == "Feb") m = 2;
+  else if (monStr == "Mar") m = 3;
+  else if (monStr == "Apr") m = 4;
+  else if (monStr == "May") m = 5;
+  else if (monStr == "Jun") m = 6;
+  else if (monStr == "Jul") m = 7;
+  else if (monStr == "Aug") m = 8;
+  else if (monStr == "Sep") m = 9;
+  else if (monStr == "Oct") m = 10;
+  else if (monStr == "Nov") m = 11;
+  else if (monStr == "Dec") m = 12;
+  if (m == 0 || y < 2020 || d < 1 || d > 31) return;
+
+  int64_t yy = y - (m <= 2 ? 1 : 0);
+  int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+  uint64_t yoe = (uint64_t)(yy - era * 400);
+  uint64_t doy = (153 * (uint64_t)(m + (m > 2 ? -3 : 9)) + 2) / 5 + (uint64_t)d - 1;
+  uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  int64_t days = era * 146097 + (int64_t)doe - 719468;
+  int64_t epoch = days * 86400LL + (int64_t)hh * 3600LL + (int64_t)mm * 60LL + (int64_t)ss;
+
+  serverEpochOffsetSec = epoch - (int64_t)(millis() / 1000UL);
+  hasServerEpoch = true;
+}
+
+int64_t getCurrentUtcEpoch() {
+  if (!hasServerEpoch) return 0;
+  return serverEpochOffsetSec + (int64_t)(millis() / 1000UL);
+}
+
+String formatIsoUtc(int64_t epochSec) {
+  int64_t z = epochSec / 86400LL + 719468LL;
+  int64_t secOfDay = epochSec % 86400LL;
+  if (secOfDay < 0) { secOfDay += 86400LL; z -= 1; }
+  int64_t era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+  uint64_t doe = (uint64_t)(z - era * 146097LL);
+  uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  int64_t y = (int64_t)yoe + era * 400;
+  uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  uint64_t mp = (5 * doy + 2) / 153;
+  uint64_t d = doy - (153 * mp + 2) / 5 + 1;
+  uint64_t m = mp + (mp < 10 ? 3 : (uint64_t)-9);
+  y += (m <= 2 ? 1 : 0);
+
+  int hh = (int)(secOfDay / 3600LL);
+  int mm = (int)((secOfDay % 3600LL) / 60LL);
+  int ss = (int)(secOfDay % 60LL);
+
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%04ld-%02u-%02uT%02d:%02d:%02dZ",
+    (long)y, (unsigned)m, (unsigned)d, hh, mm, ss);
+  return String(buf);
+}
+
 bool patchStatusIdle(const String& reason) {
   JsonDocument doc;
   JsonObject fields = doc["fields"].to<JsonObject>();
@@ -1622,11 +1754,35 @@ bool patchStatusIdle(const String& reason) {
   fields["reason"]["stringValue"] = reason;
   fields["scannedUid"]["stringValue"] = "";
   fields["enteredPin"]["stringValue"] = "";
-  fields["updatedAt"]["stringValue"] = "pico-" + String(millis());
-  return patchFirestore(
-    "&updateMask.fieldPaths=status&updateMask.fieldPaths=reason&updateMask.fieldPaths=scannedUid&updateMask.fieldPaths=enteredPin&updateMask.fieldPaths=updatedAt",
+  fields["updatedAt"]["stringValue"] = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
+  String mask = "&updateMask.fieldPaths=status&updateMask.fieldPaths=reason&updateMask.fieldPaths=scannedUid&updateMask.fieldPaths=enteredPin&updateMask.fieldPaths=updatedAt";
+  if (hasServerEpoch) {
+    fields["picoLastSeen"]["stringValue"] = formatIsoUtc(getCurrentUtcEpoch());
+    fields["picoFw"]["stringValue"] = String(FIRMWARE_VERSION);
+    fields["picoIp"]["stringValue"] = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("offline");
+    fields["picoNfcReady"]["booleanValue"] = nfcReady;
+    mask += "&updateMask.fieldPaths=picoLastSeen&updateMask.fieldPaths=picoFw&updateMask.fieldPaths=picoIp&updateMask.fieldPaths=picoNfcReady";
+  }
+  return patchFirestore(mask, doc);
+}
+
+bool patchHeartbeat() {
+  if (!hasServerEpoch || activeTerminalId.length() == 0 || WiFi.status() != WL_CONNECTED) return false;
+  JsonDocument doc;
+  JsonObject fields = doc["fields"].to<JsonObject>();
+  fields["picoLastSeen"]["stringValue"] = formatIsoUtc(getCurrentUtcEpoch());
+  fields["picoFw"]["stringValue"] = String(FIRMWARE_VERSION);
+  fields["picoIp"]["stringValue"] = WiFi.localIP().toString();
+  fields["picoNfcReady"]["booleanValue"] = nfcReady;
+  bool ok = patchFirestore(
+    "&updateMask.fieldPaths=picoLastSeen&updateMask.fieldPaths=picoFw&updateMask.fieldPaths=picoIp&updateMask.fieldPaths=picoNfcReady",
     doc
   );
+  if (ok) {
+    lastHeartbeatMs = millis();
+    sentInitialHeartbeat = true;
+  }
+  return ok;
 }
 
 bool patchCardScanned(const String& uid) {
@@ -1634,7 +1790,7 @@ bool patchCardScanned(const String& uid) {
   JsonObject fields = doc["fields"].to<JsonObject>();
   fields["status"]["stringValue"] = "CARD_SCANNED";
   fields["scannedUid"]["stringValue"] = uid;
-  fields["updatedAt"]["stringValue"] = "pico-" + String(millis());
+  fields["updatedAt"]["stringValue"] = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
   return patchFirestore(
     "&updateMask.fieldPaths=status&updateMask.fieldPaths=scannedUid&updateMask.fieldPaths=updatedAt",
     doc
@@ -1647,7 +1803,7 @@ bool patchCheckCard(const String& uid) {
   fields["status"]["stringValue"] = "CHECK_CARD";
   fields["scannedUid"]["stringValue"] = uid;
   fields["enteredPin"]["stringValue"] = "";
-  fields["updatedAt"]["stringValue"] = "pico-" + String(millis());
+  fields["updatedAt"]["stringValue"] = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
   return patchFirestore(
     "&updateMask.fieldPaths=status&updateMask.fieldPaths=scannedUid&updateMask.fieldPaths=enteredPin&updateMask.fieldPaths=updatedAt",
     doc
@@ -1660,7 +1816,7 @@ bool patchPaymentSubmitted(const String& uid, const String& pin) {
   fields["status"]["stringValue"] = "SUBMITTED";
   fields["scannedUid"]["stringValue"] = uid;
   fields["enteredPin"]["stringValue"] = pin;
-  fields["updatedAt"]["stringValue"] = "pico-" + String(millis());
+  fields["updatedAt"]["stringValue"] = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
   return patchFirestore(
     "&updateMask.fieldPaths=status&updateMask.fieldPaths=scannedUid&updateMask.fieldPaths=enteredPin&updateMask.fieldPaths=updatedAt",
     doc
@@ -1679,7 +1835,16 @@ void annuleerDirect() {
 }
 
 void simuleerBonPrinten() {
-  lcdShow("Bon geprint!", "Zie USB Monitor");
+  if (!betalingGeslaagd || lastReceiptAmount.length() == 0) {
+    beepAsync(900, 110);
+    lcdShow("Geen recente bon", "Nog niet betaald");
+    currentState = STATE_SHOW_RESULT;
+    stateTimer = millis();
+    resultDurationMs = 1600;
+    return;
+  }
+  beepAsync(2200, 80);
+  lcdShow("Bon: EUR " + lastReceiptAmount, "Zie USB / Klaar");
   Serial.println("\n====== WERKPAY KASSABON ======");
   Serial.println("Terminal: " + activeTerminalId);
   Serial.print("Kaart:    ****-****-****-");
@@ -1688,10 +1853,119 @@ void simuleerBonPrinten() {
   Serial.println("Bedrag:   EUR " + lastReceiptAmount);
   Serial.println("Status:   SUCCES / BETAALD");
   Serial.println("==============================\n");
-  betalingGeslaagd = false;
   currentState = STATE_SHOW_RESULT;
   stateTimer = millis();
-  resultDurationMs = 1500;
+  resultDurationMs = 2200;
+}
+
+void submitPinCode() {
+  if (enteredPin.length() >= 4) {
+    Serial.println("[PIN] Ingevoerd (" + String(enteredPin.length()) + " cijfers)");
+    beep(2800, 120);
+    lcdShow("Controleren...", "Even geduld...");
+    if (patchPaymentSubmitted(scannedUid, enteredPin)) {
+      currentState = STATE_WAITING_RESULT;
+      stateTimer = millis();
+    } else {
+      Serial.println("[ERR] PATCH submit mislukt");
+      beep(600, 220);
+      lcdShow("Verbindingsfout", "Probeer opnieuw");
+      currentState = STATE_SHOW_RESULT;
+      stateTimer = millis();
+      resultDurationMs = 1800;
+    }
+  } else {
+    Serial.println("[PIN] Minimaal 4 cijfers");
+    beepAsync(600, 180);
+  }
+}
+
+String getKeyActionForChar(char key) {
+  if (key == 'A') return cfgKeyActionA;
+  if (key == 'B') return cfgKeyActionB;
+  if (key == 'C') return cfgKeyActionC;
+  if (key == 'D') return cfgKeyActionD;
+  return "none";
+}
+
+void handleConfiguredKeyAction(const String& action) {
+  if (action == "none") return;
+
+  if (action == "backlight") {
+    localBacklightState = !localBacklightState;
+    if (localBacklightState) lcd.backlight();
+    else lcd.noBacklight();
+    beepAsync(2100, 40);
+    return;
+  }
+
+  if (action == "cancel") {
+    if (currentState == STATE_CHECK_CARD) {
+      nfcPhase = NFC_IDLE;
+      beepAsync(800, 100);
+      setIdleScreen();
+    } else if (currentState != STATE_IDLE && currentState != STATE_SHOW_RESULT) {
+      annuleerDirect();
+    }
+    return;
+  }
+
+  if (action == "clear") {
+    if (currentState == STATE_WAITING_PIN) {
+      if (enteredPin.length() > 0) {
+        enteredPin.remove(enteredPin.length() - 1);
+        beepAsync(1500, 45);
+        updatePinDisplay();
+      }
+    } else if (currentState == STATE_IDLE && tempMsgActive) {
+      tempMsgActive = false;
+      dismissedTempMsgId = cfgTempMsgId;
+      beepAsync(1600, 40);
+      setIdleScreen();
+    }
+    return;
+  }
+
+  if (action == "confirm") {
+    if (currentState == STATE_WAITING_PIN) {
+      submitPinCode();
+    }
+    return;
+  }
+
+  if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+    if (action == "balance_check") {
+      startBalanceCheckState();
+    } else if (action == "receipt") {
+      simuleerBonPrinten();
+    } else if (action == "wifi_info") {
+      String l1 = "ID:" + activeTerminalId + " " + String(FIRMWARE_VERSION);
+      String l2 = (WiFi.status() == WL_CONNECTED)
+        ? (WiFi.localIP().toString() + " " + String(WiFi.RSSI()))
+        : String("WiFi Offline");
+      beepAsync(2000, 50);
+      lcdShow(l1, l2);
+      currentState = STATE_SHOW_RESULT;
+      stateTimer = millis();
+      resultDurationMs = 3200;
+    } else if (action == "beep") {
+      beep(2400, 80);
+      delay(40);
+      beep(2800, 110);
+      lcdShow("Balie Bel!", "Medewerker komt");
+      currentState = STATE_SHOW_RESULT;
+      stateTimer = millis();
+      resultDurationMs = 1800;
+    } else if (action == "custom_msg") {
+      String c1 = cfgCustomLine1.length() > 0 ? cfgCustomLine1 : String("Welkom bij");
+      String c2 = cfgCustomLine2.length() > 0 ? cfgCustomLine2 : String("WerkPay POS!");
+      beepAsync(2200, 50);
+      lcdShow(c1, c2);
+      currentState = STATE_SHOW_RESULT;
+      stateTimer = millis();
+      resultDurationMs = 3000;
+    }
+  }
 }
 
 void startBalanceCheckState() {
@@ -1703,7 +1977,7 @@ void startBalanceCheckState() {
   resetKeypadState();
   beep(2200, 75);
   Serial.println("[STATE] Saldo checken");
-  lcdShow("Scan pas: Saldo", "Houd pas  A=Stop");
+  lcdShow("Scan pas: Saldo", cfgNfcEnabled ? "Houd pas  A=Stop" : "NFC UIT!  A=Stop");
 }
 
 void startLinkingState(const String& user) {
@@ -1724,7 +1998,7 @@ void startLinkingState(const String& user) {
   resetKeypadState();
   beep(2400, 90);
   Serial.println(isLoginSession ? "[STATE] Snelle pas-login gestart" : ("[STATE] Pas koppelen: " + activeUsername));
-  lcdShow(isLoginSession ? "WerkPay Login" : ("Koppel: " + activeUsername), "Houd pas  A=Stop");
+  lcdShow(isLoginSession ? "WerkPay Login" : ("Koppel: " + activeUsername), cfgNfcEnabled ? "Houd pas  A=Stop" : "NFC UIT!  A=Stop");
 }
 
 void startPayState(double amt, const String& ordNo, const String& payUser) {
@@ -1750,7 +2024,140 @@ void startPayState(double amt, const String& ordNo, const String& payUser) {
     }
     Serial.println("[STATE] Betaling: EUR " + pendingAmount + " #" + pendingOrderNo);
   }
-  lcdShow(topLine, "Houd pas  A=Stop");
+  lcdShow(topLine, cfgNfcEnabled ? "Houd pas  A=Stop" : "NFC UIT!  A=Stop");
+}
+
+void showCheckResultOnLcd(JsonObject fields) {
+  String holder = fields["username"]["stringValue"] | "WerkPay";
+  String reasonRaw = fields["reason"]["stringValue"] | "";
+  String tier = "";
+  int pipeIdx = reasonRaw.indexOf('|');
+  if (pipeIdx >= 0) {
+    tier = reasonRaw.substring(pipeIdx + 1);
+    tier.trim();
+  }
+
+  double bal = 0.0;
+  if (fields["amount"]["doubleValue"].is<double>()) {
+    bal = fields["amount"]["doubleValue"].as<double>();
+  } else if (fields["amount"]["integerValue"].is<const char*>()) {
+    bal = atof(fields["amount"]["integerValue"].as<const char*>());
+  }
+  long coins = 0;
+  if (fields["orderNo"]["integerValue"].is<const char*>()) {
+    coins = atol(fields["orderNo"]["integerValue"].as<const char*>());
+  } else if (fields["orderNo"]["doubleValue"].is<double>()) {
+    coins = (long)fields["orderNo"]["doubleValue"].as<double>();
+  }
+
+  String line1 = holder;
+  if (tier.length() > 0 && (line1.length() + tier.length() + 3) <= 16) {
+    line1 += " [" + tier + "]";
+  } else if (tier.length() > 0) {
+    line1 = holder.substring(0, 10) + " " + tier.substring(0, 5);
+  }
+
+  String line2 = "EUR " + String(bal, 2);
+  String coinsSuffix = " " + String(coins) + "C";
+  if (line2.length() + coinsSuffix.length() <= 16) {
+    line2 += coinsSuffix;
+  }
+
+  Serial.println("[CLOUD] Saldo: " + holder + " EUR " + String(bal, 2));
+  beep(2400, 80);
+  beep(3000, 140);
+  lcdShow(line1, line2);
+  patchStatusIdle("Klaar");
+  currentState = STATE_SHOW_RESULT;
+  stateTimer = millis();
+  resultDurationMs = 4500;
+}
+
+void applyCustomizationFromFields(JsonObject fields) {
+  String nextCustom1 = fields["customLine1"]["stringValue"] | "";
+  String nextCustom2 = fields["customLine2"]["stringValue"] | "";
+  bool nextNfc = fields["nfcEnabled"]["booleanValue"].is<bool>() ? fields["nfcEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextKeypad = fields["keypadEnabled"]["booleanValue"].is<bool>() ? fields["keypadEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextBacklight = fields["backlightEnabled"]["booleanValue"].is<bool>() ? fields["backlightEnabled"]["booleanValue"].as<bool>() : true;
+
+  String nextA = fields["keyActionA"]["stringValue"] | "cancel";
+  String nextB = fields["keyActionB"]["stringValue"] | "balance_check";
+  String nextC = fields["keyActionC"]["stringValue"] | "clear";
+  String nextD = fields["keyActionD"]["stringValue"] | "receipt";
+
+  String nextTemp1 = fields["tempLine1"]["stringValue"] | "";
+  String nextTemp2 = fields["tempLine2"]["stringValue"] | "";
+  String nextTempId = fields["tempMsgId"]["stringValue"] | "";
+  unsigned long nextTempDur = 0;
+  if (fields["tempDurationSec"]["integerValue"].is<const char*>()) {
+    long dVal = atol(fields["tempDurationSec"]["integerValue"].as<const char*>());
+    if (dVal > 0) nextTempDur = (unsigned long)dVal;
+  } else if (fields["tempDurationSec"]["doubleValue"].is<double>()) {
+    double dVal = fields["tempDurationSec"]["doubleValue"].as<double>();
+    if (dVal > 0) nextTempDur = (unsigned long)dVal;
+  }
+
+  bool idleNeedsRedraw = (nextCustom1 != cfgCustomLine1 || nextCustom2 != cfgCustomLine2);
+
+  cfgCustomLine1 = nextCustom1.substring(0, 16);
+  cfgCustomLine2 = nextCustom2.substring(0, 16);
+  cfgNfcEnabled = nextNfc;
+  cfgKeypadEnabled = nextKeypad;
+
+  if (!hasAppliedInitialBacklight || nextBacklight != cfgBacklightEnabled) {
+    hasAppliedInitialBacklight = true;
+    cfgBacklightEnabled = nextBacklight;
+    localBacklightState = nextBacklight;
+    if (localBacklightState) lcd.backlight();
+    else lcd.noBacklight();
+  }
+
+  cfgKeyActionA = nextA;
+  cfgKeyActionB = nextB;
+  cfgKeyActionC = nextC;
+  cfgKeyActionD = nextD;
+
+  if (nextTempId.length() == 0) {
+    if (tempMsgActive || cfgTempMsgId.length() > 0) {
+      tempMsgActive = false;
+      cfgTempMsgId = "";
+      dismissedTempMsgId = "";
+      cfgTempLine1 = "";
+      cfgTempLine2 = "";
+      cfgTempDurationSec = 0;
+      idleNeedsRedraw = true;
+    }
+  } else if (nextTempId != cfgTempMsgId && nextTempId != dismissedTempMsgId) {
+    bool expiredAlready = false;
+    if (nextTempDur > 0 && nextTempId.startsWith("tm_") && hasServerEpoch) {
+      int64_t msgEpochSec = atoll(nextTempId.substring(3).c_str()) / 1000LL;
+      int64_t nowSec = getCurrentUtcEpoch();
+      if (msgEpochSec > 1700000000LL && nowSec > msgEpochSec + (int64_t)nextTempDur + 5LL) {
+        expiredAlready = true;
+      }
+    }
+    cfgTempMsgId = nextTempId;
+    cfgTempLine1 = nextTemp1.substring(0, 16);
+    cfgTempLine2 = nextTemp2.substring(0, 16);
+    cfgTempDurationSec = nextTempDur;
+    if (expiredAlready) {
+      tempMsgActive = false;
+      dismissedTempMsgId = nextTempId;
+    } else if (cfgTempLine1.length() > 0 || cfgTempLine2.length() > 0) {
+      tempMsgActive = true;
+      tempMsgStartedMs = millis();
+      idleNeedsRedraw = true;
+      beepAsync(2200, 50);
+    }
+  } else if (tempMsgActive && (nextTemp1 != cfgTempLine1 || nextTemp2 != cfgTempLine2)) {
+    cfgTempLine1 = nextTemp1.substring(0, 16);
+    cfgTempLine2 = nextTemp2.substring(0, 16);
+    idleNeedsRedraw = true;
+  }
+
+  if (idleNeedsRedraw && currentState == STATE_IDLE) {
+    setIdleScreen();
+  }
 }
 
 void pollFirestore() {
@@ -1788,9 +2195,16 @@ void pollFirestore() {
   JsonDocument doc;
   if (deserializeJson(doc, payload)) return;
   JsonObject fields = doc["fields"];
+  applyCustomizationFromFields(fields);
+
   String status = fields["status"]["stringValue"] | "IDLE";
 
-  if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+  if (status == "CHECK_RESULT" && (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || currentState == STATE_CHECK_CARD || currentState == STATE_WAITING_RESULT)) {
+    showCheckResultOnLcd(fields);
+    return;
+  }
+
+  if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || currentState == STATE_CHECK_CARD) {
     if (status == "LINK") {
       startLinkingState(fields["username"]["stringValue"] | "gebruiker");
     } else if (status == "PAY") {
@@ -1821,59 +2235,19 @@ void pollFirestore() {
       resultDurationMs = 900;
     }
   } else if (currentState == STATE_WAITING_RESULT) {
-    if (status == "CHECK_RESULT") {
-      String holder = fields["username"]["stringValue"] | "WerkPay";
-      String reasonRaw = fields["reason"]["stringValue"] | "";
-      String tier = "";
-      int pipeIdx = reasonRaw.indexOf('|');
-      if (pipeIdx >= 0) {
-        tier = reasonRaw.substring(pipeIdx + 1);
-        tier.trim();
-      }
-
-      double bal = 0.0;
-      if (fields["amount"]["doubleValue"].is<double>()) {
-        bal = fields["amount"]["doubleValue"].as<double>();
-      } else if (fields["amount"]["integerValue"].is<const char*>()) {
-        bal = atof(fields["amount"]["integerValue"].as<const char*>());
-      }
-      long coins = 0;
-      if (fields["orderNo"]["integerValue"].is<const char*>()) {
-        coins = atol(fields["orderNo"]["integerValue"].as<const char*>());
-      } else if (fields["orderNo"]["doubleValue"].is<double>()) {
-        coins = (long)fields["orderNo"]["doubleValue"].as<double>();
-      }
-
-      String line1 = holder;
-      if (tier.length() > 0 && (line1.length() + tier.length() + 3) <= 16) {
-        line1 += " [" + tier + "]";
-      } else if (tier.length() > 0) {
-        line1 = holder.substring(0, 10) + " " + tier.substring(0, 5);
-      }
-
-      String line2 = "EUR " + String(bal, 2);
-      String coinsSuffix = " " + String(coins) + "C";
-      if (line2.length() + coinsSuffix.length() <= 16) {
-        line2 += coinsSuffix;
-      }
-
-      Serial.println("[CLOUD] Saldo: " + holder + " EUR " + String(bal, 2));
-      beep(2400, 80);
-      beep(3000, 140);
-      lcdShow(line1, line2);
-      patchStatusIdle("Klaar");
-      currentState = STATE_SHOW_RESULT;
-      stateTimer = millis();
-      resultDurationMs = 4500;
-    } else if (status == "LINKED") {
+    if (status == "LINKED") {
       String linkedUser = fields["username"]["stringValue"] | "";
       String lowLinked = linkedUser;
       lowLinked.toLowerCase();
-      bool wasLogin = isLoginSession || (lowLinked.indexOf("inlog") >= 0 || lowLinked.indexOf("login") >= 0);
-      Serial.println(wasLogin ? "[AUTH] Ingelogd via pas" : ("[LINK] Pas gekoppeld: " + activeUsername));
+      bool isRefund = (lowLinked.indexOf("terug") >= 0 || lowLinked.indexOf("refund") >= 0);
+      bool wasLogin = !isRefund && (isLoginSession || (lowLinked.indexOf("inlog") >= 0 || lowLinked.indexOf("login") >= 0));
+      Serial.println(isRefund ? "[REFUND] Teruggeboekt naar pas" : (wasLogin ? "[AUTH] Ingelogd via pas" : ("[LINK] Pas gekoppeld: " + activeUsername)));
       beep(2200, 100);
       beep(2800, 180);
-      lcdShow(wasLogin ? "Ingelogd!" : "Pas gekoppeld!", wasLogin ? "Welkom!" : activeUsername);
+      lcdShow(
+        isRefund ? "Teruggeboekt!" : (wasLogin ? "Ingelogd!" : "Pas gekoppeld!"),
+        isRefund ? "Bijgeschreven" : (wasLogin ? "Welkom!" : activeUsername)
+      );
       patchStatusIdle("Klaar");
       currentState = STATE_SHOW_RESULT;
       stateTimer = millis();
@@ -2001,33 +2375,34 @@ void loop() {
     patchStatusIdle("Online");
   }
 
+  // 0b. Automatisch verloop van tijdelijk schermbericht + periodieke cloud hartslag
+  if (tempMsgActive && cfgTempDurationSec > 0 && (now - tempMsgStartedMs >= cfgTempDurationSec * 1000UL)) {
+    tempMsgActive = false;
+    dismissedTempMsgId = cfgTempMsgId;
+    if (currentState == STATE_IDLE) {
+      setIdleScreen();
+    }
+  }
+
   // 1. Scan keypad ALTIJD eerst zodat Annuleren/toetsen direct reageren
   char key = scanKeypad();
 
+  if (key == 'A' || key == 'B' || key == 'C' || key == 'D') {
+    String mapped = getKeyActionForChar(key);
+    handleConfiguredKeyAction(mapped);
+    if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || mapped == "cancel" || mapped == "clear" || mapped == "confirm" || mapped == "backlight") {
+      return;
+    }
+  }
+
   if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
-    if (key == 'B' && currentState == STATE_IDLE) {
-      startBalanceCheckState();
-      return;
-    }
-    if (key == 'D' && betalingGeslaagd) {
-      simuleerBonPrinten();
-      return;
-    }
     if (currentState == STATE_SHOW_RESULT && (now - stateTimer >= resultDurationMs)) {
       setIdleScreen();
       return;
     }
   } else if (currentState == STATE_CHECK_CARD) {
-    if (key == 'A' || key == 'D') {
-      Serial.println("[KEY] Annuleren ingedrukt: " + String(key));
-      nfcPhase = NFC_IDLE;
-      beepAsync(800, 100);
-      setIdleScreen();
-      return;
-    }
-
     String foundUid;
-    if (pollNfcCardNonBlocking(foundUid)) {
+    if (cfgNfcEnabled && pollNfcCardNonBlocking(foundUid)) {
       scannedUid = foundUid;
       Serial.println("[NFC] Pas check: " + scannedUid);
       beep(2500, 100);
@@ -2052,14 +2427,8 @@ void loop() {
       return;
     }
   } else if (currentState == STATE_LINKING || currentState == STATE_WAITING_CARD) {
-    if (key == 'A' || key == 'D') {
-      Serial.println("[KEY] Annuleren ingedrukt: " + String(key));
-      annuleerDirect();
-      return;
-    }
-
     String foundUid;
-    if (pollNfcCardNonBlocking(foundUid)) {
+    if (cfgNfcEnabled && pollNfcCardNonBlocking(foundUid)) {
       scannedUid = foundUid;
       Serial.println("[NFC] Pas: " + scannedUid);
       beep(2500, 100);
@@ -2088,12 +2457,12 @@ void loop() {
       return;
     }
 
-    // Live heartbeat dot op LCD (col 8, row 1): bewijst dat loop() draait en toont ! als NFC niet reageert
+    // Live heartbeat dot op LCD (col 8, row 1): bewijst dat loop() draait en toont ! als NFC niet reageert of X als NFC uit staat
     if (now - lastScanUiTickMs >= 550) {
       lastScanUiTickMs = now;
       scanUiDotOn = !scanUiDotOn;
       lcd.setCursor(8, 1);
-      lcd.print(!nfcReady ? "!" : (scanUiDotOn ? "." : " "));
+      lcd.print(!cfgNfcEnabled ? "X" : (!nfcReady ? "!" : (scanUiDotOn ? "." : " ")));
     }
 
     if (now - stateTimer > 90000) {
@@ -2108,37 +2477,15 @@ void loop() {
   } else if (currentState == STATE_WAITING_PIN) {
     if (key) {
       stateTimer = now;
-      if (key == 'A' || key == 'D') {
-        Serial.println("[KEY] Annuleren ingedrukt: " + String(key));
-        annuleerDirect();
-        return;
-      } else if (key == '*' || key == 'C') {
+      if (key == '*') {
         if (enteredPin.length() > 0) {
           enteredPin.remove(enteredPin.length() - 1);
           beepAsync(1500, 45);
           updatePinDisplay();
         }
       } else if (key == '#') {
-        if (enteredPin.length() >= 4) {
-          Serial.println("[PIN] Ingevoerd (" + String(enteredPin.length()) + " cijfers)");
-          beep(2800, 120);
-          lcdShow("Controleren...", "Even geduld...");
-          if (patchPaymentSubmitted(scannedUid, enteredPin)) {
-            currentState = STATE_WAITING_RESULT;
-            stateTimer = millis();
-          } else {
-            Serial.println("[ERR] PATCH submit mislukt");
-            beep(600, 220);
-            lcdShow("Verbindingsfout", "Probeer opnieuw");
-            currentState = STATE_SHOW_RESULT;
-            stateTimer = millis();
-            resultDurationMs = 1800;
-          }
-          return;
-        } else {
-          Serial.println("[PIN] Minimaal 4 cijfers");
-          beepAsync(600, 180);
-        }
+        submitPinCode();
+        return;
       } else if (key >= '0' && key <= '9') {
         if (enteredPin.length() < 6) {
           enteredPin += key;
@@ -2158,11 +2505,6 @@ void loop() {
       return;
     }
   } else if (currentState == STATE_WAITING_RESULT) {
-    if (key == 'A' || key == 'D') {
-      Serial.println("[KEY] Annuleren ingedrukt: " + String(key));
-      annuleerDirect();
-      return;
-    }
     if (now - stateTimer > 25000) {
       Serial.println("[TIMEOUT] Geen reactie van kassa");
       lcdShow("Geen reactie", "Terug naar start");
@@ -2174,7 +2516,7 @@ void loop() {
     }
   }
 
-  // 2. Slimme polling (tijdens wachten op pas/PIN minder vaak, zodat NFC & keypad voorrang krijgen)
+  // 2. Slimme polling & live hartslag (zodat kassa binnen 45s ziet of Pico nog stroom/WiFi heeft)
   unsigned long pollInterval = 650;
   if (currentState == STATE_LINKING || currentState == STATE_WAITING_CARD || currentState == STATE_CHECK_CARD) {
     pollInterval = 3200;
@@ -2186,5 +2528,10 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED && activeTerminalId.length() > 0 && magPollen && (now - lastPollMs >= pollInterval)) {
     lastPollMs = now;
     pollFirestore();
+  }
+
+  if (WiFi.status() == WL_CONNECTED && activeTerminalId.length() > 0 && hasServerEpoch && magPollen &&
+      lastCloudHttpCode != 404 && (!sentInitialHeartbeat || (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS))) {
+    patchHeartbeat();
   }
 }

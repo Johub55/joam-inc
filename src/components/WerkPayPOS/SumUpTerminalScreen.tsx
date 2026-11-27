@@ -7,6 +7,8 @@ import {
   claimHardwareTerminalPayMode,
   extractTerminalLockOwner,
   getActiveHardwareTerminalId,
+  getHardwareTerminalConnectionStatus,
+  getHardwareTerminalEffectiveConfig,
   getTerminalTabSessionId,
   HARDWARE_TERMINAL_EVENT,
   isHardwareTerminalBusy,
@@ -22,6 +24,7 @@ import {
 import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
 import { terminalManager, TerminalCallbacks } from '../../services/terminalService';
 import { DiyTerminalModal } from './DiyTerminalModal';
+import { TerminalCustomizationModal } from './TerminalCustomizationPanel';
 import { LinkCardModal } from './LinkCardModal';
 import { TerminalSelector } from './TerminalSelector';
 import { generateGiftCardCode } from '../../services/discountService';
@@ -63,6 +66,7 @@ import {
   Flame,
   Package,
   Sliders,
+  SlidersHorizontal,
   ChevronDown,
   ChevronUp,
   Lock,
@@ -162,10 +166,17 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   selectedTerminalIdRef.current = selectedTerminalId;
   const [picoWaiting, setPicoWaiting] = useState<boolean>(false);
   const [picoLiveState, setPicoLiveState] = useState<HardwareTerminalState | null>(null);
+  const [picoNowTickMs, setPicoNowTickMs] = useState<number>(() => Date.now());
+  const [showCustomizeModal, setShowCustomizeModal] = useState<boolean>(false);
   const handledCloudSigRef = useRef<string>('');
   const activeClaimTokenRef = useRef<string>('');
   const picoWaitingRef = useRef<boolean>(false);
   picoWaitingRef.current = picoWaiting;
+
+  useEffect(() => {
+    const id = window.setInterval(() => setPicoNowTickMs(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Quick NFC Balance & Loyalty Check state
   const [checkUidInput, setCheckUidInput] = useState<string>('');
@@ -641,6 +652,16 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         )
       : { busy: false };
 
+  const picoLiveConn = selectedTerminalId
+    ? getHardwareTerminalConnectionStatus(picoLiveState, picoNowTickMs)
+    : null;
+  const picoEffectiveCfg = getHardwareTerminalEffectiveConfig(picoLiveState);
+  const picoOfflineBlocked = Boolean(
+    picoLiveConn && (picoLiveConn.statusKind === 'offline_stale' || picoLiveConn.statusKind === 'missing')
+  );
+  const picoPayFeatureBlocked = !picoEffectiveCfg.nfcEnabled || !picoEffectiveCfg.keypadEnabled;
+  const picoRefundFeatureBlocked = !picoEffectiveCfg.nfcEnabled;
+
   const handleStartPicoCloud = async () => {
     setPayError('');
     handledCloudSigRef.current = '';
@@ -652,7 +673,8 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         orderNo,
         claimToken,
         undefined,
-        selectedTerminalIdRef.current
+        selectedTerminalIdRef.current,
+        { requireExisting: true }
       );
       if (!claimRes.acquired) {
         activeClaimTokenRef.current = '';
@@ -690,7 +712,8 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
       const claimRes = await claimHardwareTerminalLinkMode(
         'Terugboeken',
         claimToken,
-        selectedTerminalIdRef.current
+        selectedTerminalIdRef.current,
+        { requireExisting: true }
       );
       if (!claimRes.acquired) {
         refundClaimTokenRef.current = '';
@@ -2213,11 +2236,23 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                     <span className={`px-2.5 py-1 rounded-lg text-xs font-mono font-black border ${
                       !selectedTerminalId
                         ? 'bg-slate-800 text-slate-300 border-slate-700'
-                        : picoLiveState?.status === 'IDLE' || !picoLiveState
+                        : picoLiveConn?.statusKind === 'offline_stale' || picoLiveConn?.statusKind === 'missing'
+                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                        : picoLiveConn?.statusKind === 'no_heartbeat'
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                        : picoLiveState?.status === 'IDLE'
                         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                         : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     }`}>
-                      {!selectedTerminalId ? 'NIET INGESTELD' : (picoLiveState?.status || 'VERBINDEN...')}
+                      {!selectedTerminalId
+                        ? 'NIET INGESTELD'
+                        : picoLiveConn?.statusKind === 'offline_stale'
+                        ? 'OFFLINE'
+                        : picoLiveConn?.statusKind === 'missing'
+                        ? 'NIET GEVONDEN'
+                        : picoLiveConn?.statusKind === 'no_heartbeat'
+                        ? 'GEEN HARTSLAG'
+                        : (picoLiveState?.status || 'ONLINE')}
                     </span>
                   </div>
 
@@ -2229,6 +2264,14 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
 
                   {picoLiveState && (
                     <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs font-mono space-y-1 text-slate-300">
+                      <div>
+                        Hartslag:{' '}
+                        <span className={picoLiveConn?.online ? 'text-emerald-300' : 'text-rose-300'}>
+                          {picoLiveConn?.headline || 'Onbekend'}
+                        </span>
+                        {picoLiveConn?.fw ? ` · ${picoLiveConn.fw}` : ''}
+                        {picoLiveConn?.ip ? ` · ${picoLiveConn.ip}` : ''}
+                      </div>
                       <div>Laatste UID: <span className="text-cyan-300">{picoLiveState.scannedUid || '—'}</span></div>
                       <div>Reden/Info: <span className="text-slate-400">{picoLiveState.reason || 'Klaar voor betaling'}</span></div>
                       <div>Update: <span className="text-slate-500">{picoLiveState.updatedAt || '—'}</span></div>
@@ -2243,7 +2286,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                         await setHardwareTerminalIdle(selectedTerminalIdRef.current);
                         showToast(`Pinapparaat (${selectedTerminalIdRef.current}) teruggezet naar IDLE.`, 'success');
                       }}
-                      className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-45 border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-1.5"
+                      className="flex-1 min-w-[140px] py-2.5 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-45 border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-1.5"
                     >
                       <RotateCcw className="w-4 h-4" />
                       <span>Forceer Reset (IDLE)</span>
@@ -2251,8 +2294,18 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
 
                     <button
                       type="button"
+                      disabled={!selectedTerminalId}
+                      onClick={() => setShowCustomizeModal(true)}
+                      className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 disabled:opacity-45 border border-purple-500/40 text-purple-200 font-black text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 text-purple-300" />
+                      <span>Scherm &amp; Knoppen (A/B/C/D)</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setShowDiyModal(true)}
-                      className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                      className="flex-1 min-w-[150px] py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
                     >
                       <Cpu className="w-4 h-4 text-cyan-400" />
                       <span>Pico W Code / Schema (.INO)</span>
@@ -2550,7 +2603,25 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                         </p>
                       </div>
 
-                      {picoBusyCheck.busy && (
+                      {picoOfflineBlocked && (
+                        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs text-left flex items-start gap-2 font-bold">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                          <span>{picoLiveConn?.headline}: {picoLiveConn?.detail}</span>
+                        </div>
+                      )}
+
+                      {!picoOfflineBlocked && picoPayFeatureBlocked && (
+                        <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs text-left flex items-start gap-2 font-bold">
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <span>
+                            {!picoEffectiveCfg.nfcEnabled
+                              ? 'NFC-lezer staat uit op dit pinapparaat. Zet NFC eerst weer aan.'
+                              : 'Keypad staat uit op dit pinapparaat (nodig voor pincode).'}
+                          </span>
+                        </div>
+                      )}
+
+                      {picoBusyCheck.busy && !picoOfflineBlocked && (
                         <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs text-left space-y-2">
                           <div className="flex items-start gap-2 font-bold">
                             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -2573,7 +2644,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
 
                       <button
                         type="button"
-                        disabled={!selectedTerminalId || Boolean(picoBusyCheck.busy)}
+                        disabled={!selectedTerminalId || Boolean(picoBusyCheck.busy) || picoOfflineBlocked || picoPayFeatureBlocked}
                         onClick={handleStartPicoCloud}
                         className="w-full py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2"
                       >
@@ -2857,7 +2928,21 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                         </p>
                       </div>
 
-                      {picoBusyCheck.busy && (
+                      {picoOfflineBlocked && (
+                        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs text-left flex items-start gap-2 font-bold">
+                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                          <span>{picoLiveConn?.headline}: {picoLiveConn?.detail}</span>
+                        </div>
+                      )}
+
+                      {!picoOfflineBlocked && picoRefundFeatureBlocked && (
+                        <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs text-left flex items-start gap-2 font-bold">
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <span>NFC-lezer staat uit op dit pinapparaat. Zet NFC eerst weer aan of gebruik WerkPay Account / Pas UID.</span>
+                        </div>
+                      )}
+
+                      {picoBusyCheck.busy && !picoOfflineBlocked && (
                         <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 text-xs text-left space-y-2">
                           <div className="flex items-start gap-2 font-bold">
                             <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -2880,7 +2965,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
 
                       <button
                         type="button"
-                        disabled={!selectedTerminalId || Boolean(picoBusyCheck.busy) || refundProcessing}
+                        disabled={!selectedTerminalId || Boolean(picoBusyCheck.busy) || refundProcessing || picoOfflineBlocked || picoRefundFeatureBlocked}
                         onClick={handleStartRefundPicoCloud}
                         className="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-black text-sm shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2"
                       >
@@ -2983,6 +3068,13 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
       {showDiyModal && (
         <DiyTerminalModal onClose={() => setShowDiyModal(false)} />
       )}
+
+      <TerminalCustomizationModal
+        isOpen={showCustomizeModal}
+        onClose={() => setShowCustomizeModal(false)}
+        terminalId={selectedTerminalId}
+        liveState={picoLiveState}
+      />
 
       {linkCardTargetUsername && (
         <LinkCardModal

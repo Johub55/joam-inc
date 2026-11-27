@@ -30,6 +30,11 @@ service cloud.firestore {
     // ===============================================================
     // Entity Validators
     // ===============================================================
+    function isValidTerminalKeyAction(val) {
+      return isStrLen(val, 32)
+        && val in ['cancel', 'balance_check', 'receipt', 'clear', 'confirm', 'wifi_info', 'backlight', 'beep', 'custom_msg', 'none'];
+    }
+
     function isValidHardwareTerminal(data) {
       return data.keys().hasAll(['status', 'updatedAt'])
         && data.keys().hasOnly([
@@ -40,7 +45,24 @@ service cloud.firestore {
           'scannedUid',
           'enteredPin',
           'reason',
-          'updatedAt'
+          'updatedAt',
+          'picoLastSeen',
+          'picoFw',
+          'picoIp',
+          'picoNfcReady',
+          'customLine1',
+          'customLine2',
+          'tempLine1',
+          'tempLine2',
+          'tempDurationSec',
+          'tempMsgId',
+          'nfcEnabled',
+          'keypadEnabled',
+          'backlightEnabled',
+          'keyActionA',
+          'keyActionB',
+          'keyActionC',
+          'keyActionD'
         ])
         && isStrLen(data.status, 32)
         && data.status in ['IDLE', 'LINK', 'CARD_SCANNED', 'LINKED', 'PAY', 'SUBMITTED', 'APPROVED', 'DECLINED', 'CHECK_CARD', 'CHECK_RESULT']
@@ -50,7 +72,24 @@ service cloud.firestore {
         && (!('orderNo' in data) || (isNumRange(data.orderNo, 0, 99999999) || isStrLen(data.orderNo, 64)))
         && (!('scannedUid' in data) || isStrLen(data.scannedUid, 64))
         && (!('enteredPin' in data) || isStrLen(data.enteredPin, 16))
-        && (!('reason' in data) || isStrLen(data.reason, 128));
+        && (!('reason' in data) || isStrLen(data.reason, 128))
+        && (!('picoLastSeen' in data) || isStrLen(data.picoLastSeen, 64))
+        && (!('picoFw' in data) || isStrLen(data.picoFw, 32))
+        && (!('picoIp' in data) || isStrLen(data.picoIp, 64))
+        && (!('picoNfcReady' in data) || data.picoNfcReady is bool)
+        && (!('customLine1' in data) || isStrLen(data.customLine1, 32))
+        && (!('customLine2' in data) || isStrLen(data.customLine2, 32))
+        && (!('tempLine1' in data) || isStrLen(data.tempLine1, 32))
+        && (!('tempLine2' in data) || isStrLen(data.tempLine2, 32))
+        && (!('tempDurationSec' in data) || isNumRange(data.tempDurationSec, 0, 86400))
+        && (!('tempMsgId' in data) || isStrLen(data.tempMsgId, 64))
+        && (!('nfcEnabled' in data) || data.nfcEnabled is bool)
+        && (!('keypadEnabled' in data) || data.keypadEnabled is bool)
+        && (!('backlightEnabled' in data) || data.backlightEnabled is bool)
+        && (!('keyActionA' in data) || isValidTerminalKeyAction(data.keyActionA))
+        && (!('keyActionB' in data) || isValidTerminalKeyAction(data.keyActionB))
+        && (!('keyActionC' in data) || isValidTerminalKeyAction(data.keyActionC))
+        && (!('keyActionD' in data) || isValidTerminalKeyAction(data.keyActionD));
     }
 
     function isValidProduct(data) {
@@ -402,9 +441,25 @@ service cloud.firestore {
       allow create: if isValidId(terminalId) && isValidHardwareTerminal(incoming());
       allow update: if isValidId(terminalId)
         && isValidHardwareTerminal(incoming())
-        && incoming().diff(resource.data).affectedKeys().hasOnly([
-          'status', 'username', 'amount', 'orderNo', 'scannedUid', 'enteredPin', 'reason', 'updatedAt'
-        ]);
+        && (
+          // Action 1: Hardware Heartbeat & Diagnostics Telemetry
+          incoming().diff(resource.data).affectedKeys().hasOnly([
+            'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
+          ])
+          ||
+          // Action 2: POS Terminal Customization (Screen text, temp messages, NFC/Keypad/Backlight, A/B/C/D buttons)
+          incoming().diff(resource.data).affectedKeys().hasOnly([
+            'customLine1', 'customLine2', 'tempLine1', 'tempLine2', 'tempDurationSec', 'tempMsgId',
+            'nfcEnabled', 'keypadEnabled', 'backlightEnabled',
+            'keyActionA', 'keyActionB', 'keyActionC', 'keyActionD', 'updatedAt'
+          ])
+          ||
+          // Action 3: Payment / Link / Check Relay State Transition (plus optional Pico heartbeat telemetry)
+          incoming().diff(resource.data).affectedKeys().hasOnly([
+            'status', 'username', 'amount', 'orderNo', 'scannedUid', 'enteredPin', 'reason', 'updatedAt',
+            'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
+          ])
+        );
       allow delete: if false;
     }
 

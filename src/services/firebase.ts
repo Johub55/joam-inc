@@ -277,7 +277,80 @@ export type HardwareTerminalStatus =
   | 'CHECK_CARD'
   | 'CHECK_RESULT';
 
-export interface HardwareTerminalState {
+export type HardwareTerminalKeyAction =
+  | 'cancel'
+  | 'balance_check'
+  | 'receipt'
+  | 'clear'
+  | 'confirm'
+  | 'wifi_info'
+  | 'backlight'
+  | 'beep'
+  | 'custom_msg'
+  | 'none';
+
+export const TERMINAL_KEY_ACTION_OPTIONS: Array<{
+  value: HardwareTerminalKeyAction;
+  label: string;
+  description: string;
+}> = [
+  { value: 'cancel', label: 'Annuleren / Reset', description: 'Breekt huidige betaling/scan af en gaat terug naar ruststand' },
+  { value: 'balance_check', label: 'Saldo & WerkCoins check', description: 'Scant NFC-pas en toont direct saldo, WerkCoins en rang' },
+  { value: 'receipt', label: 'Laatste bon printen / tonen', description: 'Toont het laatst afgeronde betaalbedrag en bonnummer' },
+  { value: 'clear', label: 'Wis cijfer / tijdelijk bericht', description: 'Wist laatste PIN-cijfer of verwijdert tijdelijk bericht in rust' },
+  { value: 'confirm', label: 'Bevestigen (# / Enter)', description: 'Verstuurt ingevoerde PIN-code of bevestigt net als #' },
+  { value: 'wifi_info', label: 'WiFi & Terminal info', description: 'Toont IP-adres, Terminal-ID en firmware 3,5 sec op scherm' },
+  { value: 'backlight', label: 'Schermlicht aan/uit', description: 'Schakelt LCD-achtergrondverlichting direct aan of uit' },
+  { value: 'beep', label: 'Balie-bel / piepsignaal', description: 'Geeft dubbel piepsignaal en korte melding op scherm' },
+  { value: 'custom_msg', label: 'Toon eigen tekstbericht', description: 'Toont ingestelde custom tekst of begroeting 3 sec op scherm' },
+  { value: 'none', label: 'Uitgeschakeld (geen actie)', description: 'Knop doet niets wanneer ingedrukt' },
+];
+
+export const DEFAULT_TERMINAL_KEY_ACTIONS: {
+  keyActionA: HardwareTerminalKeyAction;
+  keyActionB: HardwareTerminalKeyAction;
+  keyActionC: HardwareTerminalKeyAction;
+  keyActionD: HardwareTerminalKeyAction;
+} = {
+  keyActionA: 'cancel',
+  keyActionB: 'balance_check',
+  keyActionC: 'clear',
+  keyActionD: 'receipt',
+};
+
+export interface HardwareTerminalConfig {
+  customLine1?: string;
+  customLine2?: string;
+  tempLine1?: string;
+  tempLine2?: string;
+  tempDurationSec?: number;
+  tempMsgId?: string;
+  nfcEnabled?: boolean;
+  keypadEnabled?: boolean;
+  backlightEnabled?: boolean;
+  keyActionA?: HardwareTerminalKeyAction;
+  keyActionB?: HardwareTerminalKeyAction;
+  keyActionC?: HardwareTerminalKeyAction;
+  keyActionD?: HardwareTerminalKeyAction;
+}
+
+export interface HardwareTerminalEffectiveConfig {
+  customLine1: string;
+  customLine2: string;
+  tempLine1: string;
+  tempLine2: string;
+  tempDurationSec: number;
+  tempMsgId: string;
+  nfcEnabled: boolean;
+  keypadEnabled: boolean;
+  backlightEnabled: boolean;
+  keyActionA: HardwareTerminalKeyAction;
+  keyActionB: HardwareTerminalKeyAction;
+  keyActionC: HardwareTerminalKeyAction;
+  keyActionD: HardwareTerminalKeyAction;
+}
+
+export interface HardwareTerminalState extends HardwareTerminalConfig {
   status: HardwareTerminalStatus;
   username?: string;
   amount?: number;
@@ -286,6 +359,138 @@ export interface HardwareTerminalState {
   enteredPin?: string;
   reason?: string;
   updatedAt: string;
+  picoLastSeen?: string;
+  picoFw?: string;
+  picoIp?: string;
+  picoNfcReady?: boolean;
+}
+
+export const HARDWARE_TERMINAL_HEARTBEAT_STALE_MS = 45000;
+
+export function getHardwareTerminalEffectiveConfig(
+  state?: Partial<HardwareTerminalState> | null
+): HardwareTerminalEffectiveConfig {
+  const validKey = (v: unknown, fallback: HardwareTerminalKeyAction): HardwareTerminalKeyAction => {
+    if (typeof v === 'string' && TERMINAL_KEY_ACTION_OPTIONS.some((o) => o.value === v)) {
+      return v as HardwareTerminalKeyAction;
+    }
+    return fallback;
+  };
+  const dur = Number(state?.tempDurationSec);
+  return {
+    customLine1: typeof state?.customLine1 === 'string' ? state.customLine1.slice(0, 32) : '',
+    customLine2: typeof state?.customLine2 === 'string' ? state.customLine2.slice(0, 32) : '',
+    tempLine1: typeof state?.tempLine1 === 'string' ? state.tempLine1.slice(0, 32) : '',
+    tempLine2: typeof state?.tempLine2 === 'string' ? state.tempLine2.slice(0, 32) : '',
+    tempDurationSec: Number.isFinite(dur) ? Math.max(0, Math.min(86400, Math.floor(dur))) : 0,
+    tempMsgId: typeof state?.tempMsgId === 'string' ? state.tempMsgId.slice(0, 64) : '',
+    nfcEnabled: state?.nfcEnabled !== false,
+    keypadEnabled: state?.keypadEnabled !== false,
+    backlightEnabled: state?.backlightEnabled !== false,
+    keyActionA: validKey(state?.keyActionA, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionA),
+    keyActionB: validKey(state?.keyActionB, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionB),
+    keyActionC: validKey(state?.keyActionC, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionC),
+    keyActionD: validKey(state?.keyActionD, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionD),
+  };
+}
+
+export type HardwareTerminalConnectionKind = 'missing' | 'online' | 'offline_stale' | 'no_heartbeat';
+
+export interface HardwareTerminalConnectionStatus {
+  statusKind: HardwareTerminalConnectionKind;
+  online: boolean;
+  hasHeartbeat: boolean;
+  ageMs: number | null;
+  lastSeenLabel: string;
+  fw: string;
+  ip: string;
+  nfcReady: boolean | null;
+  headline: string;
+  detail: string;
+}
+
+export function formatRelativeDutchTime(msAgo: number): string {
+  const sec = Math.max(0, Math.floor(msAgo / 1000));
+  if (sec < 5) return 'zojuist';
+  if (sec < 60) return `${sec} sec geleden`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} min geleden`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 24) return `${hrs} uur geleden`;
+  const days = Math.floor(hrs / 24);
+  return `${days} dgn geleden`;
+}
+
+export function getHardwareTerminalConnectionStatus(
+  state?: HardwareTerminalState | null,
+  nowMs: number = Date.now()
+): HardwareTerminalConnectionStatus {
+  if (!state) {
+    return {
+      statusKind: 'missing',
+      online: false,
+      hasHeartbeat: false,
+      ageMs: null,
+      lastSeenLabel: 'Nooit',
+      fw: '',
+      ip: '',
+      nfcReady: null,
+      headline: 'Niet gevonden in Cloud',
+      detail: 'Controleer stroom, wifi en Terminal-ID op de Pico W.',
+    };
+  }
+
+  const fw = typeof state.picoFw === 'string' ? state.picoFw.trim() : '';
+  const ip = typeof state.picoIp === 'string' ? state.picoIp.trim() : '';
+  const nfcReady = typeof state.picoNfcReady === 'boolean' ? state.picoNfcReady : null;
+  const rawLastSeen = typeof state.picoLastSeen === 'string' ? state.picoLastSeen.trim() : '';
+  const parsedLastSeen = rawLastSeen ? Date.parse(rawLastSeen) : NaN;
+
+  if (!rawLastSeen || !Number.isFinite(parsedLastSeen)) {
+    return {
+      statusKind: 'no_heartbeat',
+      online: false,
+      hasHeartbeat: false,
+      ageMs: null,
+      lastSeenLabel: 'Geen hartslag',
+      fw,
+      ip,
+      nfcReady,
+      headline: 'Geen live hartslag',
+      detail: 'Apparaat staat mogelijk uit of draait nog firmware voor v3.6.',
+    };
+  }
+
+  const ageMs = Math.max(0, nowMs - parsedLastSeen);
+  const rel = formatRelativeDutchTime(ageMs);
+
+  if (ageMs <= HARDWARE_TERMINAL_HEARTBEAT_STALE_MS) {
+    return {
+      statusKind: 'online',
+      online: true,
+      hasHeartbeat: true,
+      ageMs,
+      lastSeenLabel: rel,
+      fw,
+      ip,
+      nfcReady,
+      headline: 'Online · Stroom & WiFi actief',
+      detail: `Hartslag ${rel}${fw ? ` · ${fw}` : ''}${ip ? ` · ${ip}` : ''}`,
+    };
+  }
+
+  return {
+    statusKind: 'offline_stale',
+    online: false,
+    hasHeartbeat: true,
+    ageMs,
+    lastSeenLabel: rel,
+    fw,
+    ip,
+    nfcReady,
+    headline: 'Offline · Geen stroom of WiFi',
+    detail: `Laatst online ${rel}. Controleer voeding of wifi.`,
+  };
 }
 
 export interface HardwareTerminalProfile {
@@ -463,6 +668,12 @@ export function isHardwareTerminalBusy(
 ): { busy: boolean; reason?: string } {
   if (!state || state.status === 'IDLE') return { busy: false };
 
+  // Als het apparaat aantoonbaar offline is (> 45s geen hartslag), is een oude actieve status niet meer live bezet
+  const conn = getHardwareTerminalConnectionStatus(state);
+  if (conn.statusKind === 'offline_stale') {
+    return { busy: false };
+  }
+
   const owner = extractTerminalLockOwner(state.reason);
   if (myClaimToken && owner && owner === myClaimToken) {
     return { busy: false };
@@ -547,6 +758,7 @@ export interface HardwareTerminalProbeResult {
   busyReason?: string;
   state: HardwareTerminalState | null;
   errorMessage?: string;
+  connection?: HardwareTerminalConnectionStatus;
 }
 
 export async function probeHardwareTerminal(
@@ -576,12 +788,14 @@ export async function probeHardwareTerminal(
         exists: false,
         busy: false,
         state: null,
+        connection: getHardwareTerminalConnectionStatus(null),
         errorMessage: `Pinapparaat "${safeId}" niet gevonden in Firebase Cloud. Controleer of het apparaat aan staat, wifi heeft en dezelfde Terminal-ID gebruikt.`
       };
     }
 
     const state = snap.data() as HardwareTerminalState;
     const busyCheck = isHardwareTerminalBusy(state, myClaimToken);
+    const connection = getHardwareTerminalConnectionStatus(state);
     return {
       terminalId: safeId,
       configured: true,
@@ -589,7 +803,8 @@ export async function probeHardwareTerminal(
       exists: true,
       busy: busyCheck.busy,
       busyReason: busyCheck.reason,
-      state
+      state,
+      connection,
     };
   } catch {
     return {
@@ -628,10 +843,14 @@ export async function setHardwareTerminalState(
   if (!safeId) return;
   const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
   try {
-    await setDoc(doc(db, HARDWARE_TERMINAL_COLLECTION, safeId), {
-      ...sanitizeForFirestore(payload),
-      updatedAt: payload.updatedAt || new Date().toISOString(),
-    });
+    await setDoc(
+      doc(db, HARDWARE_TERMINAL_COLLECTION, safeId),
+      {
+        ...sanitizeForFirestore(payload),
+        updatedAt: payload.updatedAt || new Date().toISOString(),
+      },
+      { merge: true }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -643,8 +862,8 @@ export async function claimHardwareTerminalPayMode(
   claimToken: string,
   usernameLabel?: string,
   terminalId: string = getActiveHardwareTerminalId(),
-  options?: { requireExisting?: boolean }
-): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean }> {
+  options?: { requireExisting?: boolean; allowOffline?: boolean }
+): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean; offline?: boolean }> {
   const numAmount = Number(amount);
   const numOrderNo = Number(orderNo);
   const safeAmount = Number.isFinite(numAmount) ? Math.max(0, Math.round(numAmount * 100) / 100) : 0;
@@ -667,33 +886,52 @@ export async function claimHardwareTerminalPayMode(
         return {
           acquired: false,
           notFound: true,
+          offline: false,
           busyMessage: `Pinapparaat "${safeId}" niet gevonden in Firebase Cloud. Controleer of het apparaat aan staat en dezelfde Terminal-ID gebruikt.`,
           isResultHold: false
         };
       }
 
       const current = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
+      if (current && !options?.allowOffline) {
+        const conn = getHardwareTerminalConnectionStatus(current);
+        if (conn.statusKind === 'offline_stale') {
+          return {
+            acquired: false,
+            notFound: false,
+            offline: true,
+            busyMessage: `Pinapparaat "${safeId}" is offline (geen stroom of WiFi · laatst actief ${conn.lastSeenLabel}). Zet het apparaat aan voordat je afrekent.`,
+            isResultHold: false
+          };
+        }
+      }
+
       const busyCheck = isHardwareTerminalBusy(current, safeToken);
       if (busyCheck.busy) {
         return {
           acquired: false,
           notFound: false,
+          offline: false,
           busyMessage: busyCheck.reason,
           isResultHold: current?.status === 'APPROVED' || current?.status === 'DECLINED' || current?.status === 'CHECK_RESULT'
         };
       }
 
-      tx.set(docRef, sanitizeForFirestore({
-        status: 'PAY' as HardwareTerminalStatus,
-        username: (usernameLabel || '').trim().slice(0, 100),
-        amount: safeAmount,
-        orderNo: safeOrderNo,
-        scannedUid: '',
-        enteredPin: '',
-        reason: `LOCK:${safeToken}`.slice(0, 128),
-        updatedAt: new Date().toISOString(),
-      }));
-      return { acquired: true, notFound: false, isResultHold: false };
+      tx.set(
+        docRef,
+        sanitizeForFirestore({
+          status: 'PAY' as HardwareTerminalStatus,
+          username: (usernameLabel || '').trim().slice(0, 100),
+          amount: safeAmount,
+          orderNo: safeOrderNo,
+          scannedUid: '',
+          enteredPin: '',
+          reason: `LOCK:${safeToken}`.slice(0, 128),
+          updatedAt: new Date().toISOString(),
+        }),
+        { merge: true }
+      );
+      return { acquired: true, notFound: false, offline: false, isResultHold: false };
     }, path);
 
   let attempt = await tryClaimOnce();
@@ -710,7 +948,8 @@ export async function claimHardwareTerminalPayMode(
   return {
     acquired: attempt.acquired,
     busyMessage: attempt.busyMessage,
-    notFound: attempt.notFound
+    notFound: attempt.notFound,
+    offline: attempt.offline,
   };
 }
 
@@ -718,8 +957,8 @@ export async function claimHardwareTerminalLinkMode(
   username: string,
   claimToken: string,
   terminalId: string = getActiveHardwareTerminalId(),
-  options?: { requireExisting?: boolean }
-): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean }> {
+  options?: { requireExisting?: boolean; allowOffline?: boolean }
+): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean; offline?: boolean }> {
   const safeToken = claimToken.trim().slice(0, 110);
   const safeId = normalizeHardwareTerminalId(terminalId);
   if (!safeId) {
@@ -738,33 +977,52 @@ export async function claimHardwareTerminalLinkMode(
         return {
           acquired: false,
           notFound: true,
+          offline: false,
           busyMessage: `Pinapparaat "${safeId}" niet gevonden in Firebase Cloud. Controleer of het apparaat aan staat en dezelfde Terminal-ID gebruikt.`,
           isResultHold: false
         };
       }
 
       const current = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
+      if (current && !options?.allowOffline) {
+        const conn = getHardwareTerminalConnectionStatus(current);
+        if (conn.statusKind === 'offline_stale') {
+          return {
+            acquired: false,
+            notFound: false,
+            offline: true,
+            busyMessage: `Pinapparaat "${safeId}" is offline (geen stroom of WiFi · laatst actief ${conn.lastSeenLabel}). Zet het apparaat eerst aan.`,
+            isResultHold: false
+          };
+        }
+      }
+
       const busyCheck = isHardwareTerminalBusy(current, safeToken);
       if (busyCheck.busy) {
         return {
           acquired: false,
           notFound: false,
+          offline: false,
           busyMessage: busyCheck.reason,
           isResultHold: current?.status === 'APPROVED' || current?.status === 'DECLINED' || current?.status === 'CHECK_RESULT'
         };
       }
 
-      tx.set(docRef, sanitizeForFirestore({
-        status: 'LINK' as HardwareTerminalStatus,
-        username: username.trim().slice(0, 100),
-        amount: 0,
-        orderNo: 0,
-        scannedUid: '',
-        enteredPin: '',
-        reason: `LOCK:${safeToken}`.slice(0, 128),
-        updatedAt: new Date().toISOString(),
-      }));
-      return { acquired: true, notFound: false, isResultHold: false };
+      tx.set(
+        docRef,
+        sanitizeForFirestore({
+          status: 'LINK' as HardwareTerminalStatus,
+          username: username.trim().slice(0, 100),
+          amount: 0,
+          orderNo: 0,
+          scannedUid: '',
+          enteredPin: '',
+          reason: `LOCK:${safeToken}`.slice(0, 128),
+          updatedAt: new Date().toISOString(),
+        }),
+        { merge: true }
+      );
+      return { acquired: true, notFound: false, offline: false, isResultHold: false };
     }, path);
 
   let attempt = await tryClaimOnce();
@@ -780,7 +1038,8 @@ export async function claimHardwareTerminalLinkMode(
   return {
     acquired: attempt.acquired,
     busyMessage: attempt.busyMessage,
-    notFound: attempt.notFound
+    notFound: attempt.notFound,
+    offline: attempt.offline,
   };
 }
 
@@ -807,18 +1066,102 @@ export async function releaseHardwareTerminalIfOwned(
       current.status !== 'DECLINED' &&
       current.status !== 'CHECK_RESULT'
     ) {
-      tx.set(docRef, sanitizeForFirestore({
-        status: 'IDLE' as HardwareTerminalStatus,
-        username: '',
-        amount: 0,
-        orderNo: 0,
-        scannedUid: '',
-        enteredPin: '',
-        reason: '',
-        updatedAt: new Date().toISOString(),
-      }));
+      tx.set(
+        docRef,
+        sanitizeForFirestore({
+          status: 'IDLE' as HardwareTerminalStatus,
+          username: '',
+          amount: 0,
+          orderNo: 0,
+          scannedUid: '',
+          enteredPin: '',
+          reason: '',
+          updatedAt: new Date().toISOString(),
+        }),
+        { merge: true }
+      );
     }
   }, path);
+}
+
+export async function saveHardwareTerminalConfig(
+  terminalId: string,
+  partial: Partial<HardwareTerminalConfig>
+): Promise<void> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) return;
+  const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);
+  const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
+
+  const cleanPayload: Record<string, unknown> = {};
+  if (partial.customLine1 !== undefined) cleanPayload.customLine1 = String(partial.customLine1).slice(0, 32);
+  if (partial.customLine2 !== undefined) cleanPayload.customLine2 = String(partial.customLine2).slice(0, 32);
+  if (partial.tempLine1 !== undefined) cleanPayload.tempLine1 = String(partial.tempLine1).slice(0, 32);
+  if (partial.tempLine2 !== undefined) cleanPayload.tempLine2 = String(partial.tempLine2).slice(0, 32);
+  if (partial.tempDurationSec !== undefined) {
+    const num = Number(partial.tempDurationSec);
+    cleanPayload.tempDurationSec = Number.isFinite(num) ? Math.max(0, Math.min(86400, Math.floor(num))) : 0;
+  }
+  if (partial.tempMsgId !== undefined) cleanPayload.tempMsgId = String(partial.tempMsgId).slice(0, 64);
+  if (partial.nfcEnabled !== undefined) cleanPayload.nfcEnabled = Boolean(partial.nfcEnabled);
+  if (partial.keypadEnabled !== undefined) cleanPayload.keypadEnabled = Boolean(partial.keypadEnabled);
+  if (partial.backlightEnabled !== undefined) cleanPayload.backlightEnabled = Boolean(partial.backlightEnabled);
+
+  const validActionOrDefault = (val: unknown, fallback: HardwareTerminalKeyAction): HardwareTerminalKeyAction => {
+    if (typeof val === 'string' && TERMINAL_KEY_ACTION_OPTIONS.some((o) => o.value === val)) {
+      return val as HardwareTerminalKeyAction;
+    }
+    return fallback;
+  };
+  if (partial.keyActionA !== undefined) cleanPayload.keyActionA = validActionOrDefault(partial.keyActionA, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionA);
+  if (partial.keyActionB !== undefined) cleanPayload.keyActionB = validActionOrDefault(partial.keyActionB, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionB);
+  if (partial.keyActionC !== undefined) cleanPayload.keyActionC = validActionOrDefault(partial.keyActionC, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionC);
+  if (partial.keyActionD !== undefined) cleanPayload.keyActionD = validActionOrDefault(partial.keyActionD, DEFAULT_TERMINAL_KEY_ACTIONS.keyActionD);
+
+  if (Object.keys(cleanPayload).length === 0) return;
+
+  await fsRunTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists()) {
+      tx.set(docRef, sanitizeForFirestore({
+        status: 'IDLE' as HardwareTerminalStatus,
+        updatedAt: new Date().toISOString(),
+        ...cleanPayload,
+      }));
+    } else {
+      tx.set(docRef, sanitizeForFirestore(cleanPayload), { merge: true });
+    }
+  }, path);
+}
+
+export async function sendTemporaryTerminalMessage(
+  terminalId: string,
+  line1: string,
+  line2: string = '',
+  durationSec: number = 30
+): Promise<string> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) return '';
+  const msgId = `tm_${Date.now()}`;
+  const cleanDur = Number.isFinite(Number(durationSec)) ? Math.max(0, Math.min(86400, Math.floor(Number(durationSec)))) : 30;
+  await saveHardwareTerminalConfig(safeId, {
+    tempLine1: String(line1 || '').slice(0, 32),
+    tempLine2: String(line2 || '').slice(0, 32),
+    tempDurationSec: cleanDur,
+    tempMsgId: msgId,
+  });
+  return msgId;
+}
+
+export async function clearTemporaryTerminalMessage(terminalId: string): Promise<void> {
+  const safeId = normalizeHardwareTerminalId(terminalId);
+  if (!safeId) return;
+  await saveHardwareTerminalConfig(safeId, {
+    tempLine1: '',
+    tempLine2: '',
+    tempDurationSec: 0,
+    tempMsgId: '',
+  });
 }
 
 export async function setHardwareTerminalLinkMode(

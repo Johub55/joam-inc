@@ -226,7 +226,7 @@
     },
     "HardwareTerminal": {
       "title": "HardwareTerminal",
-      "description": "Realtime state relay between WerkPay POS web app and Raspberry Pi Pico W hardware pinpad",
+      "description": "Realtime state relay, heartbeat telemetry and customization settings between WerkPay POS web app and Raspberry Pi Pico W hardware pinpad",
       "type": "object",
       "properties": {
         "status": {
@@ -240,7 +240,40 @@
         "scannedUid": { "type": "string", "maxLength": 64 },
         "enteredPin": { "type": "string", "maxLength": 16 },
         "reason": { "type": "string", "maxLength": 128 },
-        "updatedAt": { "type": "string", "maxLength": 64 }
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "picoLastSeen": { "type": "string", "maxLength": 64 },
+        "picoFw": { "type": "string", "maxLength": 32 },
+        "picoIp": { "type": "string", "maxLength": 64 },
+        "picoNfcReady": { "type": "boolean" },
+        "customLine1": { "type": "string", "maxLength": 32 },
+        "customLine2": { "type": "string", "maxLength": 32 },
+        "tempLine1": { "type": "string", "maxLength": 32 },
+        "tempLine2": { "type": "string", "maxLength": 32 },
+        "tempDurationSec": { "type": "number" },
+        "tempMsgId": { "type": "string", "maxLength": 64 },
+        "nfcEnabled": { "type": "boolean" },
+        "keypadEnabled": { "type": "boolean" },
+        "backlightEnabled": { "type": "boolean" },
+        "keyActionA": {
+          "type": "string",
+          "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
+          "maxLength": 32
+        },
+        "keyActionB": {
+          "type": "string",
+          "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
+          "maxLength": 32
+        },
+        "keyActionC": {
+          "type": "string",
+          "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
+          "maxLength": 32
+        },
+        "keyActionD": {
+          "type": "string",
+          "enum": ["cancel", "balance_check", "receipt", "clear", "confirm", "wifi_info", "backlight", "beep", "custom_msg", "none"],
+          "maxLength": 32
+        }
       },
       "required": ["status", "updatedAt"]
     }
