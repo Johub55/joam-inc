@@ -287,10 +287,15 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   const [typedCoupon, setTypedCoupon] = useState<string>('');
   const [couponFeedback, setCouponFeedback] = useState<string>('');
 
-  // Categories list
+  // Categories list (put Voordeelmenu's right after Alles when present)
   const categories = useMemo(() => {
-    const cats = ['Alles', ...Array.from(new Set(displayProducts.map(p => p.cat)))];
-    return cats;
+    const rawCats = Array.from(new Set(displayProducts.map(p => p.cat)));
+    const sortedCats = rawCats.sort((a, b) => {
+      if (a === "Voordeelmenu's") return -1;
+      if (b === "Voordeelmenu's") return 1;
+      return 0;
+    });
+    return ['Alles', ...sortedCats];
   }, [displayProducts]);
 
   // Filtered products: when searching in standard mode, search across BOTH Werkdonalds & De Koekploeg
@@ -1177,7 +1182,29 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
 
             {/* Modal Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-              
+              {selectedProduct.cat === "Voordeelmenu's" && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-emerald-300 text-xs">
+                      Samengesteld Voordeelmenu
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Stel hieronder alle onderdelen van je voordeelmenu samen.
+                    </p>
+                  </div>
+                  {selectedProduct.onSale && selectedProduct.salePrice > 0 && selectedProduct.price > selectedProduct.salePrice && (
+                    <div className="text-right shrink-0">
+                      <div className="text-[10px] text-slate-400 line-through font-mono">
+                        {euro(selectedProduct.price)}
+                      </div>
+                      <div className="text-xs font-black text-emerald-300 font-mono">
+                        Voordeel -{euro(selectedProduct.price - selectedProduct.salePrice)}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Menu Size Selection (if Burger or Nuggets) */}
               {(selectedProduct.cat === 'Burgers & Wraps' || selectedProduct.cat === 'Chicken & Snacks') && (
                 <div>

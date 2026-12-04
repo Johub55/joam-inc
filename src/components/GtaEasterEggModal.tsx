@@ -27,9 +27,14 @@ import {
   Flame,
   Wrench,
   Compass,
+  KeyRound,
+  Sparkles,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { AudioFX } from '../services/audio';
 import {
+  ALL_VEHICLES,
   BUILDINGS,
   GtaCameraMode,
   GtaGameState,
@@ -40,6 +45,7 @@ import {
   MAP_HEIGHT,
   MAP_WIDTH,
   ROADS,
+  SECRET_VEHICLES,
   TARGET_NAMES,
   VEHICLES,
   WEAPONS,
@@ -199,6 +205,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
   // Game Flow & Settings
   const [gameState, setGameState] = useState<GtaGameState>('TITLE_MENU');
+  const [titleTab, setTitleTab] = useState<'garage' | 'secrets'>('garage');
   const [selectedVehicleId, setSelectedVehicleId] = useState<GtaVehicleId>('bezorgbus');
   const [timeOfDay, setTimeOfDay] = useState<GtaTimeOfDay>('day');
   const [weather, setWeather] = useState<GtaWeather>('clear');
@@ -207,11 +214,23 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
   const [showTouchControls, setShowTouchControls] = useState<boolean>(false);
   const [runId, setRunId] = useState<number>(0);
 
-  // Live HUD State
-  const [score, setScore] = useState<number>(0);
+  // Persistent High Score & Secret Vehicles
   const [highScore, setHighScore] = useState<number>(() => {
     return parseInt(localStorage.getItem('wd_gta_high_score') || '0', 10);
   });
+  const [unlockedSecrets, setUnlockedSecrets] = useState<GtaVehicleId[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('wd_gta_secret_vehicles') || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+  const [secretCodeInput, setSecretCodeInput] = useState<string>('');
+  const [secretFeedback, setSecretFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Live HUD State
+  const [score, setScore] = useState<number>(0);
   const [wantedLevel, setWantedLevel] = useState<number>(1);
   const [escapeProgress, setEscapeProgress] = useState<number>(0);
   const [isSpotted, setIsSpotted] = useState<boolean>(false);
@@ -395,11 +414,58 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     } catch {}
   }, [getAudioCtx]);
 
+  const handleRedeemSecretCode = useCallback(
+    (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      const cleaned = secretCodeInput.trim().toUpperCase();
+      if (!cleaned) return;
+
+      const matchedVehicle = SECRET_VEHICLES.find((v) => v.secretCode === cleaned);
+      if (matchedVehicle) {
+        if (unlockedSecrets.includes(matchedVehicle.id)) {
+          setSelectedVehicleId(matchedVehicle.id);
+          setSecretFeedback({
+            ok: true,
+            text: `${matchedVehicle.name} was al ontgrendeld en is nu geselecteerd!`,
+          });
+          setSecretCodeInput('');
+          return;
+        }
+        const nextUnlocked = [...unlockedSecrets, matchedVehicle.id];
+        setUnlockedSecrets(nextUnlocked);
+        localStorage.setItem('wd_gta_secret_vehicles', JSON.stringify(nextUnlocked));
+        setSelectedVehicleId(matchedVehicle.id);
+        setSecretFeedback({
+          ok: true,
+          text: `GEHEIM VOERTUIG ONTGRENDELD: ${matchedVehicle.name}!`,
+        });
+        setSecretCodeInput('');
+        if (!isMutedRef.current) {
+          try {
+            AudioFX.success();
+          } catch {}
+        }
+        return;
+      }
+
+      setSecretFeedback({
+        ok: false,
+        text: `Onbekende geheime code "${cleaned}". Probeer een andere code!`,
+      });
+      playRetroTone(180, 'sawtooth', 0.14, 0.1);
+    },
+    [secretCodeInput, unlockedSecrets, playRetroTone]
+  );
+
   const startNewRun = useCallback(
     (vehicleId: GtaVehicleId = selectedVehicleId) => {
-      const spec = VEHICLES.find((v) => v.id === vehicleId) || VEHICLES[0];
-      setHealth(spec.maxHealth);
-      setMaxHealth(spec.maxHealth);
+      const spec = ALL_VEHICLES.find((v) => v.id === vehicleId) || VEHICLES[0];
+      const startMaxHp = spec.maxHealth;
+      const startShotgun = 16;
+      const startBazooka = 4 + (spec.bonusRocketAmmo || 0);
+
+      setHealth(startMaxHp);
+      setMaxHealth(startMaxHp);
       setLives(spec.lives);
       setNitro(100);
       setScore(0);
@@ -410,8 +476,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       setCombo(1);
       setActiveWeapon('pistol');
       activeWeaponRef.current = 'pistol';
-      setShotgunAmmo(16);
-      setBazookaAmmo(4);
+      setShotgunAmmo(startShotgun);
+      setBazookaAmmo(startBazooka);
       setHasClaimedReward(false);
       setClaimStatus('');
       setStatusMsg('Rijd naar de groene bezorgzone en breek de zichtlijn om politie af te schudden!');
@@ -431,6 +497,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
   useEffect(() => {
     if (!isOpen) return;
     const onGlobalKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.code === 'Escape') {
         e.preventDefault();
         if (gameStateRef.current === 'PLAYING') {
@@ -460,7 +528,10 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const vehicleSpec = VEHICLES.find((v) => v.id === selectedVehicleId) || VEHICLES[0];
+    const vehicleSpec = ALL_VEHICLES.find((v) => v.id === selectedVehicleId) || VEHICLES[0];
+    const effectiveMaxHealth = vehicleSpec.maxHealth;
+    const effectiveRamMult = vehicleSpec.ramMultiplier;
+    const stealthSightScale = vehicleSpec.stealthFactor ?? 1;
 
     let animationFrameId = 0;
     let lastFrameTime = performance.now();
@@ -468,13 +539,13 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
     let localScore = 0;
     let localDelivered = 0;
-    let localHealth = vehicleSpec.maxHealth;
+    let localHealth = effectiveMaxHealth;
     let localNitro = 100;
     let localWanted = 1;
     let localCombo = 1;
     let localLives = vehicleSpec.lives;
     let localShotgunAmmo = 16;
-    let localBazookaAmmo = 4;
+    let localBazookaAmmo = 4 + (vehicleSpec.bonusRocketAmmo || 0);
     let screenShake = 0;
     let invulnerableTimer = 0;
     let shootCooldown = 0;
@@ -497,8 +568,18 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       friction: 0.945,
       rotSpeed: vehicleSpec.rotSpeed,
       driftGrip: vehicleSpec.driftGrip,
-      width: vehicleSpec.id === 'pantser' ? 28 : 24,
-      height: vehicleSpec.id === 'pantser' ? 46 : 42,
+      width: vehicleSpec.id === 'megatank' ? 32 : vehicleSpec.id === 'pantser' ? 28 : 24,
+      height: vehicleSpec.id === 'megatank' ? 48 : vehicleSpec.id === 'pantser' ? 46 : 42,
+    };
+
+    const addArcadeEarnings = (amount: number) => {
+      localScore += amount;
+      setScore(localScore);
+      if (localScore > highScoreRef.current) {
+        highScoreRef.current = localScore;
+        setHighScore(localScore);
+        localStorage.setItem('wd_gta_high_score', String(localScore));
+      }
     };
 
     const keys: Record<string, boolean> = {};
@@ -606,7 +687,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         id: 1,
         x: 420,
         y: 380,
-        speed: 2.35,
+        speed: 3.65,
         angle: 0,
         health: 100,
         maxHealth: 100,
@@ -629,7 +710,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       angle: 0,
       health: 260,
       maxHealth: 260,
-      shootCooldown: 90,
+      shootCooldown: 70,
       respawnTimer: 0,
     };
 
@@ -637,7 +718,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       let nx = 420;
       let ny = 380;
       for (let attempt = 0; attempt < 24; attempt++) {
-        const dist = 700 + Math.random() * 180;
+        const dist = 560 + Math.random() * 140;
         const angle = Math.random() * Math.PI * 2;
         const cx = wrapCoord(player.x + Math.cos(angle) * dist, MAP_WIDTH);
         const cy = wrapCoord(player.y + Math.sin(angle) * dist, MAP_HEIGHT);
@@ -652,7 +733,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       cop.health = cop.maxHealth;
       cop.active = true;
       cop.respawnTimer = 0;
-      cop.shootCooldown = 110;
+      cop.shootCooldown = 95;
       cop.searchTimer = 0;
       cop.stunTimer = 0;
       cop.ramCooldown = 0;
@@ -807,6 +888,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       const bx = wrapCoord(player.x + Math.cos(aimAngle) * 24, MAP_WIDTH);
       const by = wrapCoord(player.y + Math.sin(aimAngle) * 24, MAP_HEIGHT);
 
+      const scaledDamage = spec.damage;
       if (chosen === 'shotgun') {
         localShotgunAmmo = Math.max(0, localShotgunAmmo - 1);
         setShotgunAmmo(localShotgunAmmo);
@@ -818,7 +900,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             vx: Math.cos(a) * spec.speed,
             vy: Math.sin(a) * spec.speed,
             life: 40,
-            damage: spec.damage,
+            damage: scaledDamage,
           });
         });
       } else if (chosen === 'bazooka') {
@@ -830,7 +912,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           vx: Math.cos(aimAngle) * spec.speed,
           vy: Math.sin(aimAngle) * spec.speed,
           life: 70,
-          damage: spec.damage,
+          damage: scaledDamage,
           isRocket: true,
         });
         screenShake = Math.max(screenShake, 4);
@@ -841,7 +923,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           vx: Math.cos(aimAngle) * spec.speed,
           vy: Math.sin(aimAngle) * spec.speed,
           life: 55,
-          damage: spec.damage,
+          damage: scaledDamage,
         });
       }
 
@@ -907,16 +989,10 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       addFloatingText(cop.x, cop.y - 16, `-${dmg} HP`, '#fcd34d');
       if (cop.health <= 0 && cop.active) {
         cop.active = false;
-        cop.respawnTimer = 340;
+        cop.respawnTimer = 210;
         playExplosionSound();
         const bounty = cop.tier === 'swat' ? 400 : cop.tier === 'interceptor' ? 300 : 250;
-        localScore += bounty;
-        setScore(localScore);
-        if (localScore > highScoreRef.current) {
-          highScoreRef.current = localScore;
-          setHighScore(localScore);
-          localStorage.setItem('wd_gta_high_score', String(localScore));
-        }
+        addArcadeEarnings(bounty);
         addFloatingText(cop.x, cop.y, `UITGESCHAKELD! +€${bounty}`, '#34d399');
         setStatusMsg(`Politie uitgeschakeld! +€ ${bounty},00 bonus!`);
         spawnExplosion(cop.x, cop.y, 26, 1.15);
@@ -944,7 +1020,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         );
         if (dh < 105) {
           heli.health -= 110;
-          addFloatingText(heli.x, heli.y - 20, '-110 HP HELI', '#fbbf24');
+          addFloatingText(heli.x, heli.y - 20, `-110 HP HELI`, '#fbbf24');
         }
       }
     };
@@ -964,7 +1040,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           if (localLives > 1) {
             localLives -= 1;
             setLives(localLives);
-            localHealth = vehicleSpec.maxHealth;
+            localHealth = effectiveMaxHealth;
             setHealth(localHealth);
             invulnerableTimer = 120;
             playExplosionSound();
@@ -1038,20 +1114,27 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
               vy: Math.cos(player.angle) * 2.5 + (Math.random() - 0.5) * 1.5,
               life: 1,
               maxLife: 0.35,
-              color: Math.random() > 0.35 ? '#38bdf8' : '#0284c7',
+              color:
+                vehicleSpec.id === 'frikandel'
+                  ? '#fbbf24'
+                  : vehicleSpec.id === 'interceptor_vip'
+                  ? '#34d399'
+                  : Math.random() > 0.35
+                  ? '#38bdf8'
+                  : '#0284c7',
               size: 4 + Math.random() * 4,
             });
           } else if (localNitro < 100) {
-            localNitro = Math.min(100, localNitro + 0.08 * dt);
+            localNitro = Math.min(100, localNitro + 0.09 * dt);
           }
 
-          // Driving Physics with crisp low-speed turning & rain drift
+          // Driving Physics with responsive turning, standstill pivot & power-slide cornering
           const isAccelerating = isKey('KeyW') || isKey('ArrowUp');
           const isBraking = isKey('KeyS') || isKey('ArrowDown');
           if (isAccelerating) {
             player.speed = Math.min(player.speed + effectiveAccel * dt, effectiveMaxSpeed);
           } else if (isBraking) {
-            player.speed = Math.max(player.speed - effectiveAccel * 1.1 * dt, -effectiveMaxSpeed * 0.55);
+            player.speed = Math.max(player.speed - effectiveAccel * 1.15 * dt, -effectiveMaxSpeed * 0.55);
           } else {
             player.speed *= Math.pow(player.friction, dt);
             if (Math.abs(player.speed) < 0.03) player.speed = 0;
@@ -1060,22 +1143,31 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           const turnLeft = isKey('KeyA') || isKey('ArrowLeft');
           const turnRight = isKey('KeyD') || isKey('ArrowRight');
           const isTurning = turnLeft || turnRight;
-          const steerFactor =
-            Math.abs(player.speed) > 0.25
-              ? Math.sign(player.speed) * Math.max(0.35, Math.min(1.0, Math.abs(player.speed) / 2.2))
-              : 0;
+          const handbrakeSlide = isBraking && player.speed > 1.8 && isTurning;
+
+          let steerFactor = 0;
+          if (Math.abs(player.speed) < 0.15) {
+            steerFactor = 0.42; // Gentle pivot from standstill
+          } else if (player.speed > 0) {
+            steerFactor = Math.max(0.55, Math.min(1.08, 0.5 + Math.abs(player.speed) / 3.4));
+            if (handbrakeSlide) steerFactor *= 1.24;
+          } else {
+            steerFactor = -Math.max(0.45, Math.min(0.8, Math.abs(player.speed) / 2.4));
+          }
+
           if (turnLeft) player.angle -= player.rotSpeed * steerFactor * dt;
           if (turnRight) player.angle += player.rotSpeed * steerFactor * dt;
 
-          // Lateral drift blending (slightly looser in rain!)
+          // Lateral drift blending (responsive grip + crisp corner slides)
           const targetVx = Math.sin(player.angle) * player.speed;
           const targetVy = -Math.cos(player.angle) * player.speed;
-          const grip = weatherRef.current === 'rain' ? player.driftGrip * 0.88 : player.driftGrip;
+          let grip = weatherRef.current === 'rain' ? player.driftGrip * 0.88 : player.driftGrip;
+          if (handbrakeSlide) grip *= 0.86;
           const blend = 1 - Math.pow(1 - grip, dt);
           player.vx += (targetVx - player.vx) * blend;
           player.vy += (targetVy - player.vy) * blend;
 
-          if (Math.abs(player.speed) > 2.9 && isTurning) {
+          if ((Math.abs(player.speed) > 2.9 || handbrakeSlide) && isTurning) {
             if (skidMarks.length > 140) skidMarks.shift();
             skidMarks.push({
               x: player.x,
@@ -1088,10 +1180,10 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           player.x = wrapCoord(player.x + player.vx * dt, MAP_WIDTH);
           player.y = wrapCoord(player.y + player.vy * dt, MAP_HEIGHT);
 
-          // Smooth camera chase rotation so W always drives upward on screen
+          // Snappy camera chase rotation so W always points straight ahead with zero lag
           const targetCamAngle = cameraModeRef.current === 'rotate' ? player.angle : 0;
           const camDiff = normalizeAngleDelta(targetCamAngle - camAngle);
-          camAngle += camDiff * (1 - Math.pow(0.8, dt));
+          camAngle += camDiff * (1 - Math.pow(0.58, dt));
 
           // Building Collisions
           BUILDINGS.forEach((b) => {
@@ -1103,7 +1195,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             ) {
               if (Math.abs(player.speed) > 2.2 && invulnerableTimer <= 0) {
                 playRetroTone(140, 'sawtooth', 0.2, 0.14);
-                const wallDmg = Math.max(4, Math.round(10 / vehicleSpec.ramMultiplier));
+                const wallDmg = Math.max(3, Math.round(10 / effectiveRamMult));
                 localHealth = Math.max(0, localHealth - wallDmg);
                 setHealth(localHealth);
                 screenShake = 7;
@@ -1183,14 +1275,14 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
               id: Date.now() + Math.random(),
               x: 420,
               y: 380,
-              speed: tier === 'interceptor' ? 2.9 : tier === 'swat' ? 2.2 : 2.35,
+              speed: tier === 'interceptor' ? 4.45 : tier === 'swat' ? 3.35 : 3.65,
               angle: 0,
-              health: tier === 'swat' ? 180 : 100,
-              maxHealth: tier === 'swat' ? 180 : 100,
+              health: tier === 'swat' ? 185 : 105,
+              maxHealth: tier === 'swat' ? 185 : 105,
               active: true,
               respawnTimer: 0,
               tier,
-              shootCooldown: 110,
+              shootCooldown: 95,
               lastSeenX: player.x,
               lastSeenY: player.y,
               searchTimer: 0,
@@ -1208,8 +1300,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           if (localWanted >= 5 && !heli.active && heli.respawnTimer <= 0) {
             heli.active = true;
             heli.health = heli.maxHealth;
-            heli.x = wrapCoord(player.x + 640, MAP_WIDTH);
-            heli.y = wrapCoord(player.y - 440, MAP_HEIGHT);
+            heli.x = wrapCoord(player.x + 620, MAP_WIDTH);
+            heli.y = wrapCoord(player.y - 420, MAP_HEIGHT);
             setStatusMsg('WAARSCHUWING: Politiehelikopter in de lucht (5 sterren)!');
           } else if (localWanted < 5 && heli.active) {
             heli.active = false;
@@ -1222,42 +1314,41 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             const hdx = getWrappedDelta(heli.x, player.x, MAP_WIDTH);
             const hdy = getWrappedDelta(heli.y, player.y, MAP_HEIGHT);
             const hDist = Math.hypot(hdx, hdy) || 1;
-            if (hDist < 420) {
+            if (hDist < 520 * stealthSightScale) {
               playerSpottedThisFrame = true;
             }
-            const targetOrbitX = (hdx / hDist) * 2.15 - (hdy / hDist) * 1.4;
-            const targetOrbitY = (hdy / hDist) * 2.15 + (hdx / hDist) * 1.4;
+            const targetOrbitX = (hdx / hDist) * 2.8 - (hdy / hDist) * 1.5;
+            const targetOrbitY = (hdy / hDist) * 2.8 + (hdx / hDist) * 1.5;
             heli.x = wrapCoord(heli.x + targetOrbitX * dt, MAP_WIDTH);
             heli.y = wrapCoord(heli.y + targetOrbitY * dt, MAP_HEIGHT);
             heli.angle = Math.atan2(hdy, hdx) + Math.PI / 2;
 
             heli.shootCooldown -= dt;
-            if (heli.shootCooldown <= 0 && hDist < 360) {
-              heli.shootCooldown = 85;
+            if (heli.shootCooldown <= 0 && hDist < 400) {
+              heli.shootCooldown = 62;
               const aim = Math.atan2(hdy, hdx);
               bullets.push({
                 x: heli.x,
                 y: heli.y,
-                vx: Math.cos(aim) * 6.2,
-                vy: Math.sin(aim) * 6.2,
-                life: 65,
-                damage: 7,
+                vx: Math.cos(aim) * 6.8,
+                vy: Math.sin(aim) * 6.8,
+                life: 68,
+                damage: 9,
                 fromCop: true,
               });
             }
             if (heli.health <= 0) {
               heli.active = false;
-              heli.respawnTimer = 540;
+              heli.respawnTimer = 460;
               playExplosionSound();
               spawnExplosion(heli.x, heli.y, 40, 1.5);
-              localScore += 500;
-              setScore(localScore);
+              addArcadeEarnings(500);
               addFloatingText(heli.x, heli.y, 'HELIKOPTER NEER! +€500', '#34d399');
               setStatusMsg('Helikopter neergehaald! +€ 500,00 bonus!');
             }
           }
 
-          // Update Cops with Line-of-Sight, Last-Known Position, Smooth Steering & Fair Ram Cooldown
+          // Update Cops with Goldilocks Speed, Corner Search Memory & Fair Ramming
           cops.forEach((cop) => {
             if (!cop.active) {
               cop.respawnTimer -= dt;
@@ -1274,21 +1365,23 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             const cdy = getWrappedDelta(cop.y, player.y, MAP_HEIGHT);
             const distToPlayer = Math.hypot(cdx, cdy) || 1;
 
-            let moveSpeed = cop.speed;
+            let moveSpeed = cop.speed + Math.max(0, localWanted - 1) * 0.14;
             if (localWanted === 0) {
               // Passive patrol: gentle wandering, no pursuit
-              moveSpeed = 1.4;
+              moveSpeed = 1.6;
               cop.angle += Math.sin(now / 1500 + cop.id) * 0.014 * dt;
               cop.searchTimer = 0;
             } else {
+              const sightDist = 560 * stealthSightScale;
+              const closeSense = 175 * stealthSightScale;
               const canSeePlayer =
-                distToPlayer < 130 ||
-                (distToPlayer < 430 && hasLineOfSight(cop.x, cop.y, player.x, player.y, 430));
+                distToPlayer < closeSense ||
+                (distToPlayer < sightDist && hasLineOfSight(cop.x, cop.y, player.x, player.y, sightDist));
 
               if (canSeePlayer) {
                 cop.lastSeenX = player.x;
                 cop.lastSeenY = player.y;
-                cop.searchTimer = 170;
+                cop.searchTimer = 280;
                 playerSpottedThisFrame = true;
               } else if (cop.searchTimer > 0) {
                 cop.searchTimer = Math.max(0, cop.searchTimer - dt);
@@ -1306,16 +1399,13 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
                 if (targetDist > 18) {
                   const desiredAngle = Math.atan2(tdy, tdx) + Math.PI / 2;
                   const turnDiff = normalizeAngleDelta(desiredAngle - cop.angle);
-                  const maxTurn = 0.078 * dt;
+                  const maxTurn = 0.115 * dt;
                   cop.angle += Math.max(-maxTurn, Math.min(maxTurn, turnDiff));
                 }
-                if (!canSeePlayer) {
-                  moveSpeed *= 0.85;
-                }
               } else {
-                // Lost trail: patrol slower while player escapes
-                moveSpeed *= 0.55;
-                cop.angle += Math.sin(now / 1100 + cop.id) * 0.02 * dt;
+                // Lost trail: sweep area while escape bar ticks up
+                moveSpeed *= 0.62;
+                cop.angle += Math.sin(now / 950 + cop.id) * 0.024 * dt;
               }
             }
 
@@ -1333,7 +1423,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             } else if (localWanted === 0) {
               cop.angle += Math.PI * 0.5;
             } else {
-              cop.y = wrapCoord(cop.y + (cdy >= 0 ? 1 : -1) * moveSpeed * 0.7 * dt, MAP_HEIGHT);
+              cop.y = wrapCoord(cop.y + (cdy >= 0 ? 1 : -1) * moveSpeed * 0.78 * dt, MAP_HEIGHT);
             }
 
             if (!blockedY) {
@@ -1341,37 +1431,37 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             } else if (localWanted === 0) {
               cop.angle += Math.PI * 0.5;
             } else if (!blockedX) {
-              cop.x = wrapCoord(cop.x + (cdx >= 0 ? 1 : -1) * moveSpeed * 0.7 * dt, MAP_WIDTH);
+              cop.x = wrapCoord(cop.x + (cdx >= 0 ? 1 : -1) * moveSpeed * 0.78 * dt, MAP_WIDTH);
             }
 
-            // Interceptor & SWAT shoot only when they actually have clear line of sight
-            if (
-              localWanted >= 3 &&
-              (cop.tier === 'interceptor' || cop.tier === 'swat') &&
-              cop.stunTimer <= 0
-            ) {
+            // Cops shoot when in clear line of sight (cruisers at 2★+, interceptors/SWAT faster)
+            const canCopShoot =
+              localWanted >= 2 &&
+              (localWanted >= 3 || cop.tier !== 'cruiser' || localWanted === 2) &&
+              cop.stunTimer <= 0;
+            if (canCopShoot) {
               cop.shootCooldown -= dt;
               if (
                 cop.shootCooldown <= 0 &&
-                distToPlayer < 280 &&
-                distToPlayer > 60 &&
-                hasLineOfSight(cop.x, cop.y, player.x, player.y, 280)
+                distToPlayer < 320 &&
+                distToPlayer > 55 &&
+                hasLineOfSight(cop.x, cop.y, player.x, player.y, 320)
               ) {
-                cop.shootCooldown = cop.tier === 'swat' ? 95 : 135;
+                cop.shootCooldown = cop.tier === 'swat' ? 65 : cop.tier === 'interceptor' ? 85 : 130;
                 const aim = Math.atan2(cdy, cdx);
                 bullets.push({
                   x: cop.x,
                   y: cop.y,
-                  vx: Math.cos(aim) * 5.8,
-                  vy: Math.sin(aim) * 5.8,
-                  life: 52,
-                  damage: 6,
+                  vx: Math.cos(aim) * 6.3,
+                  vy: Math.sin(aim) * 6.3,
+                  life: 56,
+                  damage: cop.tier === 'swat' ? 11 : cop.tier === 'interceptor' ? 9 : 7,
                   fromCop: true,
                 });
               }
             }
 
-            // Fair Cop Ram Collision (cooldown prevents stunlock, keeps player drive momentum!)
+            // Fair Cop Ram Collision (impactful without infinite stunlock)
             if (
               distToPlayer < 28 &&
               cop.ramCooldown <= 0 &&
@@ -1385,31 +1475,29 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
                 addFloatingText(player.x, player.y - 34, 'POLITIE AANGEREDEN! 1★', '#fbbf24');
               }
 
-              cop.ramCooldown = 55;
-              cop.stunTimer = 42;
-              invulnerableTimer = 26;
+              cop.ramCooldown = 38;
+              cop.stunTimer = 24;
+              invulnerableTimer = 18;
               playRetroTone(105, 'sawtooth', 0.25, 0.18);
 
               const playerSpeedRatio = Math.abs(player.speed) / player.maxSpeed;
-              // Armored truck or Nitro ram deals strong damage back to cop!
-              if ((vehicleSpec.ramMultiplier > 1.4 || nitroActive) && playerSpeedRatio > 0.5) {
-                damageCop(cop, Math.round(45 * vehicleSpec.ramMultiplier));
+              // Armored truck, Megatank or Nitro ram deals strong damage back to cop!
+              if ((effectiveRamMult > 1.4 || nitroActive) && playerSpeedRatio > 0.45) {
+                damageCop(cop, Math.round(45 * effectiveRamMult));
               }
 
+              const baseRamDmg = cop.tier === 'swat' ? 19 : cop.tier === 'interceptor' ? 15 : 13;
               const takenDmg = nitroActive
-                ? Math.max(2, Math.round(5 / vehicleSpec.ramMultiplier))
-                : Math.max(
-                    4,
-                    Math.round((cop.tier === 'swat' ? 15 : 11) / vehicleSpec.ramMultiplier)
-                  );
+                ? Math.max(2, Math.round((baseRamDmg * 0.45) / effectiveRamMult))
+                : Math.max(4, Math.round(baseRamDmg / effectiveRamMult));
               localHealth = Math.max(0, localHealth - takenDmg);
               setHealth(localHealth);
-              screenShake = 9;
+              screenShake = 10;
 
-              // Preserve escape momentum instead of reversing the player into a trap
-              player.speed *= nitroActive ? 0.92 : 0.72;
-              const pushX = wrapCoord(cop.x - (cdx / distToPlayer) * 52, MAP_WIDTH);
-              const pushY = wrapCoord(cop.y - (cdy / distToPlayer) * 52, MAP_HEIGHT);
+              // Impact slows car down meaningfully while keeping forward escape control
+              player.speed *= nitroActive ? 0.84 : 0.45;
+              const pushX = wrapCoord(cop.x - (cdx / distToPlayer) * 46, MAP_WIDTH);
+              const pushY = wrapCoord(cop.y - (cdy / distToPlayer) * 46, MAP_HEIGHT);
               if (!isPointInAnyBuilding(pushX, pushY, 14)) {
                 cop.x = pushX;
                 cop.y = pushY;
@@ -1419,29 +1507,32 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             }
           });
 
-          // Wanted Escape Cooldown Progress (break sight & stay hidden to lose all stars!)
+          // Wanted Escape Cooldown Progress (1★ step-by-step out of sight down to 0★)
           localSpotted = playerSpottedThisFrame;
           if (localWanted > 0) {
             if (playerSpottedThisFrame) {
-              localEscapeProgress = Math.max(0, localEscapeProgress - 2.2 * dt);
+              localEscapeProgress = Math.max(0, localEscapeProgress - 3.2 * dt);
             } else {
-              const escapeRate = localWanted >= 4 ? 0.27 : localWanted >= 2 ? 0.34 : 0.44;
-              localEscapeProgress = Math.min(100, localEscapeProgress + escapeRate * dt);
+              const baseRate = localWanted >= 4 ? 0.2 : localWanted >= 2 ? 0.24 : 0.27;
+              localEscapeProgress = Math.min(100, localEscapeProgress + baseRate * dt);
               if (localEscapeProgress >= 100) {
-                localWanted = 0;
-                setWantedLevel(0);
-                localEscapeProgress = 0;
-                heli.active = false;
-                localScore += 100;
-                setScore(localScore);
-                if (localScore > highScoreRef.current) {
-                  highScoreRef.current = localScore;
-                  setHighScore(localScore);
-                  localStorage.setItem('wd_gta_high_score', String(localScore));
+                if (localWanted > 1) {
+                  localWanted -= 1;
+                  setWantedLevel(localWanted);
+                  localEscapeProgress = 18;
+                  addFloatingText(player.x, player.y - 36, `1★ AFGESCHUD! (${localWanted}★ OVER)`, '#38bdf8');
+                  setStatusMsg(`1 Wanted-ster afgeschud! Blijf uit zicht voor de laatste ${localWanted}★.`);
+                  playRetroTone(620, 'sine', 0.14, 0.12);
+                } else {
+                  localWanted = 0;
+                  setWantedLevel(0);
+                  localEscapeProgress = 0;
+                  heli.active = false;
+                  addArcadeEarnings(100);
+                  addFloatingText(player.x, player.y - 36, 'ONTSNAPT! +€100', '#34d399');
+                  setStatusMsg('Politie volledig afgeschud! +€ 100,00 ontsnappingsbonus.');
+                  playRetroTone(760, 'sine', 0.16, 0.14);
                 }
-                addFloatingText(player.x, player.y - 36, 'ONTSNAPT! +€100', '#34d399');
-                setStatusMsg('Politie afgeschud! +€ 100,00 ontsnappingsbonus.');
-                playRetroTone(720, 'sine', 0.16, 0.14);
               }
             }
           } else {
@@ -1536,16 +1627,9 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             setTimeout(() => playRetroTone(880, 'sine', 0.18), 90);
             const rushBonus = deliveryStreakTimer > 0 ? 40 : 0;
             const earned = 75 * localCombo + rushBonus;
-            localScore += earned;
             localDelivered += 1;
-            setScore(localScore);
             setBurgersDelivered(localDelivered);
-
-            if (localScore > highScoreRef.current) {
-              highScoreRef.current = localScore;
-              setHighScore(localScore);
-              localStorage.setItem('wd_gta_high_score', String(localScore));
-            }
+            addArcadeEarnings(earned);
 
             addFloatingText(
               target.x,
@@ -1557,7 +1641,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             screenShake = 5;
             spawnNewTarget();
 
-            if (localDelivered % 2 === 0) {
+            if (localWanted === 0 || localDelivered % 2 === 0) {
               localWanted = Math.min(5, localWanted + 1);
               setWantedLevel(localWanted);
               localCombo = Math.min(5, localCombo + 1);
@@ -1579,15 +1663,13 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
               if (pu.type === 'nitro') {
                 localNitro = 100;
               } else if (pu.type === 'cash') {
-                localScore += 150;
-                setScore(localScore);
+                addArcadeEarnings(150);
               } else if (pu.type === 'golden_burger') {
-                localScore += 300;
                 localDelivered += 1;
-                setScore(localScore);
                 setBurgersDelivered(localDelivered);
+                addArcadeEarnings(300);
               } else if (pu.type === 'repair') {
-                localHealth = Math.min(vehicleSpec.maxHealth, localHealth + 45);
+                localHealth = Math.min(effectiveMaxHealth, localHealth + 45);
                 setHealth(localHealth);
               } else if (pu.type === 'star') {
                 localWanted = Math.max(0, localWanted - 1);
@@ -1952,9 +2034,24 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           ctx.fill();
         }
 
+        // Night neon underglow for Stealth VIP
+        if (vehicleSpec.id === 'interceptor_vip' && isNight) {
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0, player.width * 0.9, player.height * 0.7, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
         // Shadow
         ctx.fillStyle = 'rgba(0,0,0,0.4)';
         ctx.fillRect(-player.width / 2 + 3, -player.height / 2 + 3, player.width, player.height);
+
+        // Tank armored treads
+        if (vehicleSpec.id === 'megatank') {
+          ctx.fillStyle = '#1a2e05';
+          ctx.fillRect(-player.width / 2 - 4, -player.height / 2 + 2, 5, player.height - 4);
+          ctx.fillRect(player.width / 2 - 1, -player.height / 2 + 2, 5, player.height - 4);
+        }
 
         // Vehicle body
         ctx.fillStyle = vehicleSpec.bodyColor;
@@ -1962,22 +2059,38 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
         // Accent racing / armor stripe
         ctx.fillStyle = vehicleSpec.accentColor;
-        if (vehicleSpec.id === 'rally') {
+        if (vehicleSpec.id === 'rally' || vehicleSpec.id === 'frikandel') {
           ctx.fillRect(-3, -player.height / 2, 6, player.height);
+        } else if (vehicleSpec.id === 'interceptor_vip') {
+          ctx.fillRect(-player.width / 2, player.height / 2 - 6, player.width, 5);
+          ctx.fillRect(-2, -player.height / 2, 4, player.height);
         } else {
           ctx.fillRect(-player.width / 2, -player.height / 2, player.width, 5);
         }
 
-        // Windshield
-        ctx.fillStyle = '#bae6fd';
-        ctx.fillRect(-player.width / 2 + 3, -player.height / 2 + 7, player.width - 6, 9);
+        // Windshield or Tank Turret
+        if (vehicleSpec.id === 'megatank') {
+          ctx.fillStyle = '#4d7c0f';
+          ctx.beginPath();
+          ctx.arc(0, 2, 11, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#a3e635';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          // Main cannon barrel
+          ctx.fillStyle = '#3f6212';
+          ctx.fillRect(-3, -player.height / 2 - 14, 6, 22);
+        } else {
+          ctx.fillStyle = vehicleSpec.id === 'interceptor_vip' ? '#6ee7b7' : '#bae6fd';
+          ctx.fillRect(-player.width / 2 + 3, -player.height / 2 + 7, player.width - 6, 9);
+        }
 
         // Roof emblem
         ctx.fillStyle = '#ffffff';
         ctx.font = 'bold 9px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(vehicleSpec.badgeText, 0, 8);
+        ctx.fillText(vehicleSpec.badgeText, 0, vehicleSpec.id === 'megatank' ? 3 : 8);
 
         // Headlights & brake lights
         ctx.fillStyle = '#fef08a';
@@ -2558,126 +2671,263 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           </>
         )}
 
-        {/* Main Viewport: Title Garage OR Game Canvas */}
+        {/* Main Viewport: Title Garage / Secrets OR Game Canvas */}
         {gameState === 'TITLE_MENU' ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-950 p-5 sm:p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-              <div>
-                <h3 className="text-xl sm:text-2xl font-extrabold text-white">Kies je bezorgwagen &amp; stad</h3>
-                <p className="text-xs sm:text-sm text-slate-400 mt-1">
-                  Bezorg burgers op het groene baken, ontwijk verkeer en schakel achtervolgers uit. Huidige recordscore: <strong className="text-amber-300 font-mono">€ {highScore}</strong>
-                </p>
+          <div className="rounded-2xl border border-slate-800 bg-slate-950 p-4 sm:p-6 space-y-5">
+            {/* Title Menu Navigation Tabs + Highscore */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+              <div className="inline-flex flex-wrap gap-1.5 p-1 bg-slate-900 rounded-xl border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setTitleTab('garage')}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                    titleTab === 'garage'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <Car className="w-3.5 h-3.5" />
+                  <span>Garage &amp; Rit</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTitleTab('secrets')}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                    titleTab === 'secrets'
+                      ? 'bg-purple-400 text-slate-950'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Geheime Codes ({unlockedSecrets.length}/{SECRET_VEHICLES.length})</span>
+                </button>
               </div>
 
-              {/* Environment selectors */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setTimeOfDay('day')}
-                    className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
-                      timeOfDay === 'day' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Sun className="w-3.5 h-3.5" />
-                    <span>Daglicht</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTimeOfDay('night')}
-                    className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
-                      timeOfDay === 'night' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <Moon className="w-3.5 h-3.5" />
-                    <span>Nachtstad</span>
-                  </button>
-                </div>
-
-                <div className="inline-flex p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setWeather('clear')}
-                    className={`px-3 py-1.5 rounded-lg font-semibold transition ${
-                      weather === 'clear' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Droog
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWeather('rain')}
-                    className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
-                      weather === 'rain' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    <CloudRain className="w-3.5 h-3.5" />
-                    <span>Regenbui</span>
-                  </button>
+              <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-xs">
+                <div className="px-3 py-1.5 rounded-xl bg-slate-900 border border-amber-500/40 text-amber-300 font-bold">
+                  Record: € {highScore}
                 </div>
               </div>
             </div>
 
-            {/* 3 Vehicle Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {VEHICLES.map((v) => {
-                const selected = selectedVehicleId === v.id;
-                return (
+            {titleTab === 'garage' && (
+              <>
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div>
+                    <h3 className="text-xl sm:text-2xl font-extrabold text-white">Kies je bezorgwagen &amp; stad</h3>
+                    <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                      Breek zichtlijnen om politie af te schudden, bezorg warm en ontgrendel geheime voertuigen met codes.
+                    </p>
+                  </div>
+
+                  {/* Environment selectors */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setTimeOfDay('day')}
+                        className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+                          timeOfDay === 'day' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5" />
+                        <span>Daglicht</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTimeOfDay('night')}
+                        className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+                          timeOfDay === 'night' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5" />
+                        <span>Nachtstad</span>
+                      </button>
+                    </div>
+
+                    <div className="inline-flex p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setWeather('clear')}
+                        className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                          weather === 'clear' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        Droog
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWeather('rain')}
+                        className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+                          weather === 'rain' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <CloudRain className="w-3.5 h-3.5" />
+                        <span>Regenbui</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Vehicle Cards (Standard + Unlocked Secret Vehicles) */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {[...VEHICLES, ...SECRET_VEHICLES.filter((sv) => unlockedSecrets.includes(sv.id))].map((v) => {
+                    const selected = selectedVehicleId === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setSelectedVehicleId(v.id)}
+                        className={`text-left p-4 rounded-2xl border transition flex flex-col justify-between gap-3 ${
+                          selected
+                            ? 'bg-slate-900 border-amber-400 ring-2 ring-amber-400/25'
+                            : 'bg-slate-900/50 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-sm text-white flex items-center gap-1.5">
+                              {v.isSecret && <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />}
+                              <span>{v.name}</span>
+                            </span>
+                            <span
+                              className="w-7 h-7 rounded-lg text-[11px] font-black text-white flex items-center justify-center border border-white/20 shrink-0"
+                              style={{ backgroundColor: v.bodyColor }}
+                            >
+                              {v.badgeText}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{v.subtitle}</p>
+                        </div>
+
+                        <div className="space-y-1.5 text-[11px] font-mono tabular-nums pt-2 border-t border-slate-800">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Snelheid</span>
+                            <span className="text-cyan-300">{'■'.repeat(v.speedRating)}{'□'.repeat(5 - v.speedRating)}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Pantser ({v.maxHealth} HP)</span>
+                            <span className="text-emerald-300">{'■'.repeat(v.armorRating)}{'□'.repeat(5 - v.armorRating)}</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Bochten</span>
+                            <span className="text-amber-300">{'■'.repeat(v.handlingRating)}{'□'.repeat(5 - v.handlingRating)}</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+                  <div className="text-xs text-slate-400">
+                    Tip: Voer een geheime code in bij <button type="button" onClick={() => setTitleTab('secrets')} className="text-purple-300 underline font-semibold">Geheime Codes</button> om speciale voertuigen vrij te spelen.
+                  </div>
                   <button
-                    key={v.id}
                     type="button"
-                    onClick={() => setSelectedVehicleId(v.id)}
-                    className={`text-left p-4 rounded-2xl border transition flex flex-col justify-between gap-3 ${
-                      selected
-                        ? 'bg-slate-900 border-amber-400 ring-2 ring-amber-400/25'
-                        : 'bg-slate-900/50 border-slate-800 hover:border-slate-600'
+                    onClick={() => startNewRun(selectedVehicleId)}
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition whitespace-nowrap shrink-0"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Start Rit</span>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {titleTab === 'secrets' && (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-xl font-extrabold text-white flex items-center gap-2">
+                    <KeyRound className="w-5 h-5 text-purple-400" />
+                    <span>Geheime Voertuigen &amp; Codes</span>
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                    Voer een geheime code in om exclusieve geheime voertuigen blijvend vrij te spelen in je garage.
+                  </p>
+                </div>
+
+                <form onSubmit={handleRedeemSecretCode} className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={secretCodeInput}
+                    onChange={(e) => setSecretCodeInput(e.target.value)}
+                    placeholder="Voer geheime code in..."
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono text-sm uppercase tracking-wider focus:outline-none focus:border-purple-400"
+                  />
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition shrink-0"
+                  >
+                    <Unlock className="w-4 h-4" />
+                    <span>Code Activeren</span>
+                  </button>
+                </form>
+
+                {secretFeedback && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-semibold ${
+                      secretFeedback.ok
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
                     }`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-sm text-white">{v.name}</span>
-                        <span
-                          className="w-7 h-7 rounded-lg text-[11px] font-black text-white flex items-center justify-center border border-white/20 shrink-0"
-                          style={{ backgroundColor: v.bodyColor }}
-                        >
-                          {v.badgeText}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{v.subtitle}</p>
-                    </div>
+                    {secretFeedback.text}
+                  </div>
+                )}
 
-                    <div className="space-y-1.5 text-[11px] font-mono tabular-nums pt-2 border-t border-slate-800">
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-400">Snelheid</span>
-                        <span className="text-cyan-300">{'■'.repeat(v.speedRating)}{'□'.repeat(5 - v.speedRating)}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-400">Pantser ({v.maxHealth} HP)</span>
-                        <span className="text-emerald-300">{'■'.repeat(v.armorRating)}{'□'.repeat(5 - v.armorRating)}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-400">Bochten</span>
-                        <span className="text-amber-300">{'■'.repeat(v.handlingRating)}{'□'.repeat(5 - v.handlingRating)}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {SECRET_VEHICLES.map((sv) => {
+                    const isUnlocked = unlockedSecrets.includes(sv.id);
+                    return (
+                      <div
+                        key={sv.id}
+                        className={`p-4 rounded-2xl border flex flex-col justify-between gap-3 ${
+                          isUnlocked
+                            ? 'bg-slate-900 border-purple-400/50'
+                            : 'bg-slate-900/40 border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-sm text-white flex items-center gap-1.5">
+                              {isUnlocked ? (
+                                <Unlock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                              )}
+                              <span>{isUnlocked ? sv.name : 'Geheim Voertuig'}</span>
+                            </div>
+                            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                              {isUnlocked
+                                ? sv.subtitle
+                                : 'Vergrendeld. Ontgrendel dit geheime voertuig met de juiste geheime code hierboven.'}
+                            </p>
+                          </div>
+                        </div>
 
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
-              <div className="text-xs text-slate-400">
-                Tip: Verzamel blauwe kistjes op straat voor Shotgun/Bazooka-munitie, reparaties en om je Wanted-sterren te verlagen.
+                        {isUnlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedVehicleId(sv.id);
+                              setTitleTab('garage');
+                            }}
+                            className="w-full py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-400/40 text-purple-200 font-bold text-xs transition"
+                          >
+                            Selecteren in Garage
+                          </button>
+                        ) : (
+                          <div className="text-[11px] font-mono text-slate-500 border-t border-slate-800 pt-2">
+                            Status: Vergrendeld (Code vereist)
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => startNewRun(selectedVehicleId)}
-                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition whitespace-nowrap shrink-0"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>Start Rit</span>
-              </button>
-            </div>
+            )}
           </div>
         ) : (
           <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 flex justify-center shadow-inner">
@@ -2690,11 +2940,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
             {/* Pause Overlay */}
             {gameState === 'PAUSED' && (
-              <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center space-y-4">
+              <div className="absolute inset-0 bg-slate-950/88 backdrop-blur-sm flex flex-col items-center justify-center p-4 sm:p-6 text-center space-y-4 overflow-y-auto">
                 <h3 className="text-2xl font-black text-white tracking-tight">Spel gepauzeerd</h3>
-                <p className="text-xs text-slate-400 max-w-sm">
-                  Je huidige omzet (€ {score}) en voortgang blijven bewaard.
-                </p>
 
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
@@ -2738,7 +2985,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
                     className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5"
                   >
                     <Wrench className="w-4 h-4" />
-                    <span>Naar Garage</span>
+                    <span>Naar Garage &amp; Codes</span>
                   </button>
                 </div>
               </div>

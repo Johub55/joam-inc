@@ -237,7 +237,322 @@ export const DEFAULT_PRODUCTS: Product[] = [
   { id: 152, name: "Espresso Krachtig", price: 2.35, salePrice: 0, onSale: false, cat: "Warme Dranken & Koffie", emoji: "☕", inStock: true },
   { id: 153, name: "Warme WerkChocomel met Slagroom", price: 3.45, salePrice: 0, onSale: false, cat: "Warme Dranken & Koffie", emoji: "🍫", inStock: true },
   { id: 154, name: "Verse Muntthee met Honing", price: 3.25, salePrice: 0, onSale: false, cat: "Warme Dranken & Koffie", emoji: "🍵", inStock: true },
-  { id: 155, name: "Earl Grey Bloemige Thee", price: 2.65, salePrice: 0, onSale: false, cat: "Warme Dranken & Koffie", emoji: "🫖", inStock: true }
+  { id: 155, name: "Earl Grey Bloemige Thee", price: 2.65, salePrice: 0, onSale: false, cat: "Warme Dranken & Koffie", emoji: "🫖", inStock: true },
+
+  // ==========================================
+  // 🎁 VOORDEELMENU'S (WERKDONALDS COMBO DEALS)
+  // ==========================================
+  {
+    id: 156,
+    name: "WerkBurger Voordeelmenu",
+    price: 11.45,
+    salePrice: 9.25,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🍔",
+    inStock: true,
+    brand: 'werkpay',
+    options: [
+      {
+        id: 'vm_burger_main',
+        name: '1. Kies Hoofdburger',
+        multipleSelection: false,
+        choices: [
+          { name: '🍔 Werkdonalds Classic Burger', priceAdjustment: 0 },
+          { name: '🍔 WerkPounder Royal', priceAdjustment: 0 },
+          { name: '🧀 WerkTasty Bacon & Cheese', priceAdjustment: 0.95 },
+          { name: '🍔 Double WerkBurger', priceAdjustment: 1.25 },
+          { name: '🌱 WerkPlant Vegan Burger', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_burger_size',
+        name: '2. Kies Menu Formaat',
+        multipleSelection: false,
+        choices: [
+          { name: '🍟 Medium Friet + Medium Drank', priceAdjustment: 0 },
+          { name: '🍟 Groot Friet + Grote Drank', priceAdjustment: 0.85 },
+          { name: '🌀 Twister Krulfriet + Drank', priceAdjustment: 0.75 }
+        ]
+      },
+      {
+        id: 'vm_burger_drink',
+        name: '3. Kies Drankje',
+        multipleSelection: false,
+        choices: [
+          { name: '🥤 Coca-Cola Regular', priceAdjustment: 0 },
+          { name: '🥤 Coca-Cola Zero', priceAdjustment: 0 },
+          { name: '🍊 Fanta Orange', priceAdjustment: 0 },
+          { name: '🥤 Sprite Zero', priceAdjustment: 0 },
+          { name: '🍑 Fuze Tea Sparkling', priceAdjustment: 0 },
+          { name: '🍓 WerkShake Aardbei', priceAdjustment: 0.80 },
+          { name: '🍫 WerkShake Chocolade', priceAdjustment: 0.80 }
+        ]
+      },
+      {
+        id: 'vm_burger_sauce',
+        name: '4. Kies Frietsaus',
+        multipleSelection: false,
+        choices: [
+          { name: '🥫 WerkFritessaus Romig', priceAdjustment: 0 },
+          { name: '🥫 Echte Zaanse Mayonaise', priceAdjustment: 0 },
+          { name: '🍅 Classic Heinz Ketchup', priceAdjustment: 0 },
+          { name: '🥫 WerkSaus Signature Dip', priceAdjustment: 0.25 },
+          { name: '🥫 Joppiesaus', priceAdjustment: 0.25 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 157,
+    name: "WerkChicken & Wrap Voordeelmenu",
+    price: 11.25,
+    salePrice: 8.95,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🍗",
+    inStock: true,
+    brand: 'werkpay',
+    options: [
+      {
+        id: 'vm_chicken_main',
+        name: '1. Kies Kipburger of Wrap',
+        multipleSelection: false,
+        choices: [
+          { name: '🍗 WerkChicken', priceAdjustment: 0 },
+          { name: '🌶️ Spicy WerkChicken', priceAdjustment: 0 },
+          { name: '🍗 Crispy WerkChicken Deluxe', priceAdjustment: 0.75 },
+          { name: '🌯 Crispy WerkWrap Honing-Mosterd', priceAdjustment: 0 },
+          { name: '🌯 Crispy WerkWrap Sweet Chili', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_chicken_size',
+        name: '2. Kies Menu Formaat',
+        multipleSelection: false,
+        choices: [
+          { name: '🍟 Medium Friet + Medium Drank', priceAdjustment: 0 },
+          { name: '🍟 Groot Friet + Grote Drank', priceAdjustment: 0.85 },
+          { name: '🥗 Frisse Side Salad + Drank', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_chicken_drink',
+        name: '3. Kies Drankje',
+        multipleSelection: false,
+        choices: [
+          { name: '🥤 Coca-Cola Zero', priceAdjustment: 0 },
+          { name: '🥤 Coca-Cola Regular', priceAdjustment: 0 },
+          { name: '🍊 Fanta Orange', priceAdjustment: 0 },
+          { name: '🍇 Fanta Cassis', priceAdjustment: 0 },
+          { name: '💧 Spa Blauw', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_chicken_sauce',
+        name: '4. Kies Sausje',
+        multipleSelection: false,
+        choices: [
+          { name: '🥫 Zoetzure Saus', priceAdjustment: 0 },
+          { name: '🥫 WerkFritessaus Romig', priceAdjustment: 0 },
+          { name: '🥫 Honing-Mosterd Dip', priceAdjustment: 0 },
+          { name: '🥫 Smokey Barbecue Saus', priceAdjustment: 0 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 158,
+    name: "WerkNuggets 9st Voordeelmenu",
+    price: 10.50,
+    salePrice: 8.50,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🍗",
+    inStock: true,
+    brand: 'werkpay',
+    options: [
+      {
+        id: 'vm_nugget_type',
+        name: '1. Kies Kip & Nuggets',
+        multipleSelection: false,
+        choices: [
+          { name: '🍗 9 Classic WerkNuggets', priceAdjustment: 0 },
+          { name: '🌶️ 9 Spicy WerkNuggets', priceAdjustment: 0.30 },
+          { name: '🍗 6 Nuggets + 3 Crispy Tenders', priceAdjustment: 0.95 }
+        ]
+      },
+      {
+        id: 'vm_nugget_side',
+        name: '2. Kies Friet & Formaat',
+        multipleSelection: false,
+        choices: [
+          { name: '🍟 Medium Franse WerkFriet', priceAdjustment: 0 },
+          { name: '🍟 Grote Franse WerkFriet', priceAdjustment: 0.85 },
+          { name: '🍠 Zoete Aardappel Friet', priceAdjustment: 0.75 }
+        ]
+      },
+      {
+        id: 'vm_nugget_drink',
+        name: '3. Kies Drankje',
+        multipleSelection: false,
+        choices: [
+          { name: '🥤 Coca-Cola Regular', priceAdjustment: 0 },
+          { name: '🥤 Coca-Cola Zero', priceAdjustment: 0 },
+          { name: '🍊 Fanta Orange', priceAdjustment: 0 },
+          { name: '🍒 Fernandes Rood', priceAdjustment: 0 },
+          { name: '🥛 WerkShake Vanille', priceAdjustment: 0.80 }
+        ]
+      },
+      {
+        id: 'vm_nugget_sauces',
+        name: '4. Kies Dipsauzen (max 2)',
+        multipleSelection: true,
+        choices: [
+          { name: '🥫 Zoetzure Saus', priceAdjustment: 0 },
+          { name: '🥫 Smokey Barbecue', priceAdjustment: 0 },
+          { name: '🥫 WerkFritessaus', priceAdjustment: 0 },
+          { name: '🥫 Honing-Mosterd', priceAdjustment: 0 },
+          { name: '🌶️ Samurai Pittig', priceAdjustment: 0 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 159,
+    name: "WerkSnack Duo Voordeelmenu (2 Pers.)",
+    price: 18.50,
+    salePrice: 14.95,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🎁",
+    inStock: true,
+    brand: 'werkpay',
+    options: [
+      {
+        id: 'vm_duo_item1',
+        name: '1. Kies 1e Burger of Wrap',
+        multipleSelection: false,
+        choices: [
+          { name: '🍔 Werkdonalds Classic Burger', priceAdjustment: 0 },
+          { name: '🍗 WerkChicken', priceAdjustment: 0 },
+          { name: '🧀 Double Cheeseburger', priceAdjustment: 0 },
+          { name: '🌯 Crispy WerkWrap Sweet Chili', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_duo_item2',
+        name: '2. Kies 2e Burger of Wrap',
+        multipleSelection: false,
+        choices: [
+          { name: '🍔 Werkdonalds Classic Burger', priceAdjustment: 0 },
+          { name: '🍗 WerkChicken', priceAdjustment: 0 },
+          { name: '🍔 WerkKroket Burger', priceAdjustment: 0 },
+          { name: '🐟 WerkFish Burger Krokant', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_duo_drinks',
+        name: '3. Kies 2x Friet & 2x Drank',
+        multipleSelection: false,
+        choices: [
+          { name: '🍟 2x Medium Friet + 2x Coca-Cola', priceAdjustment: 0 },
+          { name: '🍟 2x Medium Friet + 1x Cola + 1x Fanta', priceAdjustment: 0 },
+          { name: '🍟 2x Grote Friet + 2x Frisdrank', priceAdjustment: 1.50 },
+          { name: '🥤 2x Medium Friet + 2x WerkShake', priceAdjustment: 1.60 }
+        ]
+      },
+      {
+        id: 'vm_duo_sauces',
+        name: '4. Kies 2x Saus',
+        multipleSelection: false,
+        choices: [
+          { name: '🥫 2x WerkFritessaus', priceAdjustment: 0 },
+          { name: '🥫 1x Mayonaise + 1x Ketchup', priceAdjustment: 0 },
+          { name: '🥫 1x Joppiesaus + 1x WerkSaus', priceAdjustment: 0.30 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 160,
+    name: "WerkKoffie & Gebak Voordeelmenu",
+    price: 5.50,
+    salePrice: 4.25,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "☕",
+    inStock: true,
+    brand: 'werkpay',
+    options: [
+      {
+        id: 'vm_coffee_drink',
+        name: '1. Kies Warme Drank',
+        multipleSelection: false,
+        choices: [
+          { name: '☕ Warme WerkKoffie', priceAdjustment: 0 },
+          { name: '☕ Cappuccino Romig', priceAdjustment: 0 },
+          { name: '☕ Latte Macchiato', priceAdjustment: 0.40 },
+          { name: '🍫 Warme WerkChocomel + Slagroom', priceAdjustment: 0.40 },
+          { name: '🍵 Verse Muntthee met Honing', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_coffee_pastry',
+        name: '2. Kies Warm Gebak of Donut',
+        multipleSelection: false,
+        choices: [
+          { name: '🥧 Warme Werk Apple Pie', priceAdjustment: 0 },
+          { name: '🍫 Warme Werk Choco Pie', priceAdjustment: 0 },
+          { name: '🍩 WerkDonut Roze Glazuur', priceAdjustment: 0 },
+          { name: '🍩 WerkDonut Choco Hazelnoot', priceAdjustment: 0.25 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 161,
+    name: "WerkFamily Groot Voordeelmenu (4 Pers.)",
+    price: 31.95,
+    salePrice: 25.95,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "📦",
+    inStock: true,
+    brand: 'werkpay',
+    options: [
+      {
+        id: 'vm_fam_burgers',
+        name: '1. Kies 4 Burgers / Wraps Mix',
+        multipleSelection: false,
+        choices: [
+          { name: '🍔 2x Classic Burger + 2x WerkChicken', priceAdjustment: 0 },
+          { name: '🍔 4x Werkdonalds Classic Burger', priceAdjustment: 0 },
+          { name: '🧀 2x Double Cheeseburger + 2x Crispy Chicken', priceAdjustment: 1.50 },
+          { name: '🌯 2x Classic Burger + 2x WerkWrap', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'vm_fam_share',
+        name: '2. Kies ShareBox Snack erbij',
+        multipleSelection: false,
+        choices: [
+          { name: '🍗 20 WerkNuggets Deelbox (Inbegrepen)', priceAdjustment: 0 },
+          { name: '🌶️ 20 Spicy WerkNuggets Deelbox', priceAdjustment: 1.00 },
+          { name: '🍗 8 Crispy Tenders + 8 Kaasstengels', priceAdjustment: 1.50 }
+        ]
+      },
+      {
+        id: 'vm_fam_drinks',
+        name: '3. Kies 4x Friet & 4x Drank',
+        multipleSelection: false,
+        choices: [
+          { name: '🥤 4x Medium Friet + 4x Frisdrank Mix', priceAdjustment: 0 },
+          { name: '🥤 4x Grote Friet + 4x Grote Frisdrank', priceAdjustment: 2.00 }
+        ]
+      }
+    ]
+  }
 ];
 
 // ==============================================================================
@@ -294,7 +609,211 @@ export const KOEKPLOEG_PRODUCTS: Product[] = [
   // 🎁 VOORDEEL & CADEAU BLIKKEN
   { id: 238, name: "Koekploeg Bewaarblik (10 Verse Koeken Assorti)", price: 14.95, salePrice: 12.50, onSale: true, cat: "Voordeel & Cadeaus", emoji: "🎁", inStock: true },
   { id: 239, name: "Stroopwafel Cadeaupakket met Karamel Likeur", price: 18.50, salePrice: 0, onSale: false, cat: "Voordeel & Cadeaus", emoji: "🎁", inStock: true },
-  { id: 240, name: "Koekploeg Familiebox (4 Stroopwafels + 4 Koeken)", price: 16.00, salePrice: 13.50, onSale: true, cat: "Voordeel & Cadeaus", emoji: "📦", inStock: true }
+  { id: 240, name: "Koekploeg Familiebox (4 Stroopwafels + 4 Koeken)", price: 16.00, salePrice: 13.50, onSale: true, cat: "Voordeel & Cadeaus", emoji: "📦", inStock: true },
+
+  // 🧇 VOORDEELMENU'S (DE KOEKPLOEG COMBO DEALS)
+  {
+    id: 241,
+    name: "Stroopwafel & Koffie Voordeelmenu",
+    price: 5.75,
+    salePrice: 4.50,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🧇",
+    inStock: true,
+    brand: 'koekploeg',
+    options: [
+      {
+        id: 'kp_vm_wafel',
+        name: '1. Kies je Warme Stroopwafel',
+        multipleSelection: false,
+        choices: [
+          { name: '🧇 Verse Warme Goudse Stroopwafel', priceAdjustment: 0 },
+          { name: '🧇 Mega Stroopwafel XL Karamel-Zeezout', priceAdjustment: 0.75 },
+          { name: '🍫 Belgische Melkchocolade Stroopwafel', priceAdjustment: 0.65 },
+          { name: '🍫 Pure Chocolade & Hazelnoot', priceAdjustment: 0.80 }
+        ]
+      },
+      {
+        id: 'kp_vm_drink',
+        name: '2. Kies Warme Drank',
+        multipleSelection: false,
+        choices: [
+          { name: '☕ Koekploeg Koffie Compleet', priceAdjustment: 0 },
+          { name: '☕ Romige Cappuccino Kaneelstroop', priceAdjustment: 0.35 },
+          { name: '☕ Latte Macchiato Karamel', priceAdjustment: 0.60 },
+          { name: '🍫 Warme Chocomel met Slagroom', priceAdjustment: 0.45 },
+          { name: '🍵 Verse Muntthee met Honing', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'kp_vm_extra',
+        name: '3. Extra Stroop / Kruimels',
+        multipleSelection: false,
+        choices: [
+          { name: '✨ Standaard vers bereid', priceAdjustment: 0 },
+          { name: '🍯 Extra Warme Stroop Shot', priceAdjustment: 0.50 },
+          { name: '🧇 Mini Kruimelzakje erbij', priceAdjustment: 0.95 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 242,
+    name: "Hollandse Koek & Drank Voordeelmenu",
+    price: 5.45,
+    salePrice: 4.25,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🥮",
+    inStock: true,
+    brand: 'koekploeg',
+    options: [
+      {
+        id: 'kp_vm_koek',
+        name: '1. Kies Hollandse Koek of Gebak',
+        multipleSelection: false,
+        choices: [
+          { name: '🥮 Ambachtelijke Gevulde Koek', priceAdjustment: 0 },
+          { name: '🪵 Gevuld Speculaas Blok', priceAdjustment: 0 },
+          { name: '🥧 Oma\'s Warme Appeltaart Punt', priceAdjustment: 0.95 },
+          { name: '🍫 Echte Bossche Bol Slagroom', priceAdjustment: 0.95 },
+          { name: '🍪 Warme Chocolate Chip Cookie', priceAdjustment: 0 }
+        ]
+      },
+      {
+        id: 'kp_vm_koekdrink',
+        name: '2. Kies Drank naar Keuze',
+        multipleSelection: false,
+        choices: [
+          { name: '☕ Koekploeg Koffie Compleet', priceAdjustment: 0 },
+          { name: '☕ Romige Cappuccino', priceAdjustment: 0.35 },
+          { name: '🍵 Verse Muntthee met Honing', priceAdjustment: 0 },
+          { name: '🥤 Stroopwafel Milkshake Karamel', priceAdjustment: 0.95 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 243,
+    name: "Koekploeg Zoete Pauze Voordeelmenu",
+    price: 7.95,
+    salePrice: 6.45,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🍦",
+    inStock: true,
+    brand: 'koekploeg',
+    options: [
+      {
+        id: 'kp_pauze_treat',
+        name: '1. Kies Warme Koek of Wafel',
+        multipleSelection: false,
+        choices: [
+          { name: '🧇 Warme Goudse Stroopwafel', priceAdjustment: 0 },
+          { name: '🍪 Warme Chocolate Chip Cookie', priceAdjustment: 0 },
+          { name: '🍪 Triple Dark Choco Cookie', priceAdjustment: 0.25 }
+        ]
+      },
+      {
+        id: 'kp_pauze_ice',
+        name: '2. Kies IJs of Shake',
+        multipleSelection: false,
+        choices: [
+          { name: '🍦 Stroopwafel Softijs Sundae', priceAdjustment: 0 },
+          { name: '🍦 KoekFlurry Stroopwafel Crunch', priceAdjustment: 0.45 },
+          { name: '🥤 Stroopwafel Milkshake Medium', priceAdjustment: 0.55 }
+        ]
+      },
+      {
+        id: 'kp_pauze_topping',
+        name: '3. Extra Topping',
+        multipleSelection: false,
+        choices: [
+          { name: 'Geen extra topping', priceAdjustment: 0 },
+          { name: '🍯 Warme Karamel Dip', priceAdjustment: 0.50 },
+          { name: '🥛 Toef Slagroom & Kaneel', priceAdjustment: 0.45 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 244,
+    name: "Koekploeg Duo Traktatie Voordeelmenu (2 Pers.)",
+    price: 10.95,
+    salePrice: 8.75,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "🎁",
+    inStock: true,
+    brand: 'koekploeg',
+    options: [
+      {
+        id: 'kp_duo_koeken',
+        name: '1. Kies 2x Stroopwafel / Gebak',
+        multipleSelection: false,
+        choices: [
+          { name: '🧇 2x Verse Warme Goudse Stroopwafel', priceAdjustment: 0 },
+          { name: '🥮 1x Stroopwafel + 1x Gevulde Koek', priceAdjustment: 0 },
+          { name: '🥧 2x Warme Appeltaart met Slagroom', priceAdjustment: 1.50 },
+          { name: '🍫 2x Belgische Choco Stroopwafel', priceAdjustment: 1.20 }
+        ]
+      },
+      {
+        id: 'kp_duo_dranken',
+        name: '2. Kies 2x Warme Drank',
+        multipleSelection: false,
+        choices: [
+          { name: '☕ 2x Koekploeg Koffie Compleet', priceAdjustment: 0 },
+          { name: '☕ 2x Cappuccino Kaneelstroop', priceAdjustment: 0.60 },
+          { name: '🍫 2x Warme Chocomel Slagroom', priceAdjustment: 0.80 },
+          { name: '🍵 1x Koffie + 1x Verse Muntthee', priceAdjustment: 0 }
+        ]
+      }
+    ]
+  },
+  {
+    id: 245,
+    name: "Koekploeg Koffietafel Voordeelmenu (4 Pers.)",
+    price: 19.95,
+    salePrice: 15.95,
+    onSale: true,
+    cat: "Voordeelmenu's",
+    emoji: "📦",
+    inStock: true,
+    brand: 'koekploeg',
+    options: [
+      {
+        id: 'kp_fam_assorti',
+        name: '1. Kies 4x Koek & Gebak Assortiment',
+        multipleSelection: false,
+        choices: [
+          { name: '🧇 4x Verse Warme Stroopwafels', priceAdjustment: 0 },
+          { name: '🥮 2x Stroopwafels + 2x Gevulde Koeken', priceAdjustment: 0 },
+          { name: '🥧 Mix 4 Luxe Koeken & Appeltaart', priceAdjustment: 2.00 }
+        ]
+      },
+      {
+        id: 'kp_fam_dranken',
+        name: '2. Kies 4x Warme Drank',
+        multipleSelection: false,
+        choices: [
+          { name: '☕ 4x Koekploeg Koffie Compleet', priceAdjustment: 0 },
+          { name: '☕ 4x Cappuccino & Latte Mix', priceAdjustment: 1.20 },
+          { name: '🍫 2x Warme Chocomel + 2x Muntthee', priceAdjustment: 0.50 }
+        ]
+      },
+      {
+        id: 'kp_fam_kruimels',
+        name: '3. Extra Tafeltraktatie',
+        multipleSelection: false,
+        choices: [
+          { name: '🧇 Warme Kruimelzak Inbegrepen', priceAdjustment: 0 },
+          { name: '🍯 Kruimelzak + Extra Warme Stroop Dip', priceAdjustment: 0.75 }
+        ]
+      }
+    ]
+  }
 ];
 
 export const ALL_DEFAULT_PRODUCTS: Product[] = [

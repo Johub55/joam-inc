@@ -2,7 +2,13 @@ export type GtaGameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 export type GtaTimeOfDay = 'day' | 'night';
 export type GtaWeather = 'clear' | 'rain';
 export type GtaCameraMode = 'rotate' | 'fixed';
-export type GtaVehicleId = 'bezorgbus' | 'rally' | 'pantser';
+export type GtaVehicleId =
+  | 'bezorgbus'
+  | 'rally'
+  | 'pantser'
+  | 'frikandel'
+  | 'interceptor_vip'
+  | 'megatank';
 export type GtaWeaponId = 'pistol' | 'shotgun' | 'bazooka';
 
 export interface VehicleSpec {
@@ -22,6 +28,10 @@ export interface VehicleSpec {
   speedRating: number;
   armorRating: number;
   handlingRating: number;
+  isSecret?: boolean;
+  secretCode?: string;
+  stealthFactor?: number;
+  bonusRocketAmmo?: number;
 }
 
 export const VEHICLES: VehicleSpec[] = [
@@ -29,9 +39,9 @@ export const VEHICLES: VehicleSpec[] = [
     id: 'bezorgbus',
     name: 'Werkdonalds Bezorgbus',
     subtitle: 'Allround bezorgwagen met evenwichtige drift en sterke nitro.',
-    maxSpeed: 5.1,
-    accel: 0.21,
-    rotSpeed: 0.068,
+    maxSpeed: 5.2,
+    accel: 0.22,
+    rotSpeed: 0.074,
     driftGrip: 0.9,
     maxHealth: 100,
     lives: 5,
@@ -47,13 +57,13 @@ export const VEHICLES: VehicleSpec[] = [
     id: 'rally',
     name: 'Koekploeg Turbo GT',
     subtitle: 'Supersnelle en wendbare rallywagen voor krappe ontsnappingen.',
-    maxSpeed: 6.2,
-    accel: 0.27,
-    rotSpeed: 0.082,
-    driftGrip: 0.86,
+    maxSpeed: 6.25,
+    accel: 0.28,
+    rotSpeed: 0.088,
+    driftGrip: 0.87,
     maxHealth: 85,
     lives: 5,
-    ramMultiplier: 0.8,
+    ramMultiplier: 0.85,
     bodyColor: '#ea580c',
     accentColor: '#fef08a',
     badgeText: 'GT',
@@ -65,9 +75,9 @@ export const VEHICLES: VehicleSpec[] = [
     id: 'pantser',
     name: 'WerkPay Pantser Truck',
     subtitle: 'Zware geldwagen: extra pantser en verplettert politiewagens bij rammen.',
-    maxSpeed: 4.5,
-    accel: 0.17,
-    rotSpeed: 0.056,
+    maxSpeed: 4.55,
+    accel: 0.18,
+    rotSpeed: 0.062,
     driftGrip: 0.93,
     maxHealth: 150,
     lives: 5,
@@ -80,6 +90,73 @@ export const VEHICLES: VehicleSpec[] = [
     handlingRating: 3,
   },
 ];
+
+export const SECRET_VEHICLES: VehicleSpec[] = [
+  {
+    id: 'frikandel',
+    name: 'Gouden Frikandel Express',
+    subtitle: 'Geheim snack-raketvoertuig met razendsnelle topsnelheid en gouden lak.',
+    maxSpeed: 6.75,
+    accel: 0.31,
+    rotSpeed: 0.092,
+    driftGrip: 0.91,
+    maxHealth: 115,
+    lives: 5,
+    ramMultiplier: 1.35,
+    bodyColor: '#ca8a04',
+    accentColor: '#fef08a',
+    badgeText: 'FE',
+    speedRating: 5,
+    armorRating: 3,
+    handlingRating: 5,
+    isSecret: true,
+    secretCode: 'FRIKANDEL',
+  },
+  {
+    id: 'interceptor_vip',
+    name: 'WerkPay Stealth X',
+    subtitle: 'Geheime stealth-supercar: neon chassis en 28% lastiger te spotten voor politie.',
+    maxSpeed: 7.0,
+    accel: 0.3,
+    rotSpeed: 0.098,
+    driftGrip: 0.94,
+    maxHealth: 130,
+    lives: 5,
+    ramMultiplier: 1.25,
+    bodyColor: '#090d16',
+    accentColor: '#10b981',
+    badgeText: 'VIP',
+    speedRating: 5,
+    armorRating: 4,
+    handlingRating: 5,
+    isSecret: true,
+    secretCode: 'WERKPAYVIP',
+    stealthFactor: 0.72,
+  },
+  {
+    id: 'megatank',
+    name: 'Joas Megatank MK-II',
+    subtitle: 'Geheime gevechtstank: 260 HP pantser, vermorzelt politiecars en start met +4 RPG.',
+    maxSpeed: 4.4,
+    accel: 0.16,
+    rotSpeed: 0.068,
+    driftGrip: 0.96,
+    maxHealth: 260,
+    lives: 5,
+    ramMultiplier: 4.0,
+    bodyColor: '#365314',
+    accentColor: '#a3e635',
+    badgeText: 'MK2',
+    speedRating: 3,
+    armorRating: 5,
+    handlingRating: 4,
+    isSecret: true,
+    secretCode: 'TANKMODUS',
+    bonusRocketAmmo: 4,
+  },
+];
+
+export const ALL_VEHICLES: VehicleSpec[] = [...VEHICLES, ...SECRET_VEHICLES];
 
 export interface WeaponSpec {
   id: GtaWeaponId;

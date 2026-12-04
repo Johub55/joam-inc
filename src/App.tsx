@@ -53,18 +53,27 @@ const MainLayout: React.FC = () => {
   const [showGithubModal, setShowGithubModal] = useState<boolean>(false);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
   const [showSetup2FA, setShowSetup2FA] = useState<boolean>(false);
-  const [preferFullPosOnMobile, setPreferFullPosOnMobile] = useState<boolean>(false);
+  const [mobileOrderLookupMode, setMobileOrderLookupMode] = useState<boolean>(false);
   const [isSmallScreen, setIsSmallScreen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.innerWidth < 768;
   });
+
+  const hasStaffPerms = Boolean(
+    currentPosUser &&
+    (currentPosUser.is_admin ||
+      currentPosUser.perms?.some(p =>
+        ['pos', 'kitchen', 'voorraad', 'manager', 'cash_pay', 'pickup_control'].includes(p)
+      ))
+  );
 
   const isLoggedInStaff = Boolean(
     currentPosUser &&
     currentPosUser.username !== 'bestel_kassa' &&
     currentPosUser.username !== 'klant' &&
     currentPosUser.username !== 'rpi' &&
-    !currentPosUser.is_terminal_locked
+    !currentPosUser.is_terminal_locked &&
+    hasStaffPerms
   );
 
   React.useEffect(() => {
@@ -80,36 +89,44 @@ const MainLayout: React.FC = () => {
     };
   }, []);
 
-  // Auth-gate & automatic small-screen WerkPin mode activation for logged-in staff
+  // Phone variant (<768px): restrict to Login + Order Lookup, and WerkPin Terminal when logged in as staff
   React.useEffect(() => {
-    if (isEmbedMode || posScreen === 'afhaal' || posScreen === 'keuken' || posScreen === 'volgscherm') {
-      return;
-    }
+    if (isEmbedMode) return;
     if (!isLoggedInStaff) {
-      setPreferFullPosOnMobile(false);
+      setMobileOrderLookupMode(false);
       if (posScreen === 'sumup_terminal') {
         setPosScreen('kassa');
       }
       return;
     }
 
-    if (isSmallScreen && appMode === 'pos' && !preferFullPosOnMobile && posScreen !== 'sumup_terminal') {
-      setPosScreen('sumup_terminal');
+    if (isSmallScreen && !mobileOrderLookupMode) {
+      if (appMode !== 'pos') setAppMode('pos');
+      if (posScreen !== 'sumup_terminal') setPosScreen('sumup_terminal');
     }
-  }, [isEmbedMode, isLoggedInStaff, isSmallScreen, appMode, preferFullPosOnMobile, posScreen, setPosScreen]);
+  }, [isEmbedMode, isLoggedInStaff, isSmallScreen, mobileOrderLookupMode, appMode, posScreen, setAppMode, setPosScreen]);
 
-  const showMobilePreLoginShell = false;
+  const isLockedKioskAccount = Boolean(
+    currentPosUser?.username === 'rpi' || currentPosUser?.is_terminal_locked
+  );
+
+  const showMobilePhonePortal = Boolean(
+    !isEmbedMode &&
+    isSmallScreen &&
+    !isLockedKioskAccount &&
+    (!isLoggedInStaff || mobileOrderLookupMode)
+  );
 
   const isCompactSumUpMobileShell = Boolean(
     !isEmbedMode &&
     isSmallScreen &&
     isLoggedInStaff &&
+    !mobileOrderLookupMode &&
     appMode === 'pos' &&
-    posScreen === 'sumup_terminal' &&
-    !preferFullPosOnMobile
+    posScreen === 'sumup_terminal'
   );
 
-  const hideMainHeader = isEmbedMode || showMobilePreLoginShell || isCompactSumUpMobileShell;
+  const hideMainHeader = isEmbedMode || showMobilePhonePortal || isCompactSumUpMobileShell;
 
   const [managerSessionUnlocked, setManagerSessionUnlocked] = useState<boolean>(() => {
     if (!currentPosUser) return false;
@@ -209,13 +226,16 @@ const MainLayout: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col overflow-hidden">
+          {showMobilePhonePortal ? (
+            <MobileTerminalLoginScreen
+              initialTab="order"
+              isStaffLoggedIn={isLoggedInStaff}
+              onReturnToTerminal={() => setMobileOrderLookupMode(false)}
+            />
+          ) : (
+          <>
           {/* Werkdonalds POS screens */}
           {appMode === 'pos' && (
-            showMobilePreLoginShell ? (
-              <MobileTerminalLoginScreen
-                onSwitchToFullVersion={() => setPreferFullPosOnMobile(true)}
-              />
-            ) : (
             <>
               {posScreen === 'kassa' && (
                 <PosScreen onOpenPaymentModal={() => setShowPaymentModal(true)} />
@@ -250,14 +270,12 @@ const MainLayout: React.FC = () => {
               {posScreen === 'sumup_terminal' && isLoggedInStaff && (
                 <SumUpTerminalScreen
                   isCompactMobileShell={isCompactSumUpMobileShell}
-                  onSwitchToFullVersion={() => {
-                    setPreferFullPosOnMobile(true);
-                    setPosScreen('kassa');
-                  }}
+                  onOpenMobileOrderLookup={
+                    isCompactSumUpMobileShell ? () => setMobileOrderLookupMode(true) : undefined
+                  }
                 />
               )}
             </>
-            )
           )}
 
           {/* WerkPay Bank screens */}
@@ -294,6 +312,8 @@ const MainLayout: React.FC = () => {
               </div>
             </div>
           )}
+          </>
+          )}
       </main>
 
       {/* Global Modals & Notifications */}
@@ -311,7 +331,7 @@ const MainLayout: React.FC = () => {
       {showGithubModal && (
         <GitHubExportModal isOpen={showGithubModal} onClose={() => setShowGithubModal(false)} />
       )}
-      {!isEmbedMode && <DigitalPhone />}
+      {!isEmbedMode && !isSmallScreen && <DigitalPhone />}
       {showSetup2FA && currentPosUser && (
         <TwoFactorSetupModal
           username={currentPosUser.username}

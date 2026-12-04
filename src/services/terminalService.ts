@@ -1020,6 +1020,10 @@ bool patchCardScanned(const String& uid);
 bool patchCheckCard(const String& uid);
 bool patchPaymentSubmitted(const String& uid, const String& pin);
 bool patchBalieBel();
+String getFirestoreSessionsUrl();
+int64_t parseIsoUtcToEpoch(const String& iso);
+int checkBellStaffAvailableInCloud();
+bool patchBalieBelUnavailable();
 void annuleerDirect();
 void simuleerBonPrinten();
 void submitPinCode();
@@ -2653,6 +2657,130 @@ bool patchBalieBel() {
   return patchFirestore(mask, doc);
 }
 
+String getFirestoreSessionsUrl() {
+  if (activeFirestoreDocBase.length() == 0) return String("");
+  String base = activeFirestoreDocBase;
+  int idx = base.lastIndexOf("/hardware_terminals");
+  if (idx >= 0) {
+    base = base.substring(0, idx) + "/pos_sessions";
+  } else {
+    while (base.endsWith("/")) base.remove(base.length() - 1);
+    int lastSlash = base.lastIndexOf('/');
+    if (lastSlash > 0) base = base.substring(0, lastSlash) + "/pos_sessions";
+    else base += "/pos_sessions";
+  }
+  return base + "?pageSize=30&key=" + activeFirestoreApiKey;
+}
+
+int64_t parseIsoUtcToEpoch(const String& iso) {
+  if (iso.length() < 19) return 0;
+  if (iso.charAt(4) != '-' || iso.charAt(7) != '-' || iso.charAt(10) != 'T') return 0;
+  int y = iso.substring(0, 4).toInt();
+  int m = iso.substring(5, 7).toInt();
+  int d = iso.substring(8, 10).toInt();
+  int hh = iso.substring(11, 13).toInt();
+  int mm = iso.substring(14, 16).toInt();
+  int ss = iso.substring(17, 19).toInt();
+  if (y < 2020 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+
+  int64_t yy = y - (m <= 2 ? 1 : 0);
+  int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+  uint64_t yoe = (uint64_t)(yy - era * 400);
+  uint64_t doy = (153 * (uint64_t)(m + (m > 2 ? -3 : 9)) + 2) / 5 + (uint64_t)d - 1;
+  uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  int64_t days = era * 146097 + (int64_t)doe - 719468;
+  return days * 86400LL + (int64_t)hh * 3600LL + (int64_t)mm * 60LL + (int64_t)ss;
+}
+
+int checkBellStaffAvailableInCloud() {
+  if (WiFi.status() != WL_CONNECTED) return -1;
+  String url = getFirestoreSessionsUrl();
+  if (url.length() == 0) return -1;
+
+  int code = 0;
+  String payload;
+  if (!firestoreRequestEx("GET", url, "", code, payload, 1, 2200)) {
+    return -1;
+  }
+  if (code != 200) {
+    return -1;
+  }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, payload)) {
+    return -1;
+  }
+
+  JsonArray docs = doc["documents"].as<JsonArray>();
+  int64_t nowSec = getCurrentUtcEpoch();
+
+  for (JsonObject d : docs) {
+    JsonObject f = d["fields"];
+    String screen = f["pos_screen"]["stringValue"] | "";
+    screen.toLowerCase();
+    if (screen == "afhaal" || screen == "keuken" || screen == "volgscherm" || screen == "loyalty_terminal") {
+      continue;
+    }
+
+    String unameField = f["user_name"]["stringValue"] | "";
+    int atIdx = unameField.lastIndexOf("(@");
+    int endIdx = (atIdx >= 0) ? unameField.indexOf(')', atIdx + 2) : -1;
+    if (atIdx < 0 || endIdx <= atIdx + 2) {
+      continue;
+    }
+
+    String uname = unameField.substring(atIdx + 2, endIdx);
+    uname.trim();
+    uname.toLowerCase();
+    if (uname.length() == 0 || uname == "bestel_kassa" || uname == "klant" || uname == "rpi") {
+      continue;
+    }
+
+    String lastSeen = f["last_seen"]["stringValue"] | "";
+    int64_t seenEpoch = parseIsoUtcToEpoch(lastSeen);
+    if (hasServerEpoch) {
+      if (seenEpoch <= 0 || (nowSec - seenEpoch) >= 75LL) {
+        continue;
+      }
+    } else if (seenEpoch <= 0) {
+      continue;
+    }
+
+    return 1;
+  }
+  return 0;
+}
+
+bool patchBalieBelUnavailable() {
+  if (activeTerminalId.length() == 0 || WiFi.status() != WL_CONNECTED) return false;
+  JsonDocument doc;
+  JsonObject fields = doc["fields"].to<JsonObject>();
+  String nowIso = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
+  String rId = hasServerEpoch
+    ? ("br_" + String((unsigned long)getCurrentUtcEpoch()) + String(100 + (millis() % 900)))
+    : ("br_" + String(millis()));
+
+  cfgBellReplyId = rId;
+  dismissedBellReplyId = rId;
+
+  fields["bellActive"]["booleanValue"] = false;
+  fields["bellReplyId"]["stringValue"] = rId;
+  fields["bellReplyLine1"]["stringValue"] = "Geen medewerker";
+  fields["bellReplyLine2"]["stringValue"] = "beschikbaar!";
+  fields["bellReplyDurationSec"]["integerValue"] = "8";
+  fields["updatedAt"]["stringValue"] = nowIso;
+
+  String mask = "&updateMask.fieldPaths=bellActive&updateMask.fieldPaths=bellReplyId&updateMask.fieldPaths=bellReplyLine1&updateMask.fieldPaths=bellReplyLine2&updateMask.fieldPaths=bellReplyDurationSec&updateMask.fieldPaths=updatedAt";
+  if (hasServerEpoch) {
+    fields["picoLastSeen"]["stringValue"] = nowIso;
+    fields["picoFw"]["stringValue"] = String(FIRMWARE_VERSION);
+    fields["picoIp"]["stringValue"] = WiFi.localIP().toString();
+    fields["picoNfcReady"]["booleanValue"] = nfcReady;
+    mask += "&updateMask.fieldPaths=picoLastSeen&updateMask.fieldPaths=picoFw&updateMask.fieldPaths=picoIp&updateMask.fieldPaths=picoNfcReady";
+  }
+  return patchFirestore(mask, doc);
+}
+
 void annuleerDirect() {
   Serial.println("[STATE] Geannuleerd op keypad");
   nfcPhase = NFC_IDLE;
@@ -2784,6 +2912,21 @@ void handleConfiguredKeyAction(const String& action) {
   }
 
   if (action == "beep") {
+    int staffStatus = checkBellStaffAvailableInCloud();
+    if (staffStatus == 0) {
+      beep(600, 140);
+      delay(50);
+      beep(480, 200);
+      patchBalieBelUnavailable();
+      Serial.println("[BEL] Geen medewerker beschikbaar!");
+      if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+        lcdShow("Geen medewerker", "beschikbaar!");
+        currentState = STATE_SHOW_RESULT;
+        stateTimer = millis();
+        resultDurationMs = 4500;
+      }
+      return;
+    }
     beep(2400, 80);
     delay(40);
     beep(2800, 110);

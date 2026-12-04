@@ -283,6 +283,8 @@ interface AppContextType {
   rejectCashRequest: (requestId: string, reason?: string) => void;
   authorizeCashStaffUser: (user: PosUser | null) => boolean;
   verifyCashApprovalPin: (pin: string) => { valid: boolean; user?: PosUser; approverName?: string };
+  isCashStaffAvailable: boolean;
+  isBellStaffAvailable: boolean;
 
   // Product & Inventory Actions
   createProduct: (product: Omit<Product, 'id'>) => Promise<void>;
@@ -1142,20 +1144,40 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isRealtimeActive, setIsRealtimeActive] = useState<boolean>(true);
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(new Date());
 
+  const mergeMissingVoordeelMenus = useCallback((existing: Product[]): Product[] => {
+    const existingIds = new Set(existing.map((p) => Number(p.id)));
+    const newDefaults = ALL_DEFAULT_PRODUCTS.filter(
+      (defP) => defP.cat === "Voordeelmenu's" && !existingIds.has(Number(defP.id))
+    );
+    if (newDefaults.length === 0) return existing;
+    return [...existing, ...newDefaults].sort((a, b) => Number(a.id) - Number(b.id));
+  }, []);
+
   // POS State
   const [products, setProducts] = useState<Product[]>(() => {
     const version = localStorage.getItem('wd_products_version');
     const saved = localStorage.getItem('wd_products');
-    if (saved && version === 'v8_koekploeg_and_werkpay') {
+    if (saved && (version === 'v9_voordeelmenus' || version === 'v8_koekploeg_and_werkpay')) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length >= 10) {
-          return parsed;
+          const existingIds = new Set(parsed.map((p: Product) => Number(p.id)));
+          const missing = ALL_DEFAULT_PRODUCTS.filter(
+            (defP) => defP.cat === "Voordeelmenu's" && !existingIds.has(Number(defP.id))
+          );
+          const merged = missing.length > 0
+            ? [...parsed, ...missing].sort((a: Product, b: Product) => Number(a.id) - Number(b.id))
+            : parsed;
+          if (missing.length > 0 || version !== 'v9_voordeelmenus') {
+            localStorage.setItem('wd_products', JSON.stringify(merged));
+            localStorage.setItem('wd_products_version', 'v9_voordeelmenus');
+          }
+          return merged;
         }
       } catch {}
     }
     localStorage.setItem('wd_products', JSON.stringify(ALL_DEFAULT_PRODUCTS));
-    localStorage.setItem('wd_products_version', 'v8_koekploeg_and_werkpay');
+    localStorage.setItem('wd_products_version', 'v9_voordeelmenus');
     return ALL_DEFAULT_PRODUCTS;
   });
 
@@ -1300,14 +1322,85 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setManagerOverride(false);
   };
 
-  const authorizeCashStaffUser = (user: PosUser | null): boolean => {
+  const authorizeCashStaffUser = useCallback((user: PosUser | null): boolean => {
     if (!user) return false;
     if (user.is_banned || user.is_suspended || user.is_terminal_locked) return false;
     const uname = String(user.username || '').toLowerCase();
     if (!uname || uname === 'bestel_kassa' || uname === 'klant' || uname === 'rpi') return false;
     if (user.is_admin || uname === 'joas') return true;
     return Array.isArray(user.perms) && user.perms.includes('cash_pay');
-  };
+  }, []);
+
+  // Periodically prune stale activeSessions (>60s old) even when no Firestore writes occur
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setActiveSessions((prev) => {
+        const filtered = prev.filter((s) => {
+          const t = new Date(s.last_seen).getTime();
+          return Number.isFinite(t) && (now - t) < 60000;
+        });
+        return filtered.length === prev.length ? prev : filtered;
+      });
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const isCashStaffAvailable = React.useMemo(() => {
+    if (managerOverride) return true;
+    if (
+      authorizeCashStaffUser(currentPosUser) &&
+      posScreen !== 'afhaal' &&
+      posScreen !== 'volgscherm' &&
+      posScreen !== 'loyalty_terminal'
+    ) {
+      return true;
+    }
+    const now = Date.now();
+    return activeSessions.some((s) => {
+      const t = new Date(s.last_seen).getTime();
+      if (!Number.isFinite(t) || (now - t) >= 60000) return false;
+      if (s.pos_screen === 'afhaal' || s.pos_screen === 'volgscherm' || s.pos_screen === 'loyalty_terminal') {
+        return false;
+      }
+      const match = String(s.user_name || '').match(/\(@([^)]+)\)\s*$/);
+      if (!match) return false;
+      const uname = match[1].trim().toLowerCase();
+      const matchedUser = posUsers.find((u) => u.username.toLowerCase() === uname) || null;
+      return authorizeCashStaffUser(matchedUser);
+    });
+  }, [managerOverride, authorizeCashStaffUser, currentPosUser, posScreen, activeSessions, posUsers]);
+
+  const isBellStaffAvailable = React.useMemo(() => {
+    if (managerOverride) return true;
+    if (
+      authorizeCashStaffUser(currentPosUser) &&
+      posScreen !== 'afhaal' &&
+      posScreen !== 'keuken' &&
+      posScreen !== 'volgscherm' &&
+      posScreen !== 'loyalty_terminal'
+    ) {
+      return true;
+    }
+    const now = Date.now();
+    return activeSessions.some((s) => {
+      const t = new Date(s.last_seen).getTime();
+      if (!Number.isFinite(t) || (now - t) >= 60000) return false;
+      if (
+        s.pos_screen === 'afhaal' ||
+        s.pos_screen === 'keuken' ||
+        s.pos_screen === 'volgscherm' ||
+        s.pos_screen === 'loyalty_terminal'
+      ) {
+        return false;
+      }
+      const match = String(s.user_name || '').match(/\(@([^)]+)\)\s*$/);
+      if (!match) return false;
+      const uname = match[1].trim().toLowerCase();
+      const matchedUser = posUsers.find((u) => u.username.toLowerCase() === uname) || null;
+      return authorizeCashStaffUser(matchedUser);
+    });
+  }, [managerOverride, authorizeCashStaffUser, currentPosUser, posScreen, activeSessions, posUsers]);
 
   const verifyCashApprovalPin = (pin: string): { valid: boolean; user?: PosUser; approverName?: string } => {
     const cleanPin = String(pin || '').trim();
@@ -2234,9 +2327,11 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
       // 4. Products (full sync incl. keuzemenu's / options, brand, recipe)
       if (Array.isArray(dbProducts) && dbProducts.length > 0 && !isShadowbanned) {
-        const parsedProducts = dbProducts
-          .map(fromFirestoreProduct)
-          .sort((a, b) => Number(a.id) - Number(b.id));
+        const parsedProducts = mergeMissingVoordeelMenus(
+          dbProducts
+            .map(fromFirestoreProduct)
+            .sort((a, b) => Number(a.id) - Number(b.id))
+        );
         const prodSnap = JSON.stringify(parsedProducts);
         if (prodSnap !== cloudSnapshotsRef.current.products) {
           cloudSnapshotsRef.current.products = prodSnap;
@@ -2537,7 +2632,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       try {
         const dbProds = await fsGetCollection('products').catch(() => []);
         if (Array.isArray(dbProds) && dbProds.length >= 1) {
-          const parsed = dbProductsToSorted(dbProds);
+          const parsed = mergeMissingVoordeelMenus(dbProductsToSorted(dbProds));
           setProducts(parsed);
         } else {
           await saveProductsBatchToFirestore(ALL_DEFAULT_PRODUCTS);
@@ -2550,7 +2645,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     const dbProductsToSorted = (rows: any[]) =>
       rows.map(fromFirestoreProduct).sort((a, b) => Number(a.id) - Number(b.id));
     initSeedData();
-  }, []);
+  }, [mergeMissingVoordeelMenus]);
 
   // Active Device Heartbeat to pos_sessions (lightweight 15s heartbeat, skips hidden tabs)
   useEffect(() => {
@@ -2717,9 +2812,11 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       fsSubscribeCollection('products', (rawProds) => {
         if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
         if (!rawProds || rawProds.length === 0) return;
-        const parsed = rawProds
-          .map(fromFirestoreProduct)
-          .sort((a, b) => Number(a.id) - Number(b.id));
+        const parsed = mergeMissingVoordeelMenus(
+          rawProds
+            .map(fromFirestoreProduct)
+            .sort((a, b) => Number(a.id) - Number(b.id))
+        );
         const prodSnap = JSON.stringify(parsed);
         if (prodSnap !== cloudSnapshotsRef.current.products) {
           cloudSnapshotsRef.current.products = prodSnap;
@@ -5955,7 +6052,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
     saveDisasterRecoverySnapshot();
     localStorage.setItem('wd_products', JSON.stringify(ALL_DEFAULT_PRODUCTS));
-    localStorage.setItem('wd_products_version', 'v8_koekploeg_and_werkpay');
+    localStorage.setItem('wd_products_version', 'v9_voordeelmenus');
     setProducts(ALL_DEFAULT_PRODUCTS);
     try {
       await saveProductsBatchToFirestore(ALL_DEFAULT_PRODUCTS);
@@ -5969,7 +6066,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     try {
       const data = await fsGetCollection('products');
       if (data && data.length > 0) {
-        const parsed = data.map(fromFirestoreProduct).sort((a, b) => a.id - b.id);
+        const parsed = mergeMissingVoordeelMenus(
+          data.map(fromFirestoreProduct).sort((a, b) => a.id - b.id)
+        );
         setProducts(parsed);
         localStorage.setItem('wd_products', JSON.stringify(parsed));
         showToast(`📦 ${parsed.length} producten (incl. keuzemenu's) gesynchroniseerd met Firebase Cloud!`, 'success');
@@ -6244,6 +6343,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         rejectCashRequest,
         authorizeCashStaffUser,
         verifyCashApprovalPin,
+        isCashStaffAvailable,
+        isBellStaffAvailable,
         createProduct,
         updateProduct,
         deleteProduct,

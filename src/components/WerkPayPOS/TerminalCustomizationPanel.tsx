@@ -20,6 +20,7 @@ import {
   triggerHardwareTerminalBell,
 } from '../../services/firebase';
 import { useApp } from '../../context/AppContext';
+import { AudioFX } from '../../services/audio';
 import {
   BellRing,
   Check,
@@ -75,7 +76,7 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
   terminalId,
   liveState,
 }) => {
-  const { currentPosUser, authorizeCashStaffUser, managerOverride } = useApp();
+  const { currentPosUser, authorizeCashStaffUser, managerOverride, isBellStaffAvailable } = useApp();
   const canRespondToBell = Boolean(managerOverride || authorizeCashStaffUser(currentPosUser));
   const effective = useMemo(() => getHardwareTerminalEffectiveConfig(liveState), [liveState]);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -376,6 +377,12 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
   const handleTriggerBellFromWeb = async () => {
     setSavingSection('bell_test');
     try {
+      if (!isBellStaffAvailable) {
+        await replyToHardwareTerminalBell(terminalId, 'Geen medewerker', 'beschikbaar!', 8);
+        AudioFX.playSpeech('Er is momenteel geen medewerker beschikbaar.', 0, terminalId, true);
+        showNotice('err', 'Geen medewerker beschikbaar. Melding getoond op dit pinapparaat.');
+        return;
+      }
       await triggerHardwareTerminalBell(terminalId);
       showNotice('ok', 'Balie Bel signaal verstuurd!');
     } catch (err) {

@@ -7,6 +7,7 @@ import {
   TerminalCallbacks 
 } from '../../services/terminalService';
 import { showToast } from '../../services/appToast';
+import { AudioFX } from '../../services/audio';
 import { useApp } from '../../context/AppContext';
 import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
 import { accountMatchesUid } from '../../services/store';
@@ -18,6 +19,7 @@ import {
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalKeyAction,
   HardwareTerminalState,
+  replyToHardwareTerminalBell,
   subscribeHardwareTerminal,
   TERMINAL_KEY_ACTION_OPTIONS,
   triggerHardwareTerminalBell,
@@ -51,7 +53,7 @@ interface DiyTerminalModalProps {
 }
 
 export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onSimulateCardScan }) => {
-  const { bankAccounts } = useApp();
+  const { bankAccounts, isBellStaffAvailable } = useApp();
   const [selectedBoard, setSelectedBoard] = useState<'pico_w' | 'arduino'>('pico_w');
   const [nfcMode, setNfcMode] = useState<'i2c' | 'spi'>('i2c');
   const [isConnected, setIsConnected] = useState<boolean>(terminalManager.getIsConnected());
@@ -443,6 +445,24 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       return;
     }
     if (action === 'beep') {
+      if (!isBellStaffAvailable) {
+        AudioFX.playSpeech(
+          'Er is momenteel geen medewerker beschikbaar.',
+          0,
+          activeTerminalId || 'pinapparaat',
+          true
+        );
+        showToast('Geen medewerker beschikbaar voor de balie bel.', 'warning');
+        if (activeTerminalId) {
+          replyToHardwareTerminalBell(activeTerminalId, 'Geen medewerker', 'beschikbaar!', 8).catch(() => {});
+        }
+        if (simState === 'idle') {
+          setSimLcdLine1('Geen medewerker');
+          setSimLcdLine2('beschikbaar!');
+          setTimeout(restoreSimIdleScreen, 4000);
+        }
+        return;
+      }
       if (activeTerminalId) {
         triggerHardwareTerminalBell(activeTerminalId).catch(() => {});
       }

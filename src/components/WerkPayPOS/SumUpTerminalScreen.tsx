@@ -78,7 +78,7 @@ import {
 
 interface SumUpTerminalScreenProps {
   isCompactMobileShell?: boolean;
-  onSwitchToFullVersion?: () => void;
+  onOpenMobileOrderLookup?: () => void;
 }
 
 type SumUpTab = 'charge' | 'history' | 'kassa_tools' | 'tools';
@@ -94,7 +94,7 @@ interface QuickCartEntry {
 
 export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   isCompactMobileShell = false,
-  onSwitchToFullVersion
+  onOpenMobileOrderLookup
 }) => {
   const {
     currentPosUser,
@@ -1035,15 +1035,15 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {onSwitchToFullVersion && (
+            {onOpenMobileOrderLookup && (
               <button
                 type="button"
-                onClick={onSwitchToFullVersion}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold flex items-center gap-1"
-                title="Ga naar volledige kassa & bestelschermen"
+                onClick={onOpenMobileOrderLookup}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1"
+                title="Bestelling bekijken op ordernummer of naam"
               >
-                <Monitor className="w-3.5 h-3.5 text-blue-400" />
-                <span>Volledig</span>
+                <Search className="w-3.5 h-3.5 text-amber-400" />
+                <span>Bestelling</span>
               </button>
             )}
             <button

@@ -4,6 +4,7 @@ import { euro, formatCardUid } from '../../services/store';
 import { CashApprovalModal } from './CashApprovalModal';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { terminalManager, TerminalCallbacks } from '../../services/terminalService';
+import { AudioFX } from '../../services/audio';
 import { TerminalSelector } from './TerminalSelector';
 import {
   claimHardwareTerminalPayMode,
@@ -85,7 +86,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     posUsers,
     managerOverride,
     authorizeCashStaffUser,
-    verifyMasterPin
+    verifyMasterPin,
+    isCashStaffAvailable
   } = useApp();
 
   const [paymentMethod, setPaymentMethod] = useState<'workpay' | 'cash' | 'giftcard'>('workpay');
@@ -123,6 +125,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const [cashApprovalData, setCashApprovalData] = useState<{ received: number; change: number; acceptedBy: string; approvalPin?: string } | null>(null);
   const [waitingCashRequest, setWaitingCashRequest] = useState<CashPaymentRequest | null>(null);
   const cashCheckoutInFlightRef = useRef<boolean>(false);
+  const spokenNoCashStaffReqIdRef = useRef<string>('');
 
   // DIY Terminal Modal
   const [selectedTerminalId, setSelectedTerminalId] = useState<string>(() => getActiveHardwareTerminalId());
@@ -540,6 +543,22 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
       setWaitingCashRequest(null);
     }
   }, [cashRequests, waitingCashRequest, orderType, identifier, activeLoyaltyCustomer, processCheckout, onClose]);
+
+  // Speak local-only (fromBroadcast=true) notification when a cash request is waiting and no cash staff is available
+  useEffect(() => {
+    if (!waitingCashRequest) return;
+    if (!isCashStaffAvailable && spokenNoCashStaffReqIdRef.current !== waitingCashRequest.id) {
+      spokenNoCashStaffReqIdRef.current = waitingCashRequest.id;
+      try {
+        AudioFX.playSpeech(
+          'Er is momenteel geen medewerker beschikbaar.',
+          orderNo,
+          identifier.trim() || 'kassa',
+          true
+        );
+      } catch {}
+    }
+  }, [waitingCashRequest, isCashStaffAvailable, orderNo, identifier]);
 
   const handleConfirmPayment = async () => {
     setErrorMessage('');
@@ -1746,20 +1765,46 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
 
               {!isAuthorizedCashier ? (
                 waitingCashRequest ? (
-                  <div className="p-4 bg-amber-950/40 border-2 border-amber-500/60 rounded-2xl space-y-3 text-xs text-center">
-                    <div className="w-12 h-12 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center justify-center mx-auto">
-                      <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+                  <div className={`p-4 border-2 rounded-2xl space-y-3 text-xs text-center ${
+                    !isCashStaffAvailable
+                      ? 'bg-rose-950/45 border-rose-500/70'
+                      : 'bg-amber-950/40 border-amber-500/60'
+                  }`}>
+                    <div className={`w-12 h-12 rounded-full border flex items-center justify-center mx-auto ${
+                      !isCashStaffAvailable
+                        ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+                        : 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                    }`}>
+                      {!isCashStaffAvailable ? (
+                        <AlertCircle className="w-6 h-6 text-rose-400" />
+                      ) : (
+                        <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+                      )}
                     </div>
-                    <div>
-                      <h4 className="font-black text-sm text-amber-300">
-                        Betaalverzoek verstuurd naar medewerker!
-                      </h4>
-                      <p className="text-slate-300 text-xs mt-1 leading-relaxed">
-                        Ga naar de kassa of wacht tot een medewerker op het kassa- of managerscherm je contante betaling van <strong>{euro(finalTotal)}</strong> accepteert.
-                      </p>
-                    </div>
+                    {!isCashStaffAvailable ? (
+                      <div>
+                        <h4 className="font-black text-sm text-rose-300">
+                          Geen medewerker beschikbaar!
+                        </h4>
+                        <p className="text-slate-200 text-xs mt-1 leading-relaxed">
+                          Er is momenteel <strong>geen medewerker beschikbaar</strong> om contant geld van <strong>{euro(finalTotal)}</strong> aan te nemen. Kies eventueel een andere betaalmethode of wacht tot een medewerker inlogt.
+                        </p>
+                      </div>
+                    ) : (
+                      <div>
+                        <h4 className="font-black text-sm text-amber-300">
+                          Betaalverzoek verstuurd naar medewerker!
+                        </h4>
+                        <p className="text-slate-300 text-xs mt-1 leading-relaxed">
+                          Ga naar de kassa of wacht tot een medewerker op het kassa- of managerscherm je contante betaling van <strong>{euro(finalTotal)}</strong> accepteert.
+                        </p>
+                      </div>
+                    )}
                     <div className="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800 text-[11px] text-slate-400">
-                      Bestelnummer: <strong className="text-white font-mono tabular-nums">#{orderNo}</strong> · Status: <span className="text-amber-400 font-bold">Wachten op kassa-goedkeuring...</span>
+                      Bestelnummer: <strong className="text-white font-mono tabular-nums">#{orderNo}</strong> · Status:{' '}
+                      <span className={!isCashStaffAvailable ? 'text-rose-400 font-bold' : 'text-amber-400 font-bold'}>
+                        {!isCashStaffAvailable ? 'Geen medewerker beschikbaar' : 'Wachten op kassa-goedkeuring...'}
+                      </span>
                     </div>
                     <button
                       type="button"

@@ -101,8 +101,24 @@ export function getProductPhoto(prod: Pick<Product, 'name' | 'cat' | 'brand' | '
   const name = (prod.name || '').toLowerCase();
   const cat = (prod.cat || '').toLowerCase();
 
+  // 0. Koekploeg brand photo priority for Voordeelmenu's
+  if (prod.brand === 'koekploeg' || prod.id >= 200) {
+    if (name.includes('ijs') || name.includes('flurry') || name.includes('sundae') || name.includes('bossche bol') || name.includes('zoete pauze')) {
+      return dessertIcecreamPhoto;
+    }
+    if (name.includes('milkshake') || name.includes('shake')) {
+      return drinksShakePhoto;
+    }
+    if (name.includes('appeltaart') || name.includes('taart')) {
+      return applePieDonutPhoto;
+    }
+    if (cat.includes('voordeel') || name.includes('stroopwafel') || name.includes('koek')) {
+      return koekStroopwafelPhoto;
+    }
+  }
+
   // 1. Wraps
-  if (name.includes('wrap')) {
+  if (name.includes('wrap') && !cat.includes('voordeel')) {
     return tortillaWrapPhoto;
   }
 

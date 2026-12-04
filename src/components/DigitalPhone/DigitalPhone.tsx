@@ -91,7 +91,8 @@ export const DigitalPhone: React.FC = () => {
     orders,
     posUsers,
     createCashRequest,
-    saveBankAccount
+    saveBankAccount,
+    isCashStaffAvailable
   } = useApp();
 
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -1270,9 +1271,15 @@ export const DigitalPhone: React.FC = () => {
       setWdCashSuccess(true);
       setWdCashAmount('');
       setWdCashReason('');
-      try { AudioFX.bell(); } catch {}
       setTimeout(() => setWdCashSuccess(false), 4000);
-      showToast(`Kas-aanvraag van ${euro(amt)} ingediend!`, 'success');
+      if (!isCashStaffAvailable) {
+        try { AudioFX.beep(); } catch {}
+        AudioFX.playSpeech('Er is momenteel geen medewerker beschikbaar.', 0, wdEmpUser.name, true);
+        showToast('Kas-aanvraag ingediend, maar er is geen medewerker beschikbaar.', 'warning');
+      } else {
+        try { AudioFX.bell(); } catch {}
+        showToast(`Kas-aanvraag van ${euro(amt)} ingediend!`, 'success');
+      }
     }
   };
 
@@ -1859,9 +1866,15 @@ export const DigitalPhone: React.FC = () => {
                           </button>
 
                           {wdCashSuccess && (
-                            <div className="p-2 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] text-center font-bold animate-pulse">
-                              Aanvraag ingediend ter goedkeuring.
-                            </div>
+                            !isCashStaffAvailable ? (
+                              <div className="p-2 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[9px] text-center font-bold">
+                                Geen medewerker beschikbaar — aanvraag staat in wachtrij.
+                              </div>
+                            ) : (
+                              <div className="p-2 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[9px] text-center font-bold animate-pulse">
+                                Aanvraag ingediend ter goedkeuring.
+                              </div>
+                            )
                           )}
                         </div>
                       </div>

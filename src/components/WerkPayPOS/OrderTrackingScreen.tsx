@@ -22,7 +22,9 @@ import {
   ShoppingBag,
   Radio,
   Zap,
-  CheckCircle2
+  CheckCircle2,
+  Search,
+  X
 } from 'lucide-react';
 
 export const OrderTrackingScreen: React.FC = () => {
@@ -40,8 +42,22 @@ export const OrderTrackingScreen: React.FC = () => {
   } = useApp();
 
   const [hasPlayedChime, setHasPlayedChime] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
 
   const myOrders = getUserOrders();
+
+  const searchMatches = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const numQ = q.replace(/^#/, '');
+    return orders.filter(o => {
+      const noMatch = String(o.no).includes(numQ) && numQ.length > 0;
+      const idMatch = (o.identifier || '').toLowerCase().includes(q);
+      const acctMatch = (o.paymentMeta?.account || '').toLowerCase().includes(q);
+      const refMatch = (o.paymentMeta?.reference || '').toLowerCase().includes(q);
+      return noMatch || idMatch || acctMatch || refMatch;
+    });
+  }, [orders, searchQuery]);
 
   // If no order is selected yet, default to the most recent user order or latest order
   const effectiveOrderNo = trackedOrderNo || (myOrders.length > 0 ? myOrders[0].no : (orders.length > 0 ? orders[0].no : null));
@@ -82,6 +98,46 @@ export const OrderTrackingScreen: React.FC = () => {
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
               Er is momenteel geen actieve bestelling op de radar. Plaats een bestelling via de kassa of selecteer een bestelnummer hieronder.
             </p>
+          </div>
+
+          <div className="space-y-2 text-left pt-2 border-t border-slate-800">
+            <label className="text-xs text-slate-300 font-bold block">
+              Zoek bestelling op ordernummer of naam:
+            </label>
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Bijv. #1005 of Jan..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-8 py-2.5 text-xs text-white focus:outline-none focus:border-amber-400"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {searchQuery.trim() && (
+              <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto pt-1">
+                {searchMatches.length > 0 ? searchMatches.map(o => (
+                  <button
+                    key={o.no}
+                    onClick={() => { setTrackedOrderNo(o.no); setSearchQuery(''); }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-mono font-bold text-xs border border-amber-500/30 transition"
+                  >
+                    #{o.no} {o.identifier ? `· ${o.identifier}` : ''} ({getStatusMeta(o.status).shortLabel})
+                  </button>
+                )) : (
+                  <span className="text-xs text-slate-500">Geen bestelling gevonden voor "{searchQuery}".</span>
+                )}
+              </div>
+            )}
           </div>
 
           {orders.length > 0 && (
@@ -196,6 +252,46 @@ export const OrderTrackingScreen: React.FC = () => {
             <span>Afhaal-TV</span>
           </button>
         </div>
+      </div>
+
+      {/* Search by Ordernummer or Naam */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Zoek bestelling op ordernummer (bijv. 1005) of naam..."
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-8 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+        {searchQuery.trim() && (
+          <div className="flex flex-wrap gap-2 pt-1">
+            {searchMatches.length > 0 ? searchMatches.slice(0, 10).map(o => (
+              <button
+                key={o.no}
+                onClick={() => { setTrackedOrderNo(o.no); setSearchQuery(''); }}
+                className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-amber-300 font-mono font-bold text-xs border border-amber-500/30 transition"
+              >
+                #{o.no} {o.identifier ? `· ${o.identifier}` : ''} ({getStatusMeta(o.status).shortLabel})
+              </button>
+            )) : (
+              <span className="text-xs text-slate-400">Geen bestelling gevonden voor "{searchQuery}".</span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Orders Switcher Chips */}
