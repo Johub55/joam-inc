@@ -1,30 +1,49 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
-import { euro } from '../services/store';
 import { showToast } from '../services/appToast';
-import { BankTransaction } from '../types';
-import { 
-  X, 
-  Trophy, 
-  Flame, 
-  Car, 
-  Navigation, 
-  Volume2, 
-  VolumeX, 
-  Zap, 
-  Shield, 
+import {
+  X,
+  Car,
+  Volume2,
+  VolumeX,
+  Zap,
+  Shield,
   RotateCcw,
-  Sparkles,
-  Award,
   Heart,
   Crosshair,
-  MapPin,
-  Compass,
   CreditCard,
   CheckCircle2,
-  Wallet
+  Wallet,
+  Pause,
+  Play,
+  Sun,
+  Moon,
+  CloudRain,
+  Gamepad2,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  Flame,
+  Wrench,
 } from 'lucide-react';
 import { AudioFX } from '../services/audio';
+import {
+  BUILDINGS,
+  GtaGameState,
+  GtaTimeOfDay,
+  GtaVehicleId,
+  GtaWeaponId,
+  GtaWeather,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  ROADS,
+  TARGET_NAMES,
+  VEHICLES,
+  WEAPONS,
+  getWrappedDelta,
+  wrapCoord,
+} from './gta/gtaConfig';
 
 interface GtaEasterEggModalProps {
   isOpen: boolean;
@@ -74,6 +93,16 @@ interface Pedestrian {
   color: string;
 }
 
+interface TrafficCar {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  color: string;
+  health: number;
+}
+
 interface Bullet {
   x: number;
   y: number;
@@ -81,22 +110,33 @@ interface Bullet {
   vy: number;
   life: number;
   damage: number;
+  isRocket?: boolean;
+  fromCop?: boolean;
 }
 
 interface CopCar {
   id: number;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
   speed: number;
   angle: number;
   health: number;
   maxHealth: number;
   active: boolean;
   respawnTimer: number;
-  color: string;
-  isBlownUp: boolean;
+  tier: 'cruiser' | 'interceptor' | 'swat';
+  shootCooldown: number;
+}
+
+interface HeliBoss {
+  active: boolean;
+  x: number;
+  y: number;
+  angle: number;
+  health: number;
+  maxHealth: number;
+  shootCooldown: number;
+  respawnTimer: number;
 }
 
 interface Tree {
@@ -105,104 +145,33 @@ interface Tree {
   radius: number;
 }
 
-interface Building {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  name: string;
-  color: string;
-}
-
-// Map Dimensions
-const MAP_WIDTH = 3600;
-const MAP_HEIGHT = 2700;
-
-// Helper for seamless infinite toroidal map wrapping calculations
-const getWrappedDelta = (from: number, to: number, max: number) => {
-  let d = to - from;
-  while (d > max / 2) d -= max;
-  while (d < -max / 2) d += max;
-  return d;
+const isPointInAnyBuilding = (x: number, y: number, pad = 0): boolean => {
+  const lx = wrapCoord(x, MAP_WIDTH);
+  const ly = wrapCoord(y, MAP_HEIGHT);
+  return BUILDINGS.some(
+    (b) =>
+      lx >= b.x - pad &&
+      lx <= b.x + b.width + pad &&
+      ly >= b.y - pad &&
+      ly <= b.y + b.height + pad
+  );
 };
-
-// Static Constants declared outside the component to prevent Temporal Dead Zone (TDZ)
-const BUILDINGS: Building[] = [
-  // ROW 1: y = 100
-  { x: 100, y: 100, width: 250, height: 180, name: 'Burger Fabriek West', color: '#1e293b' },
-  { x: 450, y: 100, width: 200, height: 180, name: 'Saus Depot', color: '#334155' },
-  { x: 800, y: 100, width: 350, height: 180, name: 'Residential Block A', color: '#1e293b' },
-  { x: 1350, y: 100, width: 300, height: 180, name: 'Friet Kantoor Noord', color: '#1e293b' },
-  { x: 1800, y: 100, width: 250, height: 180, name: 'Supermarkt XL', color: '#111827' },
-  { x: 2200, y: 100, width: 300, height: 180, name: 'Snelweg Tolpoort', color: '#1e293b' },
-  { x: 2650, y: 100, width: 400, height: 180, name: 'De Koekploeg Bakkerij 🍪', color: '#7c2d12' },
-  { x: 3150, y: 100, width: 300, height: 180, name: 'Logistiek Centrum', color: '#1e293b' },
-
-  // ROW 2: y = 450
-  { x: 100, y: 450, width: 250, height: 220, name: 'Appartementen Zuid', color: '#1e293b' },
-  { x: 850, y: 450, width: 400, height: 220, name: 'Werkdonalds Megastore 🍔', color: '#dc2626' },
-  { x: 1450, y: 450, width: 250, height: 220, name: 'Politiebureau Centrum 🚨', color: '#1e3a8a' },
-  { x: 1800, y: 450, width: 300, height: 220, name: 'Joas Security Mansion 🏰', color: '#111827' },
-  { x: 2300, y: 450, width: 450, height: 220, name: 'Winkelboulevard Noord', color: '#1e293b' },
-  { x: 2900, y: 450, width: 350, height: 220, name: 'Saus Distributie', color: '#334155' },
-
-  // ROW 3: y = 900
-  { x: 100, y: 900, width: 350, height: 180, name: 'Bedrijvenpark Oost', color: '#1e293b' },
-  { x: 650, y: 900, width: 150, height: 180, name: 'Mini Mall', color: '#334155' },
-  { x: 1100, y: 900, width: 400, height: 180, name: 'Winkelcentrum Centrum', color: '#1e293b' },
-  { x: 1650, y: 900, width: 300, height: 180, name: 'WerkPay Bank HQ 💰', color: '#0f172a' },
-  { x: 2100, y: 900, width: 400, height: 180, name: 'City Hall / Stadhuis', color: '#1e3a8a' },
-  { x: 2650, y: 900, width: 350, height: 180, name: 'Stadspark Paviljoen 🌳', color: '#064e3b' },
-  { x: 3150, y: 900, width: 300, height: 180, name: 'Gym & Sports Arena', color: '#1e293b' },
-
-  // ROW 4: y = 1350
-  { x: 100, y: 1350, width: 300, height: 220, name: 'Parkwijk Villa’s', color: '#1e293b' },
-  { x: 600, y: 1350, width: 450, height: 220, name: 'Industrieel Haven Depot', color: '#334155' },
-  { x: 1250, y: 1350, width: 300, height: 220, name: 'Schoonmaak Opslag', color: '#1e293b' },
-  { x: 1750, y: 1350, width: 400, height: 220, name: 'Strandboulevard Winkel', color: '#1e293b' },
-  { x: 2300, y: 1350, width: 250, height: 220, name: 'McDonalds Rivalen', color: '#7f1d1d' },
-  { x: 2700, y: 1350, width: 400, height: 220, name: 'Werkdonalds Haven Terminal', color: '#dc2626' },
-  { x: 3200, y: 1350, width: 250, height: 220, name: 'Vuurtoren Kwartier', color: '#1e293b' },
-
-  // ROW 5: y = 1800
-  { x: 150, y: 1800, width: 400, height: 180, name: 'Nieuwbouwwijk West', color: '#1e293b' },
-  { x: 750, y: 1800, width: 300, height: 180, name: 'Saus Silo complex', color: '#334155' },
-  { x: 1200, y: 1800, width: 350, height: 180, name: 'Appartementen Oost', color: '#1e293b' },
-  { x: 1700, y: 1800, width: 450, height: 180, name: 'Mega Bioscoop', color: '#111827' },
-  { x: 2300, y: 1800, width: 300, height: 180, name: 'WerkPay Cloud Server farm', color: '#0f172a' },
-  { x: 2800, y: 1800, width: 350, height: 180, name: 'Friet Snijderij', color: '#1e293b' },
-
-  // ROW 6: y = 2250
-  { x: 200, y: 2250, width: 350, height: 250, name: 'Suburban Residential B', color: '#1e293b' },
-  { x: 700, y: 2250, width: 300, height: 250, name: 'Afvalverwerking Stad', color: '#334155' },
-  { x: 1150, y: 2250, width: 500, height: 250, name: 'Winkelcentrum Zuid', color: '#1e293b' },
-  { x: 1850, y: 2250, width: 300, height: 250, name: 'Werkdonalds Training Center 🎓', color: '#dc2626' },
-  { x: 2350, y: 2250, width: 450, height: 250, name: 'Haven Containeroverslag', color: '#334155' },
-  { x: 2950, y: 2250, width: 400, height: 250, name: 'Jachthaven Clubhuis ⛵', color: '#0f172a' }
-];
-
-const ROADS = [
-  // Horizontal highways
-  { x: 0, y: 340, w: MAP_WIDTH, h: 80 },
-  { x: 0, y: 760, w: MAP_WIDTH, h: 80 },
-  { x: 0, y: 1170, w: MAP_WIDTH, h: 80 },
-  { x: 0, y: 1650, w: MAP_WIDTH, h: 80 },
-  { x: 0, y: 2060, w: MAP_WIDTH, h: 80 },
-  { x: 0, y: 2560, w: MAP_WIDTH, h: 80 },
-  // Vertical highways
-  { x: 380, y: 0, w: 80, h: MAP_HEIGHT },
-  { x: 1150, y: 0, w: 80, h: MAP_HEIGHT },
-  { x: 1550, y: 0, w: 80, h: MAP_HEIGHT },
-  { x: 2150, y: 0, w: 80, h: MAP_HEIGHT },
-  { x: 2780, y: 0, w: 80, h: MAP_HEIGHT },
-  { x: 3380, y: 0, w: 80, h: MAP_HEIGHT }
-];
 
 export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, onClose }) => {
   const { currentBankAccount, claimGtaReward } = useApp();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
+  // Game Flow & Settings
+  const [gameState, setGameState] = useState<GtaGameState>('TITLE_MENU');
+  const [selectedVehicleId, setSelectedVehicleId] = useState<GtaVehicleId>('bezorgbus');
+  const [timeOfDay, setTimeOfDay] = useState<GtaTimeOfDay>('day');
+  const [weather, setWeather] = useState<GtaWeather>('clear');
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [showTouchControls, setShowTouchControls] = useState<boolean>(false);
+  const [runId, setRunId] = useState<number>(0);
+
+  // Live HUD State
   const [score, setScore] = useState<number>(0);
   const [highScore, setHighScore] = useState<number>(() => {
     return parseInt(localStorage.getItem('wd_gta_high_score') || '0', 10);
@@ -210,173 +179,299 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
   const [wantedLevel, setWantedLevel] = useState<number>(1);
   const [burgersDelivered, setBurgersDelivered] = useState<number>(0);
   const [health, setHealth] = useState<number>(100);
+  const [maxHealth, setMaxHealth] = useState<number>(100);
   const [nitro, setNitro] = useState<number>(100);
-  const [isNitroActive, setIsNitroActive] = useState<boolean>(false);
   const [combo, setCombo] = useState<number>(1);
-  const [isGameOver, setIsGameOver] = useState<boolean>(false);
   const [lives, setLives] = useState<number>(5);
-  const [ammo, setAmmo] = useState<number>(30);
-  const [statusMsg, setStatusMsg] = useState<string>('🚨 WERKDONALDS GTA: Rijd naar de groene bezorgzone en schiet op politie met KLIK of F!');
-  const [restartTrigger, setRestartTrigger] = useState<number>(0);
+  const [activeWeapon, setActiveWeapon] = useState<GtaWeaponId>('pistol');
+  const [shotgunAmmo, setShotgunAmmo] = useState<number>(16);
+  const [bazookaAmmo, setBazookaAmmo] = useState<number>(4);
+  const [targetDistanceM, setTargetDistanceM] = useState<number>(0);
+  const [speedKmh, setSpeedKmh] = useState<number>(0);
+  const [statusMsg, setStatusMsg] = useState<string>(
+    'Rijd naar de groene bezorgzone en houd politie op afstand!'
+  );
   const [hasClaimedReward, setHasClaimedReward] = useState<boolean>(false);
   const [claimStatus, setClaimStatus] = useState<string>('');
 
-  // Simple Synthesized Web Audio Sound Effects
-  const playRetroTone = (freq: number, type: OscillatorType, duration: number, vol = 0.15) => {
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) audioCtxRef.current = new AudioCtx();
-      }
-      if (!audioCtxRef.current) return;
-      if (audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume();
-      }
-
-      const osc = audioCtxRef.current.createOscillator();
-      const gain = audioCtxRef.current.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, audioCtxRef.current.currentTime);
-      gain.gain.setValueAtTime(vol, audioCtxRef.current.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtxRef.current.currentTime + duration);
-
-      osc.connect(gain);
-      gain.connect(audioCtxRef.current.destination);
-      osc.start();
-      osc.stop(audioCtxRef.current.currentTime + duration);
-    } catch {}
-  };
-
-  const playGunshotSound = () => {
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) audioCtxRef.current = new AudioCtx();
-      }
-      if (!audioCtxRef.current) return;
-      if (audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume();
-      }
-
-      // Synthesize noise/snap sound for pistol
-      const bufferSize = audioCtxRef.current.sampleRate * 0.1; // 100ms
-      const buffer = audioCtxRef.current.createBuffer(1, bufferSize, audioCtxRef.current.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-
-      const noiseNode = audioCtxRef.current.createBufferSource();
-      noiseNode.buffer = buffer;
-
-      const filter = audioCtxRef.current.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(1000, audioCtxRef.current.currentTime);
-
-      const gain = audioCtxRef.current.createGain();
-      gain.gain.setValueAtTime(0.3, audioCtxRef.current.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtxRef.current.currentTime + 0.1);
-
-      noiseNode.connect(filter);
-      filter.connect(gain);
-      gain.connect(audioCtxRef.current.destination);
-
-      noiseNode.start();
-    } catch {}
-  };
-
-  const playExplosionSound = () => {
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) audioCtxRef.current = new AudioCtx();
-      }
-      if (!audioCtxRef.current) return;
-      if (audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume();
-      }
-
-      // Synthesize deep rumble for explosion
-      const bufferSize = audioCtxRef.current.sampleRate * 0.4; // 400ms
-      const buffer = audioCtxRef.current.createBuffer(1, bufferSize, audioCtxRef.current.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-
-      const noiseNode = audioCtxRef.current.createBufferSource();
-      noiseNode.buffer = buffer;
-
-      const filter = audioCtxRef.current.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(200, audioCtxRef.current.currentTime);
-      filter.frequency.exponentialRampToValueAtTime(30, audioCtxRef.current.currentTime + 0.4);
-
-      const gain = audioCtxRef.current.createGain();
-      gain.gain.setValueAtTime(0.5, audioCtxRef.current.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtxRef.current.currentTime + 0.4);
-
-      noiseNode.connect(filter);
-      filter.connect(gain);
-      gain.connect(audioCtxRef.current.destination);
-
-      noiseNode.start();
-    } catch {}
-  };
+  // Refs synced into the animation loop without tearing down the canvas
+  const gameStateRef = useRef<GtaGameState>(gameState);
+  const timeOfDayRef = useRef<GtaTimeOfDay>(timeOfDay);
+  const weatherRef = useRef<GtaWeather>(weather);
+  const isMutedRef = useRef<boolean>(isMuted);
+  const activeWeaponRef = useRef<GtaWeaponId>(activeWeapon);
+  const virtualKeysRef = useRef<Record<string, boolean>>({});
+  const highScoreRef = useRef<number>(highScore);
 
   useEffect(() => {
-    if (!isOpen) return;
+    gameStateRef.current = gameState;
+  }, [gameState]);
+  useEffect(() => {
+    timeOfDayRef.current = timeOfDay;
+  }, [timeOfDay]);
+  useEffect(() => {
+    weatherRef.current = weather;
+  }, [weather]);
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+  useEffect(() => {
+    activeWeaponRef.current = activeWeapon;
+  }, [activeWeapon]);
+  useEffect(() => {
+    highScoreRef.current = highScore;
+  }, [highScore]);
 
-    try { AudioFX.success(); } catch {}
+  // Reset to title menu whenever modal closes/reopens cleanly
+  useEffect(() => {
+    if (!isOpen) {
+      setGameState('TITLE_MENU');
+      virtualKeysRef.current = {};
+    }
+  }, [isOpen]);
+
+  // Web Audio Helpers
+  const getAudioCtx = useCallback((): AudioContext | null => {
+    if (isMutedRef.current) return null;
+    try {
+      if (!audioCtxRef.current) {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) audioCtxRef.current = new AudioCtx();
+      }
+      if (!audioCtxRef.current) return null;
+      if (audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const playRetroTone = useCallback(
+    (freq: number, type: OscillatorType, duration: number, vol = 0.12) => {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      try {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, ctx.currentTime);
+        gain.gain.setValueAtTime(vol, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + duration);
+      } catch {}
+    },
+    [getAudioCtx]
+  );
+
+  const playHornSound = useCallback(() => {
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    try {
+      [340, 425].forEach((freq) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.18);
+      });
+    } catch {}
+  }, [getAudioCtx]);
+
+  const playGunshotSound = useCallback(
+    (weapon: GtaWeaponId) => {
+      const ctx = getAudioCtx();
+      if (!ctx) return;
+      try {
+        const dur = weapon === 'bazooka' ? 0.25 : weapon === 'shotgun' ? 0.16 : 0.09;
+        const bufferSize = Math.floor(ctx.sampleRate * dur);
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+
+        const noiseNode = ctx.createBufferSource();
+        noiseNode.buffer = buffer;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(
+          weapon === 'bazooka' ? 420 : weapon === 'shotgun' ? 850 : 1200,
+          ctx.currentTime
+        );
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(weapon === 'shotgun' ? 0.34 : 0.25, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+
+        noiseNode.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        noiseNode.start();
+      } catch {}
+    },
+    [getAudioCtx]
+  );
+
+  const playExplosionSound = useCallback(() => {
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    try {
+      const bufferSize = Math.floor(ctx.sampleRate * 0.42);
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+
+      const noiseNode = ctx.createBufferSource();
+      noiseNode.buffer = buffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(240, ctx.currentTime);
+      filter.frequency.exponentialRampToValueAtTime(32, ctx.currentTime + 0.42);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.45, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.42);
+
+      noiseNode.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      noiseNode.start();
+    } catch {}
+  }, [getAudioCtx]);
+
+  const startNewRun = useCallback(
+    (vehicleId: GtaVehicleId = selectedVehicleId) => {
+      const spec = VEHICLES.find((v) => v.id === vehicleId) || VEHICLES[0];
+      setHealth(spec.maxHealth);
+      setMaxHealth(spec.maxHealth);
+      setLives(spec.lives);
+      setNitro(100);
+      setScore(0);
+      setBurgersDelivered(0);
+      setWantedLevel(1);
+      setCombo(1);
+      setActiveWeapon('pistol');
+      activeWeaponRef.current = 'pistol';
+      setShotgunAmmo(16);
+      setBazookaAmmo(4);
+      setHasClaimedReward(false);
+      setClaimStatus('');
+      setStatusMsg('Rijd naar de groene bezorgzone en houd politie op afstand!');
+      setGameState('PLAYING');
+      gameStateRef.current = 'PLAYING';
+      setRunId((prev) => prev + 1);
+      if (!isMutedRef.current) {
+        try {
+          AudioFX.success();
+        } catch {}
+      }
+    },
+    [selectedVehicleId]
+  );
+
+  // Global ESC & P keyboard handling even on Title/Pause/Game Over screens
+  useEffect(() => {
+    if (!isOpen) return;
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (gameStateRef.current === 'PLAYING') {
+          setGameState('PAUSED');
+        } else {
+          onClose();
+        }
+      } else if (e.code === 'KeyP') {
+        if (gameStateRef.current === 'PLAYING') {
+          setGameState('PAUSED');
+        } else if (gameStateRef.current === 'PAUSED') {
+          setGameState('PLAYING');
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [isOpen, onClose]);
+
+  // Main Canvas Game Loop (Initialized per runId while modal is open & game started)
+  useEffect(() => {
+    if (!isOpen || runId === 0) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationFrameId: number;
+    const vehicleSpec = VEHICLES.find((v) => v.id === selectedVehicleId) || VEHICLES[0];
+
+    let animationFrameId = 0;
+    let lastFrameTime = performance.now();
+    let lastHudSyncTime = 0;
+
     let localScore = 0;
     let localDelivered = 0;
-    let localHealth = 100;
+    let localHealth = vehicleSpec.maxHealth;
     let localNitro = 100;
     let localWanted = 1;
     let localCombo = 1;
-    let localLives = 5;
-    let localAmmo = 30;
+    let localLives = vehicleSpec.lives;
+    let localShotgunAmmo = 16;
+    let localBazookaAmmo = 4;
     let screenShake = 0;
     let invulnerableTimer = 0;
     let shootCooldown = 0;
+    let hornCooldown = 0;
+    let deliveryStreakTimer = 30 * 60; // ~30 seconds in 60fps frames for rush bonus
 
-    // Player starts at center of the massive 3600x2700 map
+    // Start player on a clear central avenue intersection (never inside a building)
     const player = {
-      x: 1800,
-      y: 1350,
+      x: 1590,
+      y: 1210,
       angle: 0,
       speed: 0,
-      maxSpeed: 4.8,
-      accel: 0.19,
-      friction: 0.94,
-      rotSpeed: 0.068,
-      width: 24,
-      height: 42
+      vx: 0,
+      vy: 0,
+      maxSpeed: vehicleSpec.maxSpeed,
+      accel: vehicleSpec.accel,
+      friction: 0.945,
+      rotSpeed: vehicleSpec.rotSpeed,
+      driftGrip: vehicleSpec.driftGrip,
+      width: vehicleSpec.id === 'pantser' ? 28 : 24,
+      height: vehicleSpec.id === 'pantser' ? 46 : 42,
     };
 
-    // Keys state
     const keys: Record<string, boolean> = {};
-
-    // Mouse details for shooting aiming
-    let mousePos = { x: 0, y: 0 };
+    const mousePos = { x: canvas.width / 2, y: canvas.height / 2 - 80 };
     let isMouseDown = false;
+    let mouseMoved = false;
 
     const handleMouseMove = (e: MouseEvent) => {
-      if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      // Mouse coordinates relative to canvas
       mousePos.x = (e.clientX - rect.left) * (canvas.width / rect.width);
       mousePos.y = (e.clientY - rect.top) * (canvas.height / rect.height);
+      mouseMoved = true;
     };
 
-    const handleMouseDown = () => {
-      isMouseDown = true;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button === 0) {
+        const rect = canvas.getBoundingClientRect();
+        mousePos.x = (e.clientX - rect.left) * (canvas.width / rect.width);
+        mousePos.y = (e.clientY - rect.top) * (canvas.height / rect.height);
+        mouseMoved = true;
+        isMouseDown = true;
+      }
     };
 
     const handleMouseUp = () => {
@@ -387,191 +482,329 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     canvas.addEventListener('mousedown', handleMouseDown);
     window.addEventListener('mouseup', handleMouseUp);
 
-    // Dynamic Objects Lists
+    // Entities
     const particles: Particle[] = [];
     const skidMarks: SkidMark[] = [];
     const floatingTexts: FloatingText[] = [];
     const bullets: Bullet[] = [];
-
-    // Static environmental obstacles
     const trees: Tree[] = [];
-    // Spawn 35 logical trees on grass only (not on BUILDINGS or ROADS)
-    let attempts = 0;
-    while (trees.length < 35 && attempts < 800) {
-      attempts++;
+    const rainDrops: Array<{ x: number; y: number; len: number; speed: number }> = Array.from(
+      { length: 75 },
+      () => ({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        len: 10 + Math.random() * 14,
+        speed: 8 + Math.random() * 6,
+      })
+    );
+
+    // Spawn 45 trees safely on grass only
+    let treeAttempts = 0;
+    while (trees.length < 45 && treeAttempts < 1000) {
+      treeAttempts++;
       const radius = 12 + Math.random() * 8;
-      const x = 150 + Math.random() * (MAP_WIDTH - 300);
-      const y = 150 + Math.random() * (MAP_HEIGHT - 300);
-
-      // Check if overlaps any building (with safety padding of 15px)
-      const hitsBuilding = BUILDINGS.some(b => 
-        x >= b.x - radius - 15 && 
-        x <= b.x + b.width + radius + 15 && 
-        y >= b.y - radius - 15 && 
-        y <= b.y + b.height + radius + 15
+      const x = 140 + Math.random() * (MAP_WIDTH - 280);
+      const y = 140 + Math.random() * (MAP_HEIGHT - 280);
+      const hitsBuilding = isPointInAnyBuilding(x, y, radius + 16);
+      const hitsRoad = ROADS.some(
+        (r) =>
+          x >= r.x - radius - 16 &&
+          x <= r.x + r.w + radius + 16 &&
+          y >= r.y - radius - 16 &&
+          y <= r.y + r.h + radius + 16
       );
-
-      // Check if overlaps any road (with safety padding of 15px)
-      const hitsRoad = ROADS.some(r => 
-        x >= r.x - radius - 15 && 
-        x <= r.x + r.w + radius + 15 && 
-        y >= r.y - radius - 15 && 
-        y <= r.y + r.h + radius + 15
-      );
-
-      // Ensure not too close to the starting point (1800, 1350)
-      const nearCenter = Math.hypot(x - 1800, y - 1350) < 180;
-
-      if (!hitsBuilding && !hitsRoad && !nearCenter) {
+      const nearStart = Math.hypot(x - player.x, y - player.y) < 200;
+      if (!hitsBuilding && !hitsRoad && !nearStart) {
         trees.push({ x, y, radius });
       }
     }
 
-    // Delivery Target Zones in the massive map
-    let target = {
-      x: 1750,
-      y: 1250,
-      radius: 40,
-      name: 'Werkdonalds Megastore Drive-In 🍔'
+    const target = {
+      x: 1190,
+      y: 800,
+      radius: 42,
+      name: 'Werkdonalds Megastore Drive-In',
     };
-
-    const targetNames = [
-      'Fam. De Vries (Kantoor Noord)', 
-      'Joas (Skyscraper Suite) 🏢', 
-      'Bouwplaats Oost', 
-      'Havenkade Bezorging 🚢', 
-      'Klant Centraal Station 🚉', 
-      'Strandvilla VIP 🏝️',
-      'Politiebureau Nachtdienst 👮',
-      'Appartementenblok C 🏠',
-      'Saus Depot Medewerker 🍅',
-      'Winkelcentrum VIP 🛍️',
-      'De Koekploeg Bakkerij 🍪',
-      'Stadhuis Burgemeester 🏛️',
-      'Jachthaven Clubhuis ⛵',
-      'Vuurtoren Kwartier 🗼'
-    ];
 
     const spawnNewTarget = () => {
       let valid = false;
-      let newTargetX = 0;
-      let newTargetY = 0;
-      let attempts = 0;
-      while (!valid && attempts < 100) {
-        attempts++;
-        // Pick random safe locations on horizontal/vertical ROADS
+      let newX = 1190;
+      let newY = 800;
+      let tries = 0;
+      while (!valid && tries < 120) {
+        tries++;
         const rd = ROADS[Math.floor(Math.random() * ROADS.length)];
-        newTargetX = rd.x + (rd.w === MAP_WIDTH ? Math.random() * (MAP_WIDTH - 200) + 100 : rd.w / 2);
-        newTargetY = rd.y + (rd.h === MAP_HEIGHT ? Math.random() * (MAP_HEIGHT - 200) + 100 : rd.h / 2);
-
-        // Check if overlaps any building (with safety padding of 50px)
-        const hitsBuilding = BUILDINGS.some(b => 
-          newTargetX >= b.x - 50 && 
-          newTargetX <= b.x + b.width + 50 && 
-          newTargetY >= b.y - 50 && 
-          newTargetY <= b.y + b.height + 50
+        newX = rd.x + (rd.w === MAP_WIDTH ? Math.random() * (MAP_WIDTH - 240) + 120 : rd.w / 2);
+        newY = rd.y + (rd.h === MAP_HEIGHT ? Math.random() * (MAP_HEIGHT - 240) + 120 : rd.h / 2);
+        const distFromPlayer = Math.hypot(
+          getWrappedDelta(player.x, newX, MAP_WIDTH),
+          getWrappedDelta(player.y, newY, MAP_HEIGHT)
         );
-        if (!hitsBuilding) valid = true;
+        if (!isPointInAnyBuilding(newX, newY, 52) && distFromPlayer > 380) {
+          valid = true;
+        }
       }
-      target.x = newTargetX;
-      target.y = newTargetY;
-      target.name = targetNames[Math.floor(Math.random() * targetNames.length)];
+      target.x = newX;
+      target.y = newY;
+      target.name = TARGET_NAMES[Math.floor(Math.random() * TARGET_NAMES.length)];
+      deliveryStreakTimer = 30 * 60;
     };
+    spawnNewTarget();
 
-    // Cop Cars Array (Can spawn multiple based on wanted level!)
+    // Cops
     const cops: CopCar[] = [
-      { id: 1, x: 200, y: 200, vx: 0, vy: 0, speed: 2.3, angle: 0, health: 100, maxHealth: 100, active: true, respawnTimer: 0, color: '#1e3a8a', isBlownUp: false }
+      {
+        id: 1,
+        x: 420,
+        y: 380,
+        speed: 2.5,
+        angle: 0,
+        health: 100,
+        maxHealth: 100,
+        active: true,
+        respawnTimer: 0,
+        tier: 'cruiser',
+        shootCooldown: 90,
+      },
     ];
 
-    const handleRespawnCop = (cop: CopCar) => {
-      // Spawn cop far away from player
-      const dist = 500;
-      let angle = Math.random() * Math.PI * 2;
-      cop.x = Math.max(100, Math.min(MAP_WIDTH - 100, player.x + Math.cos(angle) * dist));
-      cop.y = Math.max(100, Math.min(MAP_HEIGHT - 100, player.y + Math.sin(angle) * dist));
-      cop.health = 100;
-      cop.isBlownUp = false;
-      cop.active = true;
-      cop.respawnTimer = 0;
+    const heli: HeliBoss = {
+      active: false,
+      x: 400,
+      y: 400,
+      angle: 0,
+      health: 260,
+      maxHealth: 260,
+      shootCooldown: 90,
+      respawnTimer: 0,
     };
 
-    // Powerups list
+    const handleRespawnCop = (cop: CopCar) => {
+      const dist = 540;
+      const angle = Math.random() * Math.PI * 2;
+      let nx = wrapCoord(player.x + Math.cos(angle) * dist, MAP_WIDTH);
+      let ny = wrapCoord(player.y + Math.sin(angle) * dist, MAP_HEIGHT);
+      if (isPointInAnyBuilding(nx, ny, 24)) {
+        nx = 420;
+        ny = 380;
+      }
+      cop.x = nx;
+      cop.y = ny;
+      cop.health = cop.maxHealth;
+      cop.active = true;
+      cop.respawnTimer = 0;
+      cop.shootCooldown = 100;
+    };
+
+    // Civilian Road Traffic
+    const trafficColors = ['#cbd5e1', '#38bdf8', '#fbbf24', '#a78bfa', '#34d399', '#f472b6'];
+    const trafficCars: TrafficCar[] = [];
+    for (let i = 0; i < 12; i++) {
+      const isHoriz = i % 2 === 0;
+      if (isHoriz) {
+        const horizRoads = ROADS.filter((r) => r.w === MAP_WIDTH);
+        const r = horizRoads[i % horizRoads.length];
+        const laneDir = i % 4 === 0 ? 1 : -1;
+        trafficCars.push({
+          x: Math.random() * MAP_WIDTH,
+          y: r.y + (laneDir > 0 ? 58 : 22),
+          vx: laneDir * (1.8 + Math.random() * 0.9),
+          vy: 0,
+          angle: laneDir > 0 ? Math.PI / 2 : -Math.PI / 2,
+          color: trafficColors[i % trafficColors.length],
+          health: 60,
+        });
+      } else {
+        const vertRoads = ROADS.filter((r) => r.h === MAP_HEIGHT);
+        const r = vertRoads[i % vertRoads.length];
+        const laneDir = i % 4 === 1 ? 1 : -1;
+        trafficCars.push({
+          x: r.x + (laneDir > 0 ? 22 : 58),
+          y: Math.random() * MAP_HEIGHT,
+          vx: 0,
+          vy: laneDir * (1.8 + Math.random() * 0.9),
+          angle: laneDir > 0 ? Math.PI : 0,
+          color: trafficColors[i % trafficColors.length],
+          health: 60,
+        });
+      }
+    }
+
+    // Powerups safely spawned off buildings
     const powerUps: PowerUp[] = [
-      { x: 500, y: 780, type: 'nitro', emoji: '⚡', label: '+NITRO BOOST' },
-      { x: 1570, y: 360, type: 'cash', emoji: '💰', label: '+€ 150 CASH' },
-      { x: 1190, y: 1190, type: 'ammo', emoji: '🔫', label: '+20 KOGELS' }
+      { x: 1190, y: 1210, type: 'nitro', emoji: '⚡', label: '+NITRO BOOST' },
+      { x: 1590, y: 800, type: 'cash', emoji: '💰', label: '+€ 150 CASH' },
+      { x: 2190, y: 1210, type: 'ammo', emoji: '🔫', label: '+MUNITIE' },
     ];
 
     const spawnRandomPowerUp = () => {
-      if (powerUps.length >= 8) return;
+      if (powerUps.length >= 9 || gameStateRef.current !== 'PLAYING') return;
       const types: PowerUp['type'][] = ['nitro', 'cash', 'golden_burger', 'repair', 'star', 'ammo'];
-      const emojis = { nitro: '⚡', cash: '💰', golden_burger: '🍔', repair: '🛠️', star: '⭐', ammo: '🔫' };
-      const labels = { nitro: '+NITRO BOOST', cash: '+€150 CASH', golden_burger: '🏆 MEGA BURGER', repair: '🛠️ REPARATIE', star: '⭐ WANTED LEVEL DOWN', ammo: '+20 KOGELS' };
+      const emojis: Record<PowerUp['type'], string> = {
+        nitro: '⚡',
+        cash: '💰',
+        golden_burger: '🍔',
+        repair: '🛠️',
+        star: '⭐',
+        ammo: '🔫',
+      };
+      const labels: Record<PowerUp['type'], string> = {
+        nitro: '+NITRO BOOST',
+        cash: '+€ 150 CASH',
+        golden_burger: 'MEGA BURGER +€300',
+        repair: '+45 HP REPARATIE',
+        star: '-1 WANTED STER',
+        ammo: '+SHOTGUN & BAZOOKA',
+      };
       const t = types[Math.floor(Math.random() * types.length)];
-      powerUps.push({
-        x: 100 + Math.floor(Math.random() * (MAP_WIDTH - 200)),
-        y: 100 + Math.floor(Math.random() * (MAP_HEIGHT - 200)),
-        type: t,
-        emoji: emojis[t],
-        label: labels[t]
-      });
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const rd = ROADS[Math.floor(Math.random() * ROADS.length)];
+        const px =
+          rd.x + (rd.w === MAP_WIDTH ? Math.random() * (MAP_WIDTH - 200) + 100 : rd.w / 2);
+        const py =
+          rd.y + (rd.h === MAP_HEIGHT ? Math.random() * (MAP_HEIGHT - 200) + 100 : rd.h / 2);
+        if (!isPointInAnyBuilding(px, py, 28)) {
+          powerUps.push({ x: px, y: py, type: t, emoji: emojis[t], label: labels[t] });
+          break;
+        }
+      }
     };
 
-    // Pedestrians
+    // Pedestrians placed safely on sidewalks / roadsides
     const pedestrians: Pedestrian[] = [
-      { x: 420, y: 100, vx: 0.5, vy: 0, color: '#38bdf8' },
-      { x: 1200, y: 400, vx: -0.4, vy: 0, color: '#f43f5e' },
-      { x: 1600, y: 1200, vx: 0.6, vy: 0, color: '#a855f7' },
-      { x: 800, y: 1400, vx: 0, vy: 0.5, color: '#34d399' }
+      { x: 470, y: 328, vx: 0.5, vy: 0, color: '#38bdf8' },
+      { x: 1245, y: 745, vx: -0.45, vy: 0, color: '#f43f5e' },
+      { x: 1645, y: 1155, vx: 0.55, vy: 0, color: '#a855f7' },
+      { x: 2138, y: 1638, vx: 0, vy: 0.5, color: '#34d399' },
+      { x: 1135, y: 1635, vx: 0, vy: -0.5, color: '#fbbf24' },
+      { x: 2770, y: 750, vx: 0.45, vy: 0, color: '#f97316' },
     ];
 
     const addFloatingText = (x: number, y: number, text: string, color = '#fef08a') => {
       floatingTexts.push({
         id: Math.random(),
-        x,
-        y,
+        x: wrapCoord(x, MAP_WIDTH),
+        y: wrapCoord(y, MAP_HEIGHT),
         text,
         color,
-        life: 1.0
+        life: 1.0,
+      });
+    };
+
+    const spawnExplosion = (wx: number, wy: number, count = 24, radiusScale = 1) => {
+      for (let i = 0; i < count; i++) {
+        particles.push({
+          x: wrapCoord(wx, MAP_WIDTH),
+          y: wrapCoord(wy, MAP_HEIGHT),
+          vx: (Math.random() - 0.5) * 9 * radiusScale,
+          vy: (Math.random() - 0.5) * 9 * radiusScale,
+          life: 1,
+          maxLife: 0.75,
+          color: Math.random() > 0.35 ? '#ef4444' : Math.random() > 0.5 ? '#f97316' : '#fde047',
+          size: (5 + Math.random() * 8) * radiusScale,
+        });
+      }
+    };
+
+    const fireWeapon = (aimAngle: number) => {
+      if (gameStateRef.current !== 'PLAYING' || shootCooldown > 0) return;
+
+      let chosen = activeWeaponRef.current;
+      if (chosen === 'shotgun' && localShotgunAmmo <= 0) {
+        chosen = 'pistol';
+        activeWeaponRef.current = 'pistol';
+        setActiveWeapon('pistol');
+      } else if (chosen === 'bazooka' && localBazookaAmmo <= 0) {
+        chosen = 'pistol';
+        activeWeaponRef.current = 'pistol';
+        setActiveWeapon('pistol');
+      }
+
+      const spec = WEAPONS[chosen];
+      shootCooldown = spec.cooldownFrames;
+      playGunshotSound(chosen);
+
+      const bx = wrapCoord(player.x + Math.cos(aimAngle) * 24, MAP_WIDTH);
+      const by = wrapCoord(player.y + Math.sin(aimAngle) * 24, MAP_HEIGHT);
+
+      if (chosen === 'shotgun') {
+        localShotgunAmmo = Math.max(0, localShotgunAmmo - 1);
+        setShotgunAmmo(localShotgunAmmo);
+        [-0.14, 0, 0.14].forEach((offset) => {
+          const a = aimAngle + offset;
+          bullets.push({
+            x: bx,
+            y: by,
+            vx: Math.cos(a) * spec.speed,
+            vy: Math.sin(a) * spec.speed,
+            life: 40,
+            damage: spec.damage,
+          });
+        });
+      } else if (chosen === 'bazooka') {
+        localBazookaAmmo = Math.max(0, localBazookaAmmo - 1);
+        setBazookaAmmo(localBazookaAmmo);
+        bullets.push({
+          x: bx,
+          y: by,
+          vx: Math.cos(aimAngle) * spec.speed,
+          vy: Math.sin(aimAngle) * spec.speed,
+          life: 70,
+          damage: spec.damage,
+          isRocket: true,
+        });
+        screenShake = Math.max(screenShake, 4);
+      } else {
+        bullets.push({
+          x: bx,
+          y: by,
+          vx: Math.cos(aimAngle) * spec.speed,
+          vy: Math.sin(aimAngle) * spec.speed,
+          life: 55,
+          damage: spec.damage,
+        });
+      }
+
+      particles.push({
+        x: bx,
+        y: by,
+        vx: Math.cos(aimAngle) * 2 + (Math.random() - 0.5) * 2,
+        vy: Math.sin(aimAngle) * 2 + (Math.random() - 0.5) * 2,
+        life: 1,
+        maxLife: 0.16,
+        color: '#fcd34d',
+        size: chosen === 'bazooka' ? 8 : 5,
       });
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       keys[e.code] = true;
 
-      // Handle direct manual Shooting via F key or Enter
-      if ((e.code === 'KeyF' || e.code === 'Enter') && localAmmo > 0 && !isGameOver && shootCooldown <= 0) {
-        shootCooldown = 12; // shooting delay in frames (about 200ms)
-        localAmmo -= 1;
-        setAmmo(localAmmo);
-        playGunshotSound();
-
-        // Fire straight ahead from player's front bumper
-        const bvx = Math.sin(player.angle) * 11;
-        const bvy = -Math.cos(player.angle) * 11;
-        const bx = player.x + Math.sin(player.angle) * 22;
-        const by = player.y - Math.cos(player.angle) * 22;
-
-        bullets.push({
-          x: bx,
-          y: by,
-          vx: bvx,
-          vy: bvy,
-          life: 55,
-          damage: 25
+      if (e.code === 'Digit1') {
+        activeWeaponRef.current = 'pistol';
+        setActiveWeapon('pistol');
+      } else if (e.code === 'Digit2') {
+        activeWeaponRef.current = 'shotgun';
+        setActiveWeapon('shotgun');
+      } else if (e.code === 'Digit3') {
+        activeWeaponRef.current = 'bazooka';
+        setActiveWeapon('bazooka');
+      } else if (e.code === 'KeyH' && hornCooldown <= 0 && gameStateRef.current === 'PLAYING') {
+        hornCooldown = 25;
+        playHornSound();
+        addFloatingText(player.x, player.y - 26, 'TOET!', '#fef08a');
+        pedestrians.forEach((ped) => {
+          const d = Math.hypot(
+            getWrappedDelta(player.x, ped.x, MAP_WIDTH),
+            getWrappedDelta(player.y, ped.y, MAP_HEIGHT)
+          );
+          if (d < 170) {
+            ped.vx *= -1.4;
+            ped.vy *= -1.4;
+          }
         });
-
-        // Small muzzle flash
-        particles.push({
-          x: bx,
-          y: by,
-          vx: bvx * 0.2 + (Math.random() - 0.5) * 2,
-          vy: bvy * 0.2 + (Math.random() - 0.5) * 2,
-          life: 1,
-          maxLife: 0.15,
-          color: '#fcd34d',
-          size: 6
-        });
+      } else if ((e.code === 'KeyF' || e.code === 'Enter') && gameStateRef.current === 'PLAYING') {
+        fireWeapon(player.angle - Math.PI / 2);
       }
     };
 
@@ -581,552 +814,639 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    const powerUpTimer = setInterval(spawnRandomPowerUp, 5500);
 
-    // PowerUp spawn interval
-    const powerUpTimer = setInterval(spawnRandomPowerUp, 6000);
+    const damageCop = (cop: CopCar, dmg: number) => {
+      cop.health -= dmg;
+      addFloatingText(cop.x, cop.y - 16, `-${dmg} HP`, '#fcd34d');
+      if (cop.health <= 0 && cop.active) {
+        cop.active = false;
+        cop.respawnTimer = 150;
+        playExplosionSound();
+        const bounty = cop.tier === 'swat' ? 400 : cop.tier === 'interceptor' ? 300 : 250;
+        localScore += bounty;
+        setScore(localScore);
+        if (localScore > highScoreRef.current) {
+          highScoreRef.current = localScore;
+          setHighScore(localScore);
+          localStorage.setItem('wd_gta_high_score', String(localScore));
+        }
+        addFloatingText(cop.x, cop.y, `UITGESCHAKELD! +€${bounty}`, '#34d399');
+        setStatusMsg(`Politie uitgeschakeld! +€ ${bounty},00 bonus!`);
+        spawnExplosion(cop.x, cop.y, 26, 1.15);
+      }
+    };
 
-    // Trigger initial stats
-    setLives(localLives);
-    setAmmo(localAmmo);
-    setScore(localScore);
-    setBurgersDelivered(localDelivered);
-    setWantedLevel(localWanted);
-    setHealth(localHealth);
-    setNitro(localNitro);
+    const triggerRocketBlast = (rx: number, ry: number) => {
+      playExplosionSound();
+      screenShake = Math.max(screenShake, 11);
+      spawnExplosion(rx, ry, 34, 1.45);
+      cops.forEach((cop) => {
+        if (!cop.active) return;
+        const d = Math.hypot(
+          getWrappedDelta(rx, cop.x, MAP_WIDTH),
+          getWrappedDelta(ry, cop.y, MAP_HEIGHT)
+        );
+        if (d < 95) {
+          damageCop(cop, Math.round(105 * (1 - d / 115)));
+        }
+      });
+      if (heli.active) {
+        const dh = Math.hypot(
+          getWrappedDelta(rx, heli.x, MAP_WIDTH),
+          getWrappedDelta(ry, heli.y, MAP_HEIGHT)
+        );
+        if (dh < 105) {
+          heli.health -= 110;
+          addFloatingText(heli.x, heli.y - 20, '-110 HP HELI', '#fbbf24');
+        }
+      }
+    };
 
-    // Main Game Loop
-    const render = () => {
-      // 1. EVALUATE CRASH & LIVES REDUCTION
-      if (localHealth <= 0) {
-        if (localLives > 1) {
-          // Lose 1 Life & Respawn in middle of map
-          localLives -= 1;
-          setLives(localLives);
-          localHealth = 100;
-          setHealth(100);
-          invulnerableTimer = 120; // 2 seconds invulnerable flashing
+    const render = (now: number) => {
+      const rawDt = (now - lastFrameTime) / 16.667;
+      lastFrameTime = now;
+      const dt = Math.min(2.2, Math.max(0.25, rawDt));
 
-          // Explode current vehicle
-          playExplosionSound();
-          for (let p = 0; p < 25; p++) {
+      const isPlaying = gameStateRef.current === 'PLAYING';
+      const vKeys = virtualKeysRef.current;
+      const isKey = (code: string) => Boolean(keys[code] || vKeys[code]);
+
+      if (isPlaying) {
+        // 1. Evaluate player crash / lives
+        if (localHealth <= 0) {
+          if (localLives > 1) {
+            localLives -= 1;
+            setLives(localLives);
+            localHealth = vehicleSpec.maxHealth;
+            setHealth(localHealth);
+            invulnerableTimer = 120;
+            playExplosionSound();
+            spawnExplosion(player.x, player.y, 26, 1.2);
+            player.x = 1590;
+            player.y = 1210;
+            player.speed = 0;
+            player.vx = 0;
+            player.vy = 0;
+            player.angle = 0;
+            cops.forEach((cop, idx) => {
+              cop.x = 420 + idx * 140;
+              cop.y = 380;
+              cop.health = cop.maxHealth;
+            });
+            addFloatingText(player.x, player.y - 30, 'CRASH! -1 AUTO', '#f43f5e');
+            setStatusMsg(`Auto total-loss! Nog ${localLives} bezorgwagens over.`);
+            screenShake = 14;
+          } else {
+            localLives = 0;
+            setLives(0);
+            setHealth(0);
+            setGameState('GAME_OVER');
+            gameStateRef.current = 'GAME_OVER';
+            setStatusMsg('Alle bezorgwagens zijn vernield!');
+            playExplosionSound();
+          }
+        }
+
+        if (gameStateRef.current === 'PLAYING') {
+          if (invulnerableTimer > 0) invulnerableTimer = Math.max(0, invulnerableTimer - dt);
+          if (shootCooldown > 0) shootCooldown = Math.max(0, shootCooldown - dt);
+          if (hornCooldown > 0) hornCooldown = Math.max(0, hornCooldown - dt);
+          if (deliveryStreakTimer > 0) deliveryStreakTimer = Math.max(0, deliveryStreakTimer - dt);
+
+          // Mouse & touch shooting
+          if ((isMouseDown || vKeys['Fire']) && shootCooldown <= 0) {
+            if (isMouseDown && mouseMoved) {
+              const aimX = mousePos.x - canvas.width / 2;
+              const aimY = mousePos.y - canvas.height / 2;
+              fireWeapon(Math.atan2(aimY, aimX));
+            } else {
+              fireWeapon(player.angle - Math.PI / 2);
+            }
+          }
+
+          // Nitro logic
+          const nitroActive =
+            (isKey('Space') || isKey('ShiftLeft') || isKey('ShiftRight') || isKey('Nitro')) &&
+            localNitro > 0.5;
+          let effectiveMaxSpeed = player.maxSpeed;
+          let effectiveAccel = player.accel;
+          if (nitroActive) {
+            effectiveMaxSpeed *= 1.55;
+            effectiveAccel *= 2.0;
+            localNitro = Math.max(0, localNitro - 0.55 * dt);
             particles.push({
+              x: wrapCoord(player.x - Math.sin(player.angle) * 20, MAP_WIDTH),
+              y: wrapCoord(player.y + Math.cos(player.angle) * 20, MAP_HEIGHT),
+              vx: -Math.sin(player.angle) * 2.5 + (Math.random() - 0.5) * 1.5,
+              vy: Math.cos(player.angle) * 2.5 + (Math.random() - 0.5) * 1.5,
+              life: 1,
+              maxLife: 0.35,
+              color: Math.random() > 0.35 ? '#38bdf8' : '#0284c7',
+              size: 4 + Math.random() * 4,
+            });
+          } else if (localNitro < 100) {
+            localNitro = Math.min(100, localNitro + 0.08 * dt);
+          }
+
+          // Driving Physics with crisp low-speed turning & rain drift
+          const isAccelerating = isKey('KeyW') || isKey('ArrowUp');
+          const isBraking = isKey('KeyS') || isKey('ArrowDown');
+          if (isAccelerating) {
+            player.speed = Math.min(player.speed + effectiveAccel * dt, effectiveMaxSpeed);
+          } else if (isBraking) {
+            player.speed = Math.max(player.speed - effectiveAccel * 1.1 * dt, -effectiveMaxSpeed * 0.55);
+          } else {
+            player.speed *= Math.pow(player.friction, dt);
+            if (Math.abs(player.speed) < 0.03) player.speed = 0;
+          }
+
+          const turnLeft = isKey('KeyA') || isKey('ArrowLeft');
+          const turnRight = isKey('KeyD') || isKey('ArrowRight');
+          const isTurning = turnLeft || turnRight;
+          const steerFactor =
+            Math.abs(player.speed) > 0.25
+              ? Math.sign(player.speed) * Math.max(0.35, Math.min(1.0, Math.abs(player.speed) / 2.2))
+              : 0;
+          if (turnLeft) player.angle -= player.rotSpeed * steerFactor * dt;
+          if (turnRight) player.angle += player.rotSpeed * steerFactor * dt;
+
+          // Lateral drift blending (slightly looser in rain!)
+          const targetVx = Math.sin(player.angle) * player.speed;
+          const targetVy = -Math.cos(player.angle) * player.speed;
+          const grip = weatherRef.current === 'rain' ? player.driftGrip * 0.88 : player.driftGrip;
+          const blend = 1 - Math.pow(1 - grip, dt);
+          player.vx += (targetVx - player.vx) * blend;
+          player.vy += (targetVy - player.vy) * blend;
+
+          if (Math.abs(player.speed) > 2.9 && isTurning) {
+            if (skidMarks.length > 140) skidMarks.shift();
+            skidMarks.push({
               x: player.x,
               y: player.y,
-              vx: (Math.random() - 0.5) * 10,
-              vy: (Math.random() - 0.5) * 10,
-              life: 1,
-              maxLife: 0.8,
-              color: Math.random() > 0.5 ? '#f59e0b' : '#ef4444',
-              size: 5 + Math.random() * 8
+              angle: player.angle,
+              life: 1.0,
             });
           }
 
-          // Move player to map center
-          player.x = 1800;
-          player.y = 1350;
-          player.speed = 0;
-          player.angle = 0;
+          player.x = wrapCoord(player.x + player.vx * dt, MAP_WIDTH);
+          player.y = wrapCoord(player.y + player.vy * dt, MAP_HEIGHT);
 
-          // Reset Cops positions to far corner
-          cops.forEach(cop => {
-            cop.x = 200;
-            cop.y = 200;
-            cop.health = 100;
+          // Building Collisions
+          BUILDINGS.forEach((b) => {
+            if (
+              player.x >= b.x - 13 &&
+              player.x <= b.x + b.width + 13 &&
+              player.y >= b.y - 13 &&
+              player.y <= b.y + b.height + 13
+            ) {
+              if (Math.abs(player.speed) > 2.2 && invulnerableTimer <= 0) {
+                playRetroTone(140, 'sawtooth', 0.2, 0.14);
+                const wallDmg = Math.max(4, Math.round(10 / vehicleSpec.ramMultiplier));
+                localHealth = Math.max(0, localHealth - wallDmg);
+                setHealth(localHealth);
+                screenShake = 7;
+                addFloatingText(player.x, player.y, `-${wallDmg} HP`, '#f43f5e');
+              }
+              player.speed *= -0.4;
+              player.vx *= -0.4;
+              player.vy *= -0.4;
+              const distL = Math.abs(player.x - (b.x - 13));
+              const distR = Math.abs(player.x - (b.x + b.width + 13));
+              const distT = Math.abs(player.y - (b.y - 13));
+              const distB = Math.abs(player.y - (b.y + b.height + 13));
+              const m = Math.min(distL, distR, distT, distB);
+              if (m === distL) player.x = b.x - 15;
+              else if (m === distR) player.x = b.x + b.width + 15;
+              else if (m === distT) player.y = b.y - 15;
+              else player.y = b.y + b.height + 15;
+            }
           });
 
-          addFloatingText(1800, 1300, '💥 AUTO CRASH! -1 LEVEN', '#ef4444');
-          setStatusMsg(`💥 Je auto is gecrasht! Gelukkig heb je nog ${localLives} auto's over. Respawned in de Drive-In!`);
-          screenShake = 15;
-        } else {
-          localLives = 0;
-          setLives(0);
-          setIsGameOver(true);
-          setStatusMsg('💥 GAME OVER! Al je bezorgwagens zijn vernield. Druk op Opnieuw Spelen!');
-          playExplosionSound();
-          return;
-        }
-      }
+          // Tree Collisions
+          trees.forEach((tr) => {
+            const tdx = getWrappedDelta(tr.x, player.x, MAP_WIDTH);
+            const tdy = getWrappedDelta(tr.y, player.y, MAP_HEIGHT);
+            const dist = Math.hypot(tdx, tdy);
+            if (dist < tr.radius + 12) {
+              if (Math.abs(player.speed) > 2.6 && invulnerableTimer <= 0) {
+                playRetroTone(120, 'triangle', 0.16, 0.1);
+                localHealth = Math.max(0, localHealth - 5);
+                setHealth(localHealth);
+                screenShake = 4;
+                addFloatingText(player.x, player.y, '-5 HP BOOM', '#4ade80');
+              }
+              player.speed *= -0.35;
+              const ang = Math.atan2(tdy, tdx);
+              player.x = wrapCoord(player.x + Math.cos(ang) * (tr.radius + 14 - dist), MAP_WIDTH);
+              player.y = wrapCoord(player.y + Math.sin(ang) * (tr.radius + 14 - dist), MAP_HEIGHT);
+            }
+          });
 
-      // Decrement timers
-      if (invulnerableTimer > 0) invulnerableTimer--;
-      if (shootCooldown > 0) shootCooldown--;
+          // Traffic Cars update & collisions
+          trafficCars.forEach((car) => {
+            car.x = wrapCoord(car.x + car.vx * dt, MAP_WIDTH);
+            car.y = wrapCoord(car.y + car.vy * dt, MAP_HEIGHT);
+            const tdx = getWrappedDelta(car.x, player.x, MAP_WIDTH);
+            const tdy = getWrappedDelta(car.y, player.y, MAP_HEIGHT);
+            const dist = Math.hypot(tdx, tdy);
+            if (dist < 28 && dist > 0.01) {
+              const pushAngle = Math.atan2(tdy, tdx);
+              player.x = wrapCoord(player.x + Math.cos(pushAngle) * (29 - dist), MAP_WIDTH);
+              player.y = wrapCoord(player.y + Math.sin(pushAngle) * (29 - dist), MAP_HEIGHT);
+              if (Math.abs(player.speed) > 2.5 && invulnerableTimer <= 0) {
+                playRetroTone(180, 'sawtooth', 0.15, 0.1);
+                localHealth = Math.max(0, localHealth - 6);
+                setHealth(localHealth);
+                player.speed *= 0.45;
+                addFloatingText(car.x, car.y, 'PAS OP!', '#fbbf24');
+              }
+            }
+          });
 
-      // Handle Mouse Shooting
-      if (isMouseDown && localAmmo > 0 && shootCooldown <= 0 && !isGameOver) {
-        shootCooldown = 15; // Cooldown of 250ms
-        localAmmo -= 1;
-        setAmmo(localAmmo);
-        playGunshotSound();
-
-        // Target pointing from center screen to mouse coordinates, accounting for camera
-        const camX = Math.max(0, Math.min(MAP_WIDTH - canvas.width, player.x - canvas.width / 2));
-        const camY = Math.max(0, Math.min(MAP_HEIGHT - canvas.height, player.y - canvas.height / 2));
-        const targetWorldX = mousePos.x + camX;
-        const targetWorldY = mousePos.y + camY;
-
-        const dx = targetWorldX - player.x;
-        const dy = targetWorldY - player.y;
-        const dist = Math.hypot(dx, dy) || 1;
-
-        const bulletAngle = Math.atan2(dy, dx);
-        const bvx = Math.cos(bulletAngle) * 11;
-        const bvy = Math.sin(bulletAngle) * 11;
-
-        const bx = player.x + Math.cos(bulletAngle) * 22;
-        const by = player.y + Math.sin(bulletAngle) * 22;
-
-        bullets.push({
-          x: bx,
-          y: by,
-          vx: bvx,
-          vy: bvy,
-          life: 55,
-          damage: 25
-        });
-
-        // Spark muzzle particle
-        particles.push({
-          x: bx,
-          y: by,
-          vx: bvx * 0.15 + (Math.random() - 0.5) * 2,
-          vy: bvy * 0.15 + (Math.random() - 0.5) * 2,
-          life: 1,
-          maxLife: 0.15,
-          color: '#fcd34d',
-          size: 5
-        });
-      }
-
-      // Check Nitro
-      const nitroActive = (keys['Space'] || keys['ShiftLeft'] || keys['ShiftRight']) && localNitro > 0;
-      setIsNitroActive(nitroActive);
-
-      let effectiveMaxSpeed = player.maxSpeed;
-      let effectiveAccel = player.accel;
-
-      if (nitroActive) {
-        effectiveMaxSpeed = player.maxSpeed * 1.65;
-        effectiveAccel = player.accel * 2.2;
-        localNitro = Math.max(0, localNitro - 0.5);
-        setNitro(Math.round(localNitro));
-
-        // Nitro trail flame sparks
-        particles.push({
-          x: player.x - Math.sin(player.angle) * 20,
-          y: player.y + Math.cos(player.angle) * 20,
-          vx: -Math.sin(player.angle) * 3 + (Math.random() - 0.5) * 2,
-          vy: Math.cos(player.angle) * 3 + (Math.random() - 0.5) * 2,
-          life: 1,
-          maxLife: 0.35,
-          color: Math.random() > 0.4 ? '#38bdf8' : '#0284c7',
-          size: 5 + Math.random() * 4
-        });
-      } else {
-        if (localNitro < 100) {
-          localNitro = Math.min(100, localNitro + 0.07);
-          setNitro(Math.round(localNitro));
-        }
-      }
-
-      // 2. UPDATE PLAYER DRIVING PHYSICS
-      if (keys['KeyW'] || keys['ArrowUp']) {
-        player.speed = Math.min(player.speed + effectiveAccel, effectiveMaxSpeed);
-      } else if (keys['KeyS'] || keys['ArrowDown']) {
-        player.speed = Math.max(player.speed - effectiveAccel, -effectiveMaxSpeed * 0.5);
-      } else {
-        player.speed *= player.friction;
-      }
-
-      const isTurning = keys['KeyA'] || keys['ArrowLeft'] || keys['KeyD'] || keys['ArrowRight'];
-      if (keys['KeyA'] || keys['ArrowLeft']) {
-        player.angle -= player.rotSpeed * (player.speed / effectiveMaxSpeed);
-      }
-      if (keys['KeyD'] || keys['ArrowRight']) {
-        player.angle += player.rotSpeed * (player.speed / effectiveMaxSpeed);
-      }
-
-      // Skidmarks on high-speed drifting
-      if (Math.abs(player.speed) > 2.8 && isTurning) {
-        if (skidMarks.length > 120) skidMarks.shift();
-        skidMarks.push({
-          x: player.x,
-          y: player.y,
-          angle: player.angle,
-          life: 1.0
-        });
-        particles.push({
-          x: player.x,
-          y: player.y,
-          vx: (Math.random() - 0.5) * 1.5,
-          vy: (Math.random() - 0.5) * 1.5,
-          life: 1,
-          maxLife: 0.4,
-          color: 'rgba(226, 232, 240, 0.3)',
-          size: 4 + Math.random() * 4
-        });
-      }
-
-      player.x += Math.sin(player.angle) * player.speed;
-      player.y -= Math.cos(player.angle) * player.speed;
-
-      // Infinite Toroidal Map Wrapping (Drive Endless in all directions)
-      if (player.x < 0) player.x += MAP_WIDTH;
-      if (player.x >= MAP_WIDTH) player.x -= MAP_WIDTH;
-      if (player.y < 0) player.y += MAP_HEIGHT;
-      if (player.y >= MAP_HEIGHT) player.y -= MAP_HEIGHT;
-
-      // Local wrapped player position for grid collision tests
-      const localPx = ((player.x % MAP_WIDTH) + MAP_WIDTH) % MAP_WIDTH;
-      const localPy = ((player.y % MAP_HEIGHT) + MAP_HEIGHT) % MAP_HEIGHT;
-
-      // BUILDINGS Collisions (using local relative position inside building tile grid)
-      BUILDINGS.forEach(b => {
-        if (localPx >= b.x - 12 && localPx <= b.x + b.width + 12 && localPy >= b.y - 12 && localPy <= b.y + b.height + 12) {
-          // Smash building! Push out player
-          if (Math.abs(player.speed) > 2.0 && invulnerableTimer <= 0) {
-            playRetroTone(140, 'sawtooth', 0.25, 0.18);
-            localHealth = Math.max(0, localHealth - 10);
-            setHealth(localHealth);
-            screenShake = 8;
-            addFloatingText(player.x, player.y, '💥 -10 HP (GEBOTST!)', '#f43f5e');
-          }
-          player.speed *= -0.5;
-          // Shove player away from building edges
-          const distL = Math.abs(localPx - (b.x - 12));
-          const distR = Math.abs(localPx - (b.x + b.width + 12));
-          const distT = Math.abs(localPy - (b.y - 12));
-          const distB = Math.abs(localPy - (b.y + b.height + 12));
-          const minDist = Math.min(distL, distR, distT, distB);
-          if (minDist === distL) player.x -= (localPx - (b.x - 14));
-          else if (minDist === distR) player.x += (b.x + b.width + 14 - localPx);
-          else if (minDist === distT) player.y -= (localPy - (b.y - 14));
-          else if (minDist === distB) player.y += (b.y + b.height + 14 - localPy);
-        }
-      });
-
-      // Tree Collisions
-      trees.forEach(tr => {
-        const tdx = getWrappedDelta(tr.x, localPx, MAP_WIDTH);
-        const tdy = getWrappedDelta(tr.y, localPy, MAP_HEIGHT);
-        const dist = Math.hypot(tdx, tdy);
-        if (dist < tr.radius + 12) {
-          if (Math.abs(player.speed) > 2.5 && invulnerableTimer <= 0) {
-            playRetroTone(120, 'triangle', 0.2, 0.12);
-            localHealth = Math.max(0, localHealth - 6);
-            setHealth(localHealth);
-            screenShake = 5;
-            addFloatingText(player.x, player.y, '🌲 Houten boom!', '#4ade80');
-          }
-          player.speed *= -0.4;
-          // Push back
-          const angle = Math.atan2(tdy, tdx);
-          player.x += Math.cos(angle) * (tr.radius + 14 - dist);
-          player.y += Math.sin(angle) * (tr.radius + 14 - dist);
-        }
-      });
-
-      // 3. MULTI-COP AI & ATTACK LOGIC (Based on Wanted Level)
-      const targetCopCount = localWanted >= 5 ? 3 : (localWanted >= 3 ? 2 : 1);
-      if (cops.length < targetCopCount) {
-        cops.push({
-          id: Date.now() + Math.random(),
-          x: 100,
-          y: 100,
-          vx: 0,
-          vy: 0,
-          speed: 2.1 + (cops.length * 0.3),
-          angle: 0,
-          health: 100,
-          maxHealth: 100,
-          active: true,
-          respawnTimer: 0,
-          color: cops.length === 1 ? '#1e3a8a' : '#0284c7',
-          isBlownUp: false
-        });
-      }
-
-      cops.forEach(cop => {
-        if (!cop.active) {
-          cop.respawnTimer--;
-          if (cop.respawnTimer <= 0) {
-            handleRespawnCop(cop);
-          }
-          return;
-        }
-
-        const cdx = getWrappedDelta(cop.x, player.x, MAP_WIDTH);
-        const cdy = getWrappedDelta(cop.y, player.y, MAP_HEIGHT);
-        const distToPlayer = Math.hypot(cdx, cdy);
-        cop.angle = Math.atan2(cdy, cdx) + Math.PI / 2;
-
-        if (distToPlayer > 12) {
-          // Cops chase the player!
-          cop.x += (cdx / distToPlayer) * cop.speed;
-          cop.y += (cdy / distToPlayer) * cop.speed;
-
-          if (cop.x < 0) cop.x += MAP_WIDTH;
-          if (cop.x >= MAP_WIDTH) cop.x -= MAP_WIDTH;
-          if (cop.y < 0) cop.y += MAP_HEIGHT;
-          if (cop.y >= MAP_HEIGHT) cop.y -= MAP_HEIGHT;
-        }
-
-        // Cop Ram player collision
-        if (distToPlayer < 28 && invulnerableTimer <= 0) {
-          playRetroTone(100, 'sawtooth', 0.3, 0.25);
-          localHealth = Math.max(0, localHealth - 14);
-          setHealth(localHealth);
-          screenShake = 12;
-          player.speed *= -0.7;
-
-          // Bounce back cop
-          cop.x -= (cdx / distToPlayer) * 32;
-          cop.y -= (cdy / distToPlayer) * 32;
-
-          addFloatingText(player.x, player.y, '🚨 -14 HP GERAMD!', '#f43f5e');
-
-          // Sparks
-          for (let p = 0; p < 10; p++) {
-            particles.push({
-              x: player.x,
-              y: player.y,
-              vx: (Math.random() - 0.5) * 6,
-              vy: (Math.random() - 0.5) * 6,
-              life: 1,
-              maxLife: 0.45,
-              color: '#ef4444',
-              size: 4 + Math.random() * 3
+          // Wanted Level Cop Spawning (Escalating tiers)
+          const targetCopCount = localWanted >= 5 ? 4 : localWanted >= 3 ? 3 : localWanted >= 2 ? 2 : 1;
+          while (cops.length < targetCopCount) {
+            const tier: CopCar['tier'] =
+              cops.length >= 3 ? 'swat' : cops.length >= 1 && localWanted >= 3 ? 'interceptor' : 'cruiser';
+            cops.push({
+              id: Date.now() + Math.random(),
+              x: 420,
+              y: 380,
+              speed: tier === 'interceptor' ? 3.2 : tier === 'swat' ? 2.55 : 2.6,
+              angle: 0,
+              health: tier === 'swat' ? 180 : 100,
+              maxHealth: tier === 'swat' ? 180 : 100,
+              active: true,
+              respawnTimer: 0,
+              tier,
+              shootCooldown: 100,
             });
           }
-        }
-      });
 
-      // 4. BULLETS UPDATES & HIT REGISTRATION
-      for (let bIdx = bullets.length - 1; bIdx >= 0; bIdx--) {
-        const bul = bullets[bIdx];
-        bul.x += bul.vx;
-        bul.y += bul.vy;
-        bul.life--;
+          // Helicopter at Wanted 5★
+          if (localWanted >= 5 && !heli.active && heli.respawnTimer <= 0) {
+            heli.active = true;
+            heli.health = heli.maxHealth;
+            heli.x = wrapCoord(player.x + 520, MAP_WIDTH);
+            heli.y = wrapCoord(player.y - 360, MAP_HEIGHT);
+            setStatusMsg('WAARSCHUWING: Politiehelikopter in de lucht (5 sterren)!');
+          } else if (localWanted < 5 && heli.active) {
+            heli.active = false;
+          }
 
-        if (bul.life <= 0) {
-          bullets.splice(bIdx, 1);
-          continue;
-        }
+          if (heli.respawnTimer > 0) heli.respawnTimer -= dt;
+          if (heli.active) {
+            const hdx = getWrappedDelta(heli.x, player.x, MAP_WIDTH);
+            const hdy = getWrappedDelta(heli.y, player.y, MAP_HEIGHT);
+            const hDist = Math.hypot(hdx, hdy) || 1;
+            const targetOrbitX = (hdx / hDist) * 2.3 - (hdy / hDist) * 1.4;
+            const targetOrbitY = (hdy / hDist) * 2.3 + (hdx / hDist) * 1.4;
+            heli.x = wrapCoord(heli.x + targetOrbitX * dt, MAP_WIDTH);
+            heli.y = wrapCoord(heli.y + targetOrbitY * dt, MAP_HEIGHT);
+            heli.angle = Math.atan2(hdy, hdx) + Math.PI / 2;
 
-        let bulletDied = false;
-
-        // Hit Cop Cars Check!
-        for (let c = 0; c < cops.length; c++) {
-          const cop = cops[c];
-          if (!cop.active) continue;
-
-          const dist = Math.hypot(bul.x - cop.x, bul.y - cop.y);
-          if (dist < 26) {
-            // Hit!
-            cop.health -= bul.damage;
-            bulletDied = true;
-            playRetroTone(250, 'sawtooth', 0.1, 0.12);
-
-            // Splatter spark on cop
-            for (let p = 0; p < 5; p++) {
-              particles.push({
-                x: cop.x,
-                y: cop.y,
-                vx: (Math.random() - 0.5) * 4,
-                vy: (Math.random() - 0.5) * 4,
-                life: 1,
-                maxLife: 0.25,
-                color: '#fbbf24',
-                size: 3
+            heli.shootCooldown -= dt;
+            if (heli.shootCooldown <= 0 && hDist < 380) {
+              heli.shootCooldown = 75;
+              const aim = Math.atan2(hdy, hdx);
+              bullets.push({
+                x: heli.x,
+                y: heli.y,
+                vx: Math.cos(aim) * 6.5,
+                vy: Math.sin(aim) * 6.5,
+                life: 68,
+                damage: 8,
+                fromCop: true,
               });
             }
-
-            addFloatingText(cop.x, cop.y - 15, `💥 -${bul.damage} HP`, '#fcd34d');
-
-            if (cop.health <= 0) {
-              // EXPLODE COP CAR!
-              cop.active = false;
-              cop.isBlownUp = true;
-              cop.respawnTimer = 150; // 2.5 seconds cooldown
+            if (heli.health <= 0) {
+              heli.active = false;
+              heli.respawnTimer = 480;
               playExplosionSound();
-
-              localScore += 250;
+              spawnExplosion(heli.x, heli.y, 40, 1.5);
+              localScore += 500;
               setScore(localScore);
+              addFloatingText(heli.x, heli.y, 'HELIKOPTER NEER! +€500', '#34d399');
+              setStatusMsg('Helikopter neergehaald! +€ 500,00 bonus!');
+            }
+          }
 
-              if (localScore > highScore) {
-                setHighScore(localScore);
-                localStorage.setItem('wd_gta_high_score', localScore.toString());
-              }
+          // Update Cops with Building Avoidance & Wall Sliding
+          cops.forEach((cop) => {
+            if (!cop.active) {
+              cop.respawnTimer -= dt;
+              if (cop.respawnTimer <= 0) handleRespawnCop(cop);
+              return;
+            }
 
-              addFloatingText(cop.x, cop.y, '🏆 COP EXPLOODERD! +€250', '#10b981');
-              setStatusMsg('🔥 Geweldig schot! Je hebt een politieauto opgeblazen! +€250,00');
+            const cdx = getWrappedDelta(cop.x, player.x, MAP_WIDTH);
+            const cdy = getWrappedDelta(cop.y, player.y, MAP_HEIGHT);
+            const distToPlayer = Math.hypot(cdx, cdy) || 1;
 
-              // Giant fiery explosion particles
-              for (let ex = 0; ex < 25; ex++) {
-                particles.push({
+            let moveX = (cdx / distToPlayer) * cop.speed * dt;
+            let moveY = (cdy / distToPlayer) * cop.speed * dt;
+
+            // Try X & Y independently so cops slide cleanly around building walls!
+            const nextX = wrapCoord(cop.x + moveX, MAP_WIDTH);
+            const nextY = wrapCoord(cop.y + moveY, MAP_HEIGHT);
+
+            const blockedX = isPointInAnyBuilding(nextX, cop.y, 14);
+            const blockedY = isPointInAnyBuilding(cop.x, nextY, 14);
+
+            if (!blockedX) {
+              cop.x = nextX;
+            } else {
+              // Slide perpendicular along Y to escape corner
+              cop.y = wrapCoord(cop.y + (cdy >= 0 ? 1 : -1) * cop.speed * 0.85 * dt, MAP_HEIGHT);
+            }
+
+            if (!blockedY) {
+              cop.y = wrapCoord(cop.y + moveY, MAP_HEIGHT);
+            } else if (!blockedX) {
+              cop.x = wrapCoord(cop.x + (cdx >= 0 ? 1 : -1) * cop.speed * 0.85 * dt, MAP_WIDTH);
+            }
+
+            cop.angle = Math.atan2(cdy, cdx) + Math.PI / 2;
+
+            // Interceptor & SWAT can fire occasional warning shots at Wanted >= 3
+            if (localWanted >= 3 && (cop.tier === 'interceptor' || cop.tier === 'swat')) {
+              cop.shootCooldown -= dt;
+              if (cop.shootCooldown <= 0 && distToPlayer < 290 && distToPlayer > 55) {
+                cop.shootCooldown = cop.tier === 'swat' ? 85 : 120;
+                const aim = Math.atan2(cdy, cdx);
+                bullets.push({
                   x: cop.x,
                   y: cop.y,
-                  vx: (Math.random() - 0.5) * 9,
-                  vy: (Math.random() - 0.5) * 9,
-                  life: 1,
-                  maxLife: 0.7,
-                  color: Math.random() > 0.4 ? '#ef4444' : '#f97316',
-                  size: 6 + Math.random() * 8
+                  vx: Math.cos(aim) * 6.0,
+                  vy: Math.sin(aim) * 6.0,
+                  life: 55,
+                  damage: 7,
+                  fromCop: true,
                 });
               }
             }
-            break;
+
+            // Cop Ram Collision
+            if (distToPlayer < 28 && invulnerableTimer <= 0) {
+              playRetroTone(105, 'sawtooth', 0.25, 0.18);
+              const playerSpeedRatio = Math.abs(player.speed) / player.maxSpeed;
+              // Armored truck deals massive ram damage back to cop!
+              if (vehicleSpec.ramMultiplier > 1.4 && playerSpeedRatio > 0.55) {
+                damageCop(cop, Math.round(45 * vehicleSpec.ramMultiplier));
+              }
+              const takenDmg = Math.max(
+                5,
+                Math.round((cop.tier === 'swat' ? 18 : 13) / vehicleSpec.ramMultiplier)
+              );
+              localHealth = Math.max(0, localHealth - takenDmg);
+              setHealth(localHealth);
+              screenShake = 11;
+              player.speed *= -0.55;
+              cop.x = wrapCoord(cop.x - (cdx / distToPlayer) * 32, MAP_WIDTH);
+              cop.y = wrapCoord(cop.y - (cdy / distToPlayer) * 32, MAP_HEIGHT);
+              addFloatingText(player.x, player.y, `-${takenDmg} HP GERAMD!`, '#f43f5e');
+              spawnExplosion(player.x, player.y, 10, 0.7);
+            }
+          });
+
+          // Update Bullets (wrapped coordinates & wrapped hit checks)
+          for (let bIdx = bullets.length - 1; bIdx >= 0; bIdx--) {
+            const bul = bullets[bIdx];
+            bul.x = wrapCoord(bul.x + bul.vx * dt, MAP_WIDTH);
+            bul.y = wrapCoord(bul.y + bul.vy * dt, MAP_HEIGHT);
+            bul.life -= dt;
+
+            if (bul.life <= 0) {
+              if (bul.isRocket) triggerRocketBlast(bul.x, bul.y);
+              bullets.splice(bIdx, 1);
+              continue;
+            }
+
+            if (isPointInAnyBuilding(bul.x, bul.y, 0)) {
+              if (bul.isRocket) triggerRocketBlast(bul.x, bul.y);
+              bullets.splice(bIdx, 1);
+              continue;
+            }
+
+            if (bul.fromCop) {
+              const dp = Math.hypot(
+                getWrappedDelta(bul.x, player.x, MAP_WIDTH),
+                getWrappedDelta(bul.y, player.y, MAP_HEIGHT)
+              );
+              if (dp < 20) {
+                if (invulnerableTimer <= 0) {
+                  const bulletDmg = vehicleSpec.id === 'pantser' ? 3 : bul.damage;
+                  localHealth = Math.max(0, localHealth - bulletDmg);
+                  setHealth(localHealth);
+                  screenShake = Math.max(screenShake, 4);
+                  addFloatingText(player.x, player.y - 18, `-${bulletDmg} HP`, '#fb7185');
+                }
+                bullets.splice(bIdx, 1);
+              }
+              continue;
+            }
+
+            let bulletHit = false;
+            for (let c = 0; c < cops.length; c++) {
+              const cop = cops[c];
+              if (!cop.active) continue;
+              const dist = Math.hypot(
+                getWrappedDelta(bul.x, cop.x, MAP_WIDTH),
+                getWrappedDelta(bul.y, cop.y, MAP_HEIGHT)
+              );
+              if (dist < 26) {
+                bulletHit = true;
+                if (bul.isRocket) {
+                  triggerRocketBlast(bul.x, bul.y);
+                } else {
+                  playRetroTone(260, 'sawtooth', 0.08, 0.1);
+                  damageCop(cop, bul.damage);
+                }
+                break;
+              }
+            }
+
+            if (!bulletHit && heli.active) {
+              const dh = Math.hypot(
+                getWrappedDelta(bul.x, heli.x, MAP_WIDTH),
+                getWrappedDelta(bul.y, heli.y, MAP_HEIGHT)
+              );
+              if (dh < 32) {
+                bulletHit = true;
+                if (bul.isRocket) {
+                  triggerRocketBlast(bul.x, bul.y);
+                } else {
+                  heli.health -= bul.damage;
+                  playRetroTone(320, 'square', 0.07, 0.1);
+                  addFloatingText(heli.x, heli.y - 18, `-${bul.damage} HELI`, '#fde047');
+                }
+              }
+            }
+
+            if (bulletHit) {
+              bullets.splice(bIdx, 1);
+            }
           }
-        }
 
-        if (bulletDied) {
-          bullets.splice(bIdx, 1);
-          continue;
-        }
-
-        // Bullet Hit Building check
-        for (let b = 0; b < BUILDINGS.length; b++) {
-          const bl = BUILDINGS[b];
-          if (bul.x >= bl.x && bul.x <= bl.x + bl.width && bul.y >= bl.y && bul.y <= bl.y + bl.height) {
-            bullets.splice(bIdx, 1);
-            break;
-          }
-        }
-      }
-
-      // 5. TARGET ZONE CHECK (Infinite Wrapped Delta)
-      const tdxTarget = getWrappedDelta(player.x, target.x, MAP_WIDTH);
-      const tdyTarget = getWrappedDelta(player.y, target.y, MAP_HEIGHT);
-      const distToTarget = Math.hypot(tdxTarget, tdyTarget);
-      if (distToTarget < target.radius) {
-        playRetroTone(580, 'sine', 0.15);
-        setTimeout(() => playRetroTone(880, 'sine', 0.2), 100);
-
-        const earned = 75 * localCombo;
-        localScore += earned;
-        localDelivered += 1;
-        setScore(localScore);
-        setBurgersDelivered(localDelivered);
-
-        // Update High Score
-        if (localScore > highScore) {
-          setHighScore(localScore);
-          localStorage.setItem('wd_gta_high_score', localScore.toString());
-        }
-
-        addFloatingText(target.x, target.y, `🍔 Bezorgd! +€${earned},00`, '#34d399');
-        setStatusMsg(`🎉 BEZORGD BIJ ${target.name}! +€ ${earned},00 | Rijd naar de volgende zone!`);
-        screenShake = 6;
-        spawnNewTarget();
-
-        // Level up wanted state every 2 deliveries
-        if (localDelivered % 2 === 0) {
-          localWanted = Math.min(5, localWanted + 1);
-          setWantedLevel(localWanted);
-          localCombo = Math.min(5, localCombo + 1);
-          setCombo(localCombo);
-          addFloatingText(player.x, player.y - 40, `⭐ WANTED LEVEL ${localWanted}!`, '#fbbf24');
-        }
-      }
-
-      // 6. POWERUPS PICKUP
-      for (let i = powerUps.length - 1; i >= 0; i--) {
-        const pu = powerUps[i];
-        const distToPu = Math.hypot(player.x - pu.x, player.y - pu.y);
-        if (distToPu < 30) {
-          playRetroTone(680, 'square', 0.2, 0.15);
-          addFloatingText(pu.x, pu.y, pu.label, '#38bdf8');
-
-          if (pu.type === 'nitro') {
-            localNitro = 100;
-            setNitro(100);
-          } else if (pu.type === 'cash') {
-            localScore += 150;
-            setScore(localScore);
-          } else if (pu.type === 'golden_burger') {
-            localScore += 300;
+          // Delivery Target Zone Check
+          const tdxTarget = getWrappedDelta(player.x, target.x, MAP_WIDTH);
+          const tdyTarget = getWrappedDelta(player.y, target.y, MAP_HEIGHT);
+          const distToTarget = Math.hypot(tdxTarget, tdyTarget);
+          if (distToTarget < target.radius) {
+            playRetroTone(580, 'sine', 0.12);
+            setTimeout(() => playRetroTone(880, 'sine', 0.18), 90);
+            const rushBonus = deliveryStreakTimer > 0 ? 40 : 0;
+            const earned = 75 * localCombo + rushBonus;
+            localScore += earned;
             localDelivered += 1;
             setScore(localScore);
             setBurgersDelivered(localDelivered);
-          } else if (pu.type === 'repair') {
-            localHealth = Math.min(100, localHealth + 45);
-            setHealth(localHealth);
-          } else if (pu.type === 'star') {
-            localWanted = Math.max(1, localWanted - 1);
-            setWantedLevel(localWanted);
-          } else if (pu.type === 'ammo') {
-            localAmmo = Math.min(99, localAmmo + 20);
-            setAmmo(localAmmo);
+
+            if (localScore > highScoreRef.current) {
+              highScoreRef.current = localScore;
+              setHighScore(localScore);
+              localStorage.setItem('wd_gta_high_score', String(localScore));
+            }
+
+            addFloatingText(
+              target.x,
+              target.y,
+              rushBonus > 0 ? `SNEL BEZORGD! +€${earned}` : `BEZORGD! +€${earned}`,
+              '#34d399'
+            );
+            setStatusMsg(`Bezorgd bij ${target.name}! +€ ${earned},00. Op naar de volgende klant!`);
+            screenShake = 5;
+            spawnNewTarget();
+
+            if (localDelivered % 2 === 0) {
+              localWanted = Math.min(5, localWanted + 1);
+              setWantedLevel(localWanted);
+              localCombo = Math.min(5, localCombo + 1);
+              setCombo(localCombo);
+              addFloatingText(player.x, player.y - 38, `WANTED ${localWanted} STER`, '#fbbf24');
+            }
           }
 
-          powerUps.splice(i, 1);
+          // PowerUps Pickup (wrapped check)
+          for (let i = powerUps.length - 1; i >= 0; i--) {
+            const pu = powerUps[i];
+            const distToPu = Math.hypot(
+              getWrappedDelta(player.x, pu.x, MAP_WIDTH),
+              getWrappedDelta(player.y, pu.y, MAP_HEIGHT)
+            );
+            if (distToPu < 32) {
+              playRetroTone(680, 'square', 0.16, 0.12);
+              addFloatingText(pu.x, pu.y, pu.label, '#38bdf8');
+              if (pu.type === 'nitro') {
+                localNitro = 100;
+              } else if (pu.type === 'cash') {
+                localScore += 150;
+                setScore(localScore);
+              } else if (pu.type === 'golden_burger') {
+                localScore += 300;
+                localDelivered += 1;
+                setScore(localScore);
+                setBurgersDelivered(localDelivered);
+              } else if (pu.type === 'repair') {
+                localHealth = Math.min(vehicleSpec.maxHealth, localHealth + 45);
+                setHealth(localHealth);
+              } else if (pu.type === 'star') {
+                localWanted = Math.max(1, localWanted - 1);
+                setWantedLevel(localWanted);
+              } else if (pu.type === 'ammo') {
+                localShotgunAmmo = Math.min(99, localShotgunAmmo + 10);
+                localBazookaAmmo = Math.min(20, localBazookaAmmo + 3);
+                setShotgunAmmo(localShotgunAmmo);
+                setBazookaAmmo(localBazookaAmmo);
+              }
+              powerUps.splice(i, 1);
+            }
+          }
+
+          // Pedestrians
+          pedestrians.forEach((ped) => {
+            ped.x = wrapCoord(ped.x + ped.vx * dt, MAP_WIDTH);
+            ped.y = wrapCoord(ped.y + ped.vy * dt, MAP_HEIGHT);
+            if (isPointInAnyBuilding(ped.x, ped.y, 6)) {
+              ped.vx *= -1;
+              ped.vy *= -1;
+            }
+            const dist = Math.hypot(
+              getWrappedDelta(player.x, ped.x, MAP_WIDTH),
+              getWrappedDelta(player.y, ped.y, MAP_HEIGHT)
+            );
+            if (dist < 22) {
+              ped.vx = -Math.sign(ped.vx || 1) * 0.9;
+              ped.vy = -Math.sign(ped.vy || 1) * 0.9;
+              addFloatingText(ped.x, ped.y, 'PAS OP!', '#fbbf24');
+            }
+          });
+
+          // Throttled HUD sync (~10Hz for continuous gauges)
+          if (now - lastHudSyncTime >= 100) {
+            lastHudSyncTime = now;
+            setNitro(Math.round(localNitro));
+            setSpeedKmh(Math.round(Math.abs(player.speed) * 26));
+            setTargetDistanceM(Math.round(distToTarget / 6));
+          }
         }
       }
 
-      // 7. UPDATE PEDESTRIANS
-      pedestrians.forEach(ped => {
-        ped.x += ped.vx;
-        ped.y += ped.vy;
-        if (ped.x < 100 || ped.x > MAP_WIDTH - 100) ped.vx *= -1;
-        if (ped.y < 100 || ped.y > MAP_HEIGHT - 100) ped.vy *= -1;
-
-        const dist = Math.hypot(player.x - ped.x, player.y - ped.y);
-        if (dist < 22) {
-          ped.vx *= -1.6;
-          ped.vy *= -1.6;
-          addFloatingText(ped.x, ped.y, '🏃‍♂️ WOAH!', '#fbbf24');
-        }
-      });
-
-      // 8. RENDER SCREEN WITH SMOOTH CAMERA SCROLLING (INFINITE MULTI-TILE GRID)
+      // ================= RENDER PASS =================
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       ctx.save();
       if (screenShake > 0) {
         ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
-        screenShake = Math.max(0, screenShake - 0.5);
+        screenShake = Math.max(0, screenShake - 0.55 * dt);
       }
 
-      // Align camera centered directly on player car
       const camX = player.x - canvas.width / 2;
       const camY = player.y - canvas.height / 2;
-
       ctx.translate(-camX, -camY);
 
-      // Determine visible tile grid range around viewport
       const minTileX = Math.floor(camX / MAP_WIDTH);
       const maxTileX = Math.floor((camX + canvas.width) / MAP_WIDTH);
       const minTileY = Math.floor(camY / MAP_HEIGHT);
       const maxTileY = Math.floor((camY + canvas.height) / MAP_HEIGHT);
 
-      // Render seamless infinite grid tiles
+      const isNight = timeOfDayRef.current === 'night';
+      const isRain = weatherRef.current === 'rain';
+
       for (let tx = minTileX; tx <= maxTileX; tx++) {
         for (let ty = minTileY; ty <= maxTileY; ty++) {
           const ox = tx * MAP_WIDTH;
           const oy = ty * MAP_HEIGHT;
 
-          // Grass Background Grid
-          ctx.fillStyle = '#065f46'; // dark forest green
+          // Base park grass
+          ctx.fillStyle = isNight ? '#052e22' : '#065f46';
           ctx.fillRect(ox, oy, MAP_WIDTH, MAP_HEIGHT);
 
-          ctx.fillStyle = '#047857'; // lighter spots
-          for (let x = 0; x < MAP_WIDTH; x += 120) {
-            for (let y = 0; y < MAP_HEIGHT; y += 120) {
-              if ((x + y) % 240 === 0) {
-                ctx.fillRect(ox + x, oy + y, 60, 60);
+          ctx.fillStyle = isNight ? '#064e3b' : '#047857';
+          for (let x = 0; x < MAP_WIDTH; x += 160) {
+            for (let y = 0; y < MAP_HEIGHT; y += 160) {
+              if ((x + y) % 320 === 0) {
+                ctx.fillRect(ox + x, oy + y, 80, 80);
               }
             }
           }
 
-          // Draw Roads Grid on tile
-          ROADS.forEach(r => {
-            ctx.fillStyle = '#1e293b'; // Slate asphalt
+          // Sidewalks & Roads
+          ROADS.forEach((r) => {
+            // Sidewalk border
+            ctx.fillStyle = isNight ? '#334155' : '#475569';
+            ctx.fillRect(ox + r.x - 10, oy + r.y - 10, r.w + 20, r.h + 20);
+
+            // Asphalt road surface
+            ctx.fillStyle = isRain ? '#0f172a' : '#1e293b';
             ctx.fillRect(ox + r.x, oy + r.y, r.w, r.h);
 
-            // Center dash lines
+            // Center dashed line
             ctx.save();
-            ctx.strokeStyle = '#fbbf24'; // Yellow
+            ctx.strokeStyle = '#fbbf24';
             ctx.lineWidth = 3;
-            ctx.setLineDash([15, 15]);
+            ctx.setLineDash([18, 18]);
             ctx.beginPath();
             if (r.w === MAP_WIDTH) {
               ctx.moveTo(ox + r.x, oy + r.y + r.h / 2);
@@ -1139,313 +1459,434 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             ctx.restore();
           });
 
-          // Draw BUILDINGS on tile
-          BUILDINGS.forEach(b => {
+          // Buildings with 2.5D rooftop trim
+          BUILDINGS.forEach((b) => {
+            // Shadow
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+            ctx.fillRect(ox + b.x + 8, oy + b.y + 8, b.width, b.height);
+
+            // Main block
             ctx.fillStyle = b.color;
             ctx.fillRect(ox + b.x, oy + b.y, b.width, b.height);
 
-            // Border / Wall shadow
-            ctx.strokeStyle = '#475569';
-            ctx.lineWidth = 4;
+            // Inner roof inset
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+            ctx.fillRect(ox + b.x + 12, oy + b.y + 12, b.width - 24, b.height - 24);
+
+            // Outer roof rim
+            ctx.strokeStyle = b.roofAccent || '#475569';
+            ctx.lineWidth = b.roofAccent ? 3 : 2;
             ctx.strokeRect(ox + b.x, oy + b.y, b.width, b.height);
 
-            // Building Label
-            ctx.fillStyle = '#94a3b8';
-            ctx.font = 'bold 11px font-mono, sans-serif';
+            // AC rooftop detail
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(ox + b.x + 18, oy + b.y + 18, 28, 22);
+
+            // Building Name
+            ctx.fillStyle = isNight ? '#e2e8f0' : '#cbd5e1';
+            ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText(b.name, ox + b.x + b.width / 2, oy + b.y + b.height / 2);
+            ctx.fillText(b.name, ox + b.x + b.width / 2, oy + b.y + b.height / 2 + 4);
           });
 
-          // Draw Trees on tile
-          trees.forEach(tr => {
-            ctx.fillStyle = 'rgba(0,0,0,0.2)';
+          // Trees
+          trees.forEach((tr) => {
+            ctx.fillStyle = 'rgba(0,0,0,0.22)';
             ctx.beginPath();
             ctx.arc(ox + tr.x + 4, oy + tr.y + 4, tr.radius, 0, Math.PI * 2);
             ctx.fill();
 
             ctx.fillStyle = '#78350f';
             ctx.beginPath();
-            ctx.arc(ox + tr.x, oy + tr.y, 6, 0, Math.PI * 2);
+            ctx.arc(ox + tr.x, oy + tr.y, 5, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.fillStyle = '#15803d';
+            ctx.fillStyle = isNight ? '#14532d' : '#15803d';
             ctx.beginPath();
             ctx.arc(ox + tr.x, oy + tr.y - 2, tr.radius, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.fillStyle = '#22c55e';
+            ctx.fillStyle = isNight ? '#166534' : '#22c55e';
             ctx.beginPath();
-            ctx.arc(ox + tr.x - 3, oy + tr.y - 5, tr.radius * 0.7, 0, Math.PI * 2);
+            ctx.arc(ox + tr.x - 3, oy + tr.y - 4, tr.radius * 0.65, 0, Math.PI * 2);
             ctx.fill();
           });
         }
       }
 
-      // Draw Skid Marks
-      skidMarks.forEach(sm => {
+      // Helper for wrapped draw position near player
+      const drawAtWrapped = (wx: number, wy: number) => ({
+        x: player.x + getWrappedDelta(player.x, wx, MAP_WIDTH),
+        y: player.y + getWrappedDelta(player.y, wy, MAP_HEIGHT),
+      });
+
+      // Skid Marks
+      for (let i = skidMarks.length - 1; i >= 0; i--) {
+        const sm = skidMarks[i];
+        const pos = drawAtWrapped(sm.x, sm.y);
         ctx.save();
-        ctx.translate(sm.x, sm.y);
+        ctx.translate(pos.x, pos.y);
         ctx.rotate(sm.angle);
-        ctx.fillStyle = `rgba(15, 23, 42, ${sm.life * 0.35})`;
+        ctx.fillStyle = `rgba(15, 23, 42, ${sm.life * 0.4})`;
         ctx.fillRect(-10, -12, 4, 24);
         ctx.fillRect(6, -12, 4, 24);
         ctx.restore();
-        sm.life -= 0.0015;
-      });
+        if (isPlaying) {
+          sm.life -= 0.002 * dt;
+          if (sm.life <= 0) skidMarks.splice(i, 1);
+        }
+      }
 
-      // Draw Pedestrians
-      pedestrians.forEach(ped => {
+      // Pedestrians
+      pedestrians.forEach((ped) => {
+        const pos = drawAtWrapped(ped.x, ped.y);
         ctx.beginPath();
-        ctx.arc(ped.x, ped.y, 5, 0, Math.PI * 2);
+        ctx.arc(pos.x, pos.y, 5, 0, Math.PI * 2);
         ctx.fillStyle = ped.color;
         ctx.fill();
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
         ctx.stroke();
       });
 
-      // Draw PowerUps
-      powerUps.forEach(pu => {
+      // Traffic Cars
+      trafficCars.forEach((car) => {
+        const pos = drawAtWrapped(car.x, car.y);
         ctx.save();
-        ctx.translate(pu.x, pu.y);
-        const floatOffset = Math.sin(Date.now() / 180) * 5;
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(car.angle);
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
+        ctx.fillRect(-9, -15, 20, 32);
+        ctx.fillStyle = car.color;
+        ctx.fillRect(-10, -16, 20, 32);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillRect(-8, -10, 16, 7);
+        if (isNight) {
+          ctx.fillStyle = 'rgba(254, 240, 138, 0.16)';
+          ctx.beginPath();
+          ctx.moveTo(-7, -16);
+          ctx.lineTo(-22, -75);
+          ctx.lineTo(22, -75);
+          ctx.lineTo(7, -16);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      });
+
+      // PowerUps
+      powerUps.forEach((pu) => {
+        const pos = drawAtWrapped(pu.x, pu.y);
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        const floatOffset = Math.sin(now / 180) * 4;
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
         ctx.beginPath();
         ctx.arc(0, floatOffset, 18, 0, Math.PI * 2);
         ctx.fill();
-
-        ctx.font = '20px sans-serif';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.font = '19px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(pu.emoji, 0, floatOffset);
         ctx.restore();
       });
 
-      // Draw Delivery Target Zone Ring (at closest wrapped position)
-      const tdxTargetDraw = getWrappedDelta(player.x, target.x, MAP_WIDTH);
-      const tdyTargetDraw = getWrappedDelta(player.y, target.y, MAP_HEIGHT);
-      const targetDrawX = player.x + tdxTargetDraw;
-      const targetDrawY = player.y + tdyTargetDraw;
-
-      const pulseRadius = target.radius + Math.sin(Date.now() / 120) * 6;
+      // Delivery Target Zone
+      const tPos = drawAtWrapped(target.x, target.y);
+      const pulseRadius = target.radius + Math.sin(now / 130) * 5;
       ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
       ctx.beginPath();
-      ctx.arc(targetDrawX, targetDrawY, pulseRadius, 0, Math.PI * 2);
+      ctx.arc(tPos.x, tPos.y, pulseRadius, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#10b981';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.5;
       ctx.stroke();
 
-      // Target Pin & Text label
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'black 12px sans-serif';
+      ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(`📍 ${target.name}`, targetDrawX, targetDrawY - 15);
+      ctx.fillText(target.name, tPos.x, tPos.y - 14);
       ctx.fillStyle = '#4ade80';
-      ctx.font = 'bold 11px sans-serif';
-      ctx.fillText('BESTEL ADRES', targetDrawX, targetDrawY + 15);
+      ctx.font = 'bold 11px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText('BEZORGZONE', tPos.x, tPos.y + 16);
 
-      // Draw Bullets
-      bullets.forEach(bul => {
-        ctx.fillStyle = '#fcd34d'; // glowing ammo
+      // Bullets
+      bullets.forEach((bul) => {
+        const pos = drawAtWrapped(bul.x, bul.y);
+        ctx.fillStyle = bul.fromCop ? '#fb7185' : bul.isRocket ? '#f97316' : '#fcd34d';
         ctx.beginPath();
-        ctx.arc(bul.x, bul.y, 4, 0, Math.PI * 2);
+        ctx.arc(pos.x, pos.y, bul.isRocket ? 6 : 3.8, 0, Math.PI * 2);
         ctx.fill();
-
-        particles.push({
-          x: bul.x,
-          y: bul.y,
-          vx: (Math.random() - 0.5) * 1,
-          vy: (Math.random() - 0.5) * 1,
-          life: 1,
-          maxLife: 0.15,
-          color: '#f97316',
-          size: 2
-        });
       });
 
-      // Draw Cop Cars with health bars
-      cops.forEach(cop => {
+      // Police Cars
+      cops.forEach((cop) => {
         if (!cop.active) return;
-
+        const pos = drawAtWrapped(cop.x, cop.y);
         ctx.save();
-        ctx.translate(cop.x, cop.y);
-        ctx.rotate(cop.angle - Math.PI / 2);
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(cop.angle);
 
-        // Cop Car body shadow
-        ctx.fillStyle = 'rgba(0,0,0,0.3)';
-        ctx.fillRect(-11, -17, 22, 34);
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fillRect(-10, -17, 22, 36);
 
-        // Cop Car body
-        ctx.fillStyle = '#1e3a8a';
-        ctx.fillRect(-10, -18, 20, 36);
+        ctx.fillStyle =
+          cop.tier === 'swat' ? '#0f172a' : cop.tier === 'interceptor' ? '#172554' : '#1e3a8a';
+        const cw = cop.tier === 'swat' ? 24 : 20;
+        const ch = cop.tier === 'swat' ? 42 : 36;
+        ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
 
-        // Windshield
         ctx.fillStyle = '#e2e8f0';
-        ctx.fillRect(-8, -12, 16, 8);
+        ctx.fillRect(-cw / 2 + 2, -ch / 2 + 6, cw - 4, 8);
 
-        // Roof Red/Blue Flasher
-        const flashSec = Math.floor(Date.now() / 100) % 2 === 0;
-        ctx.fillStyle = flashSec ? '#ef4444' : '#3b82f6';
-        ctx.fillRect(-6, -4, 12, 8);
+        // Red/Blue Flashing Siren
+        const flashRed = Math.floor(now / 110) % 2 === 0;
+        ctx.fillStyle = flashRed ? '#ef4444' : '#3b82f6';
+        ctx.fillRect(-6, -3, 12, 6);
 
+        if (isNight) {
+          ctx.fillStyle = flashRed ? 'rgba(239, 68, 68, 0.2)' : 'rgba(59, 130, 246, 0.2)';
+          ctx.beginPath();
+          ctx.arc(0, 0, 42, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
 
-        // Render Cop Health Bar above vehicle
-        ctx.fillStyle = '#475569';
-        ctx.fillRect(cop.x - 15, cop.y - 28, 30, 4);
+        // Health bar
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(pos.x - 15, pos.y - 28, 30, 4);
         ctx.fillStyle = '#ef4444';
-        ctx.fillRect(cop.x - 15, cop.y - 28, (cop.health / cop.maxHealth) * 30, 4);
+        ctx.fillRect(pos.x - 15, pos.y - 28, (cop.health / cop.maxHealth) * 30, 4);
       });
 
-      // Draw Player Car (Flashing if invulnerable)
-      let drawPlayer = true;
-      if (invulnerableTimer > 0) {
-        drawPlayer = Math.floor(invulnerableTimer / 6) % 2 === 0;
-      }
-
+      // Player Car
+      const drawPlayer = invulnerableTimer <= 0 || Math.floor(invulnerableTimer / 6) % 2 === 0;
       if (drawPlayer) {
         ctx.save();
         ctx.translate(player.x, player.y);
         ctx.rotate(player.angle);
 
-        // Shadow
-        ctx.fillStyle = 'rgba(0,0,0,0.35)';
-        ctx.fillRect(-player.width / 2 + 2, -player.height / 2 + 2, player.width, player.height);
+        // Headlight beams in night mode
+        if (isNight) {
+          ctx.fillStyle = 'rgba(254, 249, 195, 0.22)';
+          ctx.beginPath();
+          ctx.moveTo(-player.width / 2 + 2, -player.height / 2);
+          ctx.lineTo(-42, -165);
+          ctx.lineTo(42, -165);
+          ctx.lineTo(player.width / 2 - 2, -player.height / 2);
+          ctx.closePath();
+          ctx.fill();
+        }
 
-        // Red Van Body
-        ctx.fillStyle = '#dc2626';
+        // Shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.4)';
+        ctx.fillRect(-player.width / 2 + 3, -player.height / 2 + 3, player.width, player.height);
+
+        // Vehicle body
+        ctx.fillStyle = vehicleSpec.bodyColor;
         ctx.fillRect(-player.width / 2, -player.height / 2, player.width, player.height);
 
-        // Yellow bumper details
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(-player.width / 2, -player.height / 2, player.width, 5);
+        // Accent racing / armor stripe
+        ctx.fillStyle = vehicleSpec.accentColor;
+        if (vehicleSpec.id === 'rally') {
+          ctx.fillRect(-3, -player.height / 2, 6, player.height);
+        } else {
+          ctx.fillRect(-player.width / 2, -player.height / 2, player.width, 5);
+        }
 
-        // Windshield glass
+        // Windshield
         ctx.fillStyle = '#bae6fd';
         ctx.fillRect(-player.width / 2 + 3, -player.height / 2 + 7, player.width - 6, 9);
 
-        // Back doors / delivery burger icon on roof
-        ctx.font = '14px sans-serif';
+        // Roof emblem
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 9px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('🍔', 0, 11);
+        ctx.fillText(vehicleSpec.badgeText, 0, 8);
 
-        // Headlights
+        // Headlights & brake lights
         ctx.fillStyle = '#fef08a';
         ctx.fillRect(-player.width / 2 + 1, -player.height / 2 - 2, 4, 3);
         ctx.fillRect(player.width / 2 - 5, -player.height / 2 - 2, 4, 3);
 
+        if (isKey('KeyS') || isKey('ArrowDown')) {
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(-player.width / 2 + 1, player.height / 2 - 1, 5, 3);
+          ctx.fillRect(player.width / 2 - 6, player.height / 2 - 1, 5, 3);
+        }
+
         ctx.restore();
       }
 
-      // Draw Navigation pointer towards current target (wrapped direction)
-      const navAngle = Math.atan2(tdyTargetDraw, tdxTargetDraw);
+      // Navigation Arrow towards Delivery Zone
+      const navAngle = Math.atan2(
+        getWrappedDelta(player.y, target.y, MAP_HEIGHT),
+        getWrappedDelta(player.x, target.x, MAP_WIDTH)
+      );
       ctx.save();
       ctx.translate(player.x, player.y);
       ctx.rotate(navAngle);
       ctx.fillStyle = '#10b981';
       ctx.beginPath();
-      ctx.moveTo(34, 0);
-      ctx.lineTo(24, -6);
-      ctx.lineTo(24, 6);
+      ctx.moveTo(36, 0);
+      ctx.lineTo(25, -6);
+      ctx.lineTo(25, 6);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
 
-      // Render Particles
-      for (let pIdx = particles.length - 1; pIdx >= 0; pIdx--) {
-        const pt = particles[pIdx];
-        pt.x += pt.vx;
-        pt.y += pt.vy;
-        pt.life -= 0.03;
-        if (pt.life <= 0) {
-          particles.splice(pIdx, 1);
-          continue;
-        }
-        ctx.fillStyle = pt.color;
+      // Police Helicopter (overhead above cars)
+      if (heli.active) {
+        const hPos = drawAtWrapped(heli.x, heli.y);
+        ctx.save();
+        ctx.translate(hPos.x, hPos.y);
+        // Searchlight cone
+        ctx.fillStyle = isNight ? 'rgba(254, 240, 138, 0.25)' : 'rgba(254, 240, 138, 0.12)';
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size * pt.life, 0, Math.PI * 2);
+        ctx.arc(0, 0, 52, 0, Math.PI * 2);
         ctx.fill();
+
+        ctx.rotate(heli.angle);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-10, -18, 20, 34);
+        ctx.fillRect(-3, 14, 6, 18);
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillRect(-7, -14, 14, 10);
+
+        // Spinning rotor blades
+        ctx.rotate((now / 28) % (Math.PI * 2));
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.75)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-30, 0);
+        ctx.lineTo(30, 0);
+        ctx.moveTo(0, -30);
+        ctx.lineTo(0, 30);
+        ctx.stroke();
+        ctx.restore();
+
+        // Heli HP bar
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(hPos.x - 22, hPos.y - 36, 44, 5);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(hPos.x - 22, hPos.y - 36, (heli.health / heli.maxHealth) * 44, 5);
       }
 
-      // Draw Floating Texts
+      // Particles
+      for (let pIdx = particles.length - 1; pIdx >= 0; pIdx--) {
+        const pt = particles[pIdx];
+        const pos = drawAtWrapped(pt.x, pt.y);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pos.x, pos.y, Math.max(0.5, pt.size * pt.life), 0, Math.PI * 2);
+        ctx.fill();
+        if (isPlaying) {
+          pt.x = wrapCoord(pt.x + pt.vx * dt, MAP_WIDTH);
+          pt.y = wrapCoord(pt.y + pt.vy * dt, MAP_HEIGHT);
+          pt.life -= 0.032 * dt;
+          if (pt.life <= 0) particles.splice(pIdx, 1);
+        }
+      }
+
+      // Floating Texts
       for (let fIdx = floatingTexts.length - 1; fIdx >= 0; fIdx--) {
         const ft = floatingTexts[fIdx];
-        ft.y -= 0.7;
-        ft.life -= 0.02;
-        if (ft.life <= 0) {
-          floatingTexts.splice(fIdx, 1);
-          continue;
-        }
+        const pos = drawAtWrapped(ft.x, ft.y);
         ctx.save();
         ctx.fillStyle = ft.color;
-        ctx.font = 'bold 12px font-mono, sans-serif';
+        ctx.font = 'bold 12px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        ctx.globalAlpha = ft.life;
-        ctx.fillText(ft.text, ft.x, ft.y);
+        ctx.globalAlpha = Math.max(0, ft.life);
+        ctx.fillText(ft.text, pos.x, pos.y);
+        ctx.restore();
+        if (isPlaying) {
+          ft.y = wrapCoord(ft.y - 0.7 * dt, MAP_HEIGHT);
+          ft.life -= 0.02 * dt;
+          if (ft.life <= 0) floatingTexts.splice(fIdx, 1);
+        }
+      }
+
+      ctx.restore(); // end camera transform
+
+      // Night atmospheric dim overlay
+      if (isNight) {
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.24)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+
+      // Rain effect overlay
+      if (isRain) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        rainDrops.forEach((rd) => {
+          ctx.moveTo(rd.x, rd.y);
+          ctx.lineTo(rd.x - 4, rd.y + rd.len);
+          if (isPlaying) {
+            rd.x -= 2.5 * dt;
+            rd.y += rd.speed * dt;
+            if (rd.y > canvas.height) {
+              rd.y = -20;
+              rd.x = Math.random() * (canvas.width + 80);
+            }
+            if (rd.x < -20) rd.x = canvas.width + 20;
+          }
+        });
+        ctx.stroke();
         ctx.restore();
       }
 
-      ctx.restore(); // end camera transformation shake
-
-      // 9. DRAW GORGEOUS MINI-MAP IN BOTTOM-RIGHT (WITH TOROIDAL RADAR)
-      const mmRadius = 60; // Slightly larger for better readability
-      const mmX = canvas.width - mmRadius - 20;
-      const mmY = canvas.height - mmRadius - 20;
+      // 9. MINIMAP (Bottom-Right)
+      const mmRadius = 62;
+      const mmX = canvas.width - mmRadius - 18;
+      const mmY = canvas.height - mmRadius - 18;
 
       ctx.save();
-      // Draw Circular container
       ctx.beginPath();
       ctx.arc(mmX, mmY, mmRadius, 0, Math.PI * 2);
       ctx.clip();
 
-      // Mini map background (grass green)
-      ctx.fillStyle = '#14532d'; // Dark forest green for offroad grass areas
+      ctx.fillStyle = '#064e3b';
       ctx.fillRect(mmX - mmRadius, mmY - mmRadius, mmRadius * 2, mmRadius * 2);
 
-      const mmZoom = 0.08; // Radar zoom factor for local immersion
-
-      // ROADS on minimap
-      ctx.fillStyle = '#334155'; // Clean asphalt gray
-      ROADS.forEach(r => {
-        const rdx = getWrappedDelta(player.x, r.x, MAP_WIDTH);
-        const rdy = getWrappedDelta(player.y, r.y, MAP_HEIGHT);
-        const rx = mmX + rdx * mmZoom;
-        const ry = mmY + rdy * mmZoom;
-        const rw = r.w * mmZoom;
-        const rh = r.h * mmZoom;
-        ctx.fillRect(rx, ry, Math.max(1.5, rw), Math.max(1.5, rh));
+      const mmZoom = 0.082;
+      ctx.fillStyle = '#334155';
+      ROADS.forEach((r) => {
+        const rx = mmX + getWrappedDelta(player.x, r.x, MAP_WIDTH) * mmZoom;
+        const ry = mmY + getWrappedDelta(player.y, r.y, MAP_HEIGHT) * mmZoom;
+        ctx.fillRect(rx, ry, Math.max(1.5, r.w * mmZoom), Math.max(1.5, r.h * mmZoom));
       });
 
-      // Draw BUILDINGS on local radar
-      BUILDINGS.forEach(b => {
-        const bdx = getWrappedDelta(player.x, b.x, MAP_WIDTH);
-        const bdy = getWrappedDelta(player.y, b.y, MAP_HEIGHT);
-        const bx = mmX + bdx * mmZoom;
-        const by = mmY + bdy * mmZoom;
-        const bw = b.width * mmZoom;
-        const bh = b.height * mmZoom;
-        ctx.fillStyle = b.color === '#dc2626' ? '#991b1b' : '#1e293b';
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 0.5;
-        ctx.strokeRect(bx, by, bw, bh);
+      BUILDINGS.forEach((b) => {
+        const bx = mmX + getWrappedDelta(player.x, b.x, MAP_WIDTH) * mmZoom;
+        const by = mmY + getWrappedDelta(player.y, b.y, MAP_HEIGHT) * mmZoom;
+        ctx.fillStyle = b.color === '#b91c1c' ? '#991b1b' : '#1e293b';
+        ctx.fillRect(bx, by, b.width * mmZoom, b.height * mmZoom);
       });
 
-      // Target on minimap
+      // Powerups on minimap
+      powerUps.forEach((pu) => {
+        const px = mmX + getWrappedDelta(player.x, pu.x, MAP_WIDTH) * mmZoom;
+        const py = mmY + getWrappedDelta(player.y, pu.y, MAP_HEIGHT) * mmZoom;
+        if (Math.hypot(px - mmX, py - mmY) < mmRadius - 4) {
+          ctx.fillStyle = '#38bdf8';
+          ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+        }
+      });
+
+      // Target beacon
       const tdxMm = getWrappedDelta(player.x, target.x, MAP_WIDTH) * mmZoom;
       const tdyMm = getWrappedDelta(player.y, target.y, MAP_HEIGHT) * mmZoom;
-      const tDist = Math.hypot(tdxMm, tdyMm);
-      let tmx = mmX + tdxMm;
-      let tmy = mmY + tdyMm;
-      if (tDist > mmRadius - 5) {
-        // Clamp to edge
-        tmx = mmX + (tdxMm / tDist) * (mmRadius - 5);
-        tmy = mmY + (tdyMm / tDist) * (mmRadius - 5);
-      }
-      const isPulse = Math.floor(Date.now() / 150) % 2 === 0;
-      ctx.fillStyle = isPulse ? '#10b981' : '#059669';
+      const tDistMm = Math.hypot(tdxMm, tdyMm) || 1;
+      const clampedT = Math.min(tDistMm, mmRadius - 6);
+      const tmx = mmX + (tdxMm / tDistMm) * clampedT;
+      const tmy = mmY + (tdyMm / tDistMm) * clampedT;
+      ctx.fillStyle = Math.floor(now / 180) % 2 === 0 ? '#10b981' : '#34d399';
       ctx.beginPath();
       ctx.arc(tmx, tmy, 5, 0, Math.PI * 2);
       ctx.fill();
@@ -1453,37 +1894,38 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // Cop(s) on minimap
-      cops.forEach(cop => {
+      // Cops & Heli on minimap
+      cops.forEach((cop) => {
         if (!cop.active) return;
         const cdxMm = getWrappedDelta(player.x, cop.x, MAP_WIDTH) * mmZoom;
         const cdyMm = getWrappedDelta(player.y, cop.y, MAP_HEIGHT) * mmZoom;
-        const cDist = Math.hypot(cdxMm, cdyMm);
-        let cmx = mmX + cdxMm;
-        let cmy = mmY + cdyMm;
-        if (cDist > mmRadius - 4) {
-          // Clamp to edge
-          cmx = mmX + (cdxMm / cDist) * (mmRadius - 4);
-          cmy = mmY + (cdyMm / cDist) * (mmRadius - 4);
-        }
-        ctx.fillStyle = '#ef4444';
+        const cDist = Math.hypot(cdxMm, cdyMm) || 1;
+        const clampedC = Math.min(cDist, mmRadius - 4);
+        ctx.fillStyle = Math.floor(now / 150) % 2 === 0 ? '#ef4444' : '#3b82f6';
         ctx.beginPath();
-        ctx.arc(cmx, cmy, 4, 0, Math.PI * 2);
+        ctx.arc(mmX + (cdxMm / cDist) * clampedC, mmY + (cdyMm / cDist) * clampedC, 3.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 0.5;
-        ctx.stroke();
       });
 
-      // Player in the absolute center
-      ctx.fillStyle = '#dc2626';
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      // Draw mini triangle showing direction
+      if (heli.active) {
+        const hdxMm = getWrappedDelta(player.x, heli.x, MAP_WIDTH) * mmZoom;
+        const hdyMm = getWrappedDelta(player.y, heli.y, MAP_HEIGHT) * mmZoom;
+        const hDistMm = Math.hypot(hdxMm, hdyMm) || 1;
+        const clampedH = Math.min(hDistMm, mmRadius - 5);
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(mmX + (hdxMm / hDistMm) * clampedH, mmY + (hdyMm / hDistMm) * clampedH, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Player triangle
       ctx.save();
       ctx.translate(mmX, mmY);
       ctx.rotate(player.angle);
+      ctx.fillStyle = '#f43f5e';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
       ctx.moveTo(0, -6);
       ctx.lineTo(-4, 4);
       ctx.lineTo(4, 4);
@@ -1494,280 +1936,605 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
       ctx.restore();
 
-      // Draw Mini Map outline ring & compass
+      // Minimap outline & compass
       ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(mmX, mmY, mmRadius, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.fillStyle = '#fef08a';
-      ctx.font = 'black 9px monospace';
+      ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('W', mmX - mmRadius - 4, mmY + 3);
-      ctx.fillText('E', mmX + mmRadius + 4, mmY + 3);
-      ctx.fillText('N', mmX, mmY - mmRadius - 3);
-      ctx.fillText('S', mmX, mmY + mmRadius + 9);
+      ctx.fillText('N', mmX, mmY - mmRadius - 4);
+      ctx.fillText('S', mmX, mmY + mmRadius + 10);
+      ctx.fillText('W', mmX - mmRadius - 6, mmY + 3);
+      ctx.fillText('E', mmX + mmRadius + 6, mmY + 3);
 
-      // Loop
       animationFrameId = requestAnimationFrame(render);
     };
 
-    render();
+    animationFrameId = requestAnimationFrame(render);
 
     return () => {
       clearInterval(powerUpTimer);
-      if (canvas) {
-        canvas.removeEventListener('mousemove', handleMouseMove);
-        canvas.removeEventListener('mousedown', handleMouseDown);
-      }
+      canvas.removeEventListener('mousemove', handleMouseMove);
+      canvas.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('mouseup', handleMouseUp);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       cancelAnimationFrame(animationFrameId);
     };
-  }, [isOpen, restartTrigger]);
+  }, [isOpen, runId, selectedVehicleId, playRetroTone, playHornSound, playGunshotSound, playExplosionSound]);
 
-  // Revert status message back to original help tip after 2.5 seconds
+  // Revert transient status message after 3 seconds
   useEffect(() => {
-    const defaultMsg = '🚨 WERKDONALDS GTA: Rijd naar de groene bezorgzone en schiet op politie met KLIK of F!';
-    if (statusMsg !== defaultMsg && !isGameOver) {
-      const t = setTimeout(() => {
-        setStatusMsg(defaultMsg);
-      }, 2500);
+    const defaultMsg = 'Rijd naar de groene bezorgzone en houd politie op afstand!';
+    if (statusMsg !== defaultMsg && gameState === 'PLAYING') {
+      const t = setTimeout(() => setStatusMsg(defaultMsg), 3000);
       return () => clearTimeout(t);
     }
-  }, [statusMsg, isGameOver]);
+  }, [statusMsg, gameState]);
 
-  const handleRestart = () => {
-    setIsGameOver(false);
-    setHealth(100);
-    setNitro(100);
-    setScore(0);
-    setBurgersDelivered(0);
-    setWantedLevel(1);
-    setCombo(1);
-    setLives(5);
-    setAmmo(30);
-    setHasClaimedReward(false);
-    setClaimStatus('');
-    setRestartTrigger(prev => prev + 1); // trigger useEffect fully refresh
-    setStatusMsg('🚨 Opnieuw begonnen! Rijd naar de groene bezorgzone en schiet op politie met KLIK of F!');
+  const setVirtualKey = (key: string, pressed: boolean) => {
+    virtualKeysRef.current[key] = pressed;
   };
 
   if (!isOpen) return null;
 
+  const estimatedWerkPayReward = Math.min(15.0, Math.max(0.25, Math.round(score * 0.01 * 100) / 100));
+
   return (
-    <div className="fixed inset-0 z-[10000] bg-black/95 backdrop-blur-md flex items-center justify-center p-3 animate-fadeIn">
-      <div className="bg-slate-900 border-4 border-amber-500 rounded-3xl max-w-4xl w-full p-4 sm:p-6 space-y-4 shadow-2xl relative max-h-[95vh] overflow-y-auto">
-        
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-red-600 text-white flex items-center justify-center text-3xl font-black shrink-0 animate-pulse">
-              🏎️
+    <div className="fixed inset-0 z-[10000] bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-5xl w-full p-3 sm:p-5 space-y-3 shadow-2xl relative max-h-[96vh] overflow-y-auto">
+        {/* Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+              <Car className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="font-black text-lg text-white uppercase tracking-tight">
-                  GTA: Werkdonalds City Shootout 🍔💥
-                </h2>
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-bold border border-emerald-500/30 animate-pulse flex items-center gap-1">
-                  ♾️ ONEINDIGE MAP
-                </span>
-                <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono font-bold border border-rose-500/30">
-                  VERSION 3.0
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                Bestuur met <strong>WASD / Pijltjes</strong> • <strong>SPATIE / SHIFT = ⚡ NITRO</strong> • <strong>KLIK / F = 🔫 POLITIE NEERSCHIETEN!</strong>
+            <div className="min-w-0">
+              <h2 className="font-bold text-base sm:text-lg text-white tracking-tight truncate">
+                Werkdonalds City: Bezorg &amp; Ontsnap
+              </h2>
+              <p className="text-xs text-slate-400 truncate">
+                WASD / Pijltjes rijden · Spatie / Shift nitro · Klik / F schieten · 1/2/3 wapen · H claxon
               </p>
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-2.5 rounded-xl bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-700 text-xs font-bold transition flex items-center gap-1.5"
-          >
-            <X className="w-5 h-5 text-rose-500" />
-            <span>Sluiten (ESC)</span>
-          </button>
-        </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsMuted((m) => !m)}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              title={isMuted ? 'Geluid aanzetten' : 'Geluid dempen'}
+            >
+              {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
+              <span className="hidden sm:inline">{isMuted ? 'Gedempt' : 'Geluid'}</span>
+            </button>
 
-        {/* HUD Top Stats Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center">
-          <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono">
-            <span className="text-[9px] text-slate-500 uppercase font-bold block">Omzet Score</span>
-            <span className="text-base font-black text-emerald-400">€ {score},00</span>
-          </div>
-          <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono">
-            <span className="text-[9px] text-slate-500 uppercase font-bold block">Top Score</span>
-            <span className="text-base font-black text-amber-300">🏆 € {highScore}</span>
-          </div>
-          <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono">
-            <span className="text-[9px] text-slate-500 uppercase font-bold block">Bestellingen</span>
-            <span className="text-base font-black text-amber-400">🍔 {burgersDelivered}</span>
-          </div>
-          <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono flex flex-col justify-center items-center">
-            <span className="text-[9px] text-slate-500 uppercase font-bold block mb-0.5">Wanted Stars</span>
-            <span className="text-sm font-black text-rose-400 leading-none">
-              {'⭐'.repeat(wantedLevel)}
-            </span>
-          </div>
-          <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono">
-            <span className="text-[9px] text-slate-500 uppercase font-bold block">Combo</span>
-            <span className="text-base font-black text-cyan-400">{combo}x Boost</span>
-          </div>
-          <div className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono">
-            <span className="text-[9px] text-slate-500 uppercase font-bold block">Magazijn Kogels</span>
-            <span className="text-base font-black text-yellow-400">🔫 {ammo}</span>
-          </div>
-        </div>
+            <button
+              type="button"
+              onClick={() => setShowTouchControls((prev) => !prev)}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                showTouchControls
+                  ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+              title="Schermknoppen tonen voor mobiel/tablet"
+            >
+              <Gamepad2 className="w-4 h-4" />
+              <span className="hidden sm:inline">Touchpad</span>
+            </button>
 
-        {/* Health, Nitro & Lives Gauge Bars */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          
-          {/* LIVES PANEL */}
-          <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex items-center justify-between">
-            <span className="text-slate-400 uppercase font-black text-[10px] tracking-wider flex items-center gap-1.5">
-              <Car className="w-4 h-4 text-rose-500" />
-              <span>Resterende Auto's</span>
-            </span>
-            <div className="flex gap-1.5">
-              {Array.from({ length: 5 }).map((_, idx) => (
-                <Heart 
-                  key={idx} 
-                  className={`w-5 h-5 ${idx < lives ? 'text-rose-500 fill-rose-600 animate-pulse' : 'text-slate-800'}`} 
-                />
-              ))}
-            </div>
-          </div>
+            {(gameState === 'PLAYING' || gameState === 'PAUSED') && (
+              <button
+                type="button"
+                onClick={() => setGameState((s) => (s === 'PLAYING' ? 'PAUSED' : 'PLAYING'))}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+              >
+                {gameState === 'PAUSED' ? (
+                  <>
+                    <Play className="w-4 h-4 text-emerald-400" />
+                    <span>Hervatten</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="w-4 h-4 text-amber-400" />
+                    <span>Pauze</span>
+                  </>
+                )}
+              </button>
+            )}
 
-          {/* HEALTH */}
-          <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-            <div className="flex justify-between font-bold text-slate-300 text-[11px]">
-              <span className="flex items-center gap-1.5">
-                <Shield className="w-4 h-4 text-emerald-400" />
-                <span>Auto Conditie (HP)</span>
-              </span>
-              <span className={health < 30 ? 'text-rose-400 font-mono animate-pulse font-black' : 'text-emerald-400 font-mono font-black'}>
-                {health}%
-              </span>
-            </div>
-            <div className="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
-              <div 
-                className={`h-full transition-all duration-200 ${health < 30 ? 'bg-rose-500' : 'bg-emerald-500'}`}
-                style={{ width: `${health}%` }}
-              />
-            </div>
-          </div>
-
-          {/* NITRO */}
-          <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-            <div className="flex justify-between font-bold text-slate-300 text-[11px]">
-              <span className="flex items-center gap-1.5">
-                <Zap className="w-4 h-4 text-cyan-400 animate-bounce" />
-                <span>Nitro Boost (Spatie)</span>
-              </span>
-              <span className="text-cyan-400 font-mono font-black">{nitro}%</span>
-            </div>
-            <div className="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
-              <div 
-                className="h-full bg-gradient-to-r from-cyan-500 to-blue-500 transition-all duration-200"
-                style={{ width: `${nitro}%` }}
-              />
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+            >
+              <X className="w-4 h-4 text-rose-400" />
+              <span>Sluiten</span>
+            </button>
           </div>
         </div>
 
-        {/* Game Canvas container */}
-        <div className="relative rounded-2xl overflow-hidden border-2 border-slate-800 bg-slate-950 flex justify-center shadow-inner">
-          <canvas
-            ref={canvasRef}
-            width={800}
-            height={500}
-            className="w-full max-w-[800px] h-auto object-contain block cursor-crosshair"
-          />
+        {/* HUD Metrics Bar (only during active/paused/gameover play) */}
+        {gameState !== 'TITLE_MENU' && (
+          <>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center font-mono tabular-nums">
+              <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Omzet</span>
+                <span className="text-sm sm:text-base font-bold text-emerald-400">€ {score}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Record</span>
+                <span className="text-sm sm:text-base font-bold text-amber-300">€ {highScore}</span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Bezorgd</span>
+                <span className="text-sm sm:text-base font-bold text-amber-400">
+                  {burgersDelivered} · {targetDistanceM}m
+                </span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Wanted</span>
+                <span className="text-sm font-bold text-rose-400">
+                  {'★'.repeat(wantedLevel)}
+                  <span className="text-slate-700">{'★'.repeat(5 - wantedLevel)}</span>
+                </span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Combo / Snelheid</span>
+                <span className="text-sm sm:text-base font-bold text-cyan-400">
+                  {combo}x · {speedKmh} km/u
+                </span>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Wapen ({WEAPONS[activeWeapon].keyLabel})</span>
+                <span className="text-sm sm:text-base font-bold text-yellow-400">
+                  {activeWeapon === 'pistol'
+                    ? '∞ Pistool'
+                    : activeWeapon === 'shotgun'
+                    ? `${shotgunAmmo} Shotg.`
+                    : `${bazookaAmmo} Bazooka`}
+                </span>
+              </div>
+            </div>
 
-          {/* Game Over Screen */}
-          {isGameOver && (
-            <div className="absolute inset-0 bg-slate-950/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-4 animate-fadeIn overflow-y-auto">
-              <span className="text-6xl animate-bounce">💥</span>
-              <h3 className="text-3xl font-black text-rose-500 uppercase tracking-tight">
-                WASTED / BUSTED!
-              </h3>
-              <p className="text-xs sm:text-sm text-slate-300 max-w-md leading-relaxed">
-                Al je bezorgwagens zijn total-loss gereden of in beslag genomen! Je hebt <strong>{burgersDelivered} burgers</strong> geleverd en een totale arcade omzet behaald van:
-              </p>
-              <div className="px-6 py-2.5 rounded-2xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-2xl font-black font-mono">
-                € {score},00
+            {/* Gauges + Weapon Selector */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5 text-xs">
+              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 flex items-center justify-between">
+                <span className="text-slate-400 font-semibold text-xs">Wagens</span>
+                <div className="flex gap-1">
+                  {Array.from({ length: 5 }).map((_, idx) => (
+                    <Heart
+                      key={idx}
+                      className={`w-4 h-4 ${idx < lives ? 'text-rose-500 fill-rose-600' : 'text-slate-800'}`}
+                    />
+                  ))}
+                </div>
               </div>
 
-              {/* WerkPay Winst Claim Box */}
-              {score > 0 && (
-                <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/40 text-emerald-200 max-w-sm w-full space-y-2 text-xs shadow-xl">
-                  <div className="font-extrabold flex items-center justify-center gap-1.5 text-emerald-400 text-sm">
-                    <Wallet className="w-4 h-4 text-emerald-400" />
-                    <span>Verdiend WerkPay Saldo: € {Math.min(15.00, Math.max(0.25, Math.round((score * 0.01) * 100) / 100)).toFixed(2)}</span>
-                  </div>
+              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1">
+                <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                  <span className="text-slate-300 flex items-center gap-1">
+                    <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Pantser</span>
+                  </span>
+                  <span className={health < 35 ? 'text-rose-400 font-mono' : 'text-emerald-400 font-mono'}>
+                    HP {health}/{maxHealth}
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                  <div
+                    className={`h-full transition-all duration-150 ${health < 35 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+                    style={{ width: `${Math.max(0, Math.min(100, (health / maxHealth) * 100))}%` }}
+                  />
+                </div>
+              </div>
 
-                  {currentBankAccount ? (
+              <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1">
+                <div className="flex justify-between text-[11px] font-semibold tabular-nums">
+                  <span className="text-slate-300 flex items-center gap-1">
+                    <Zap className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Nitro</span>
+                  </span>
+                  <span className="text-cyan-400 font-mono">{nitro}%</span>
+                </div>
+                <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-500 to-blue-500 transition-all duration-150"
+                    style={{ width: `${nitro}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Weapon Switcher */}
+              <div className="p-1.5 bg-slate-950 rounded-xl border border-slate-800 grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    activeWeaponRef.current = 'pistol';
+                    setActiveWeapon('pistol');
+                  }}
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap ${
+                    activeWeapon === 'pistol'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  1. Pistool
+                </button>
+                <button
+                  type="button"
+                  disabled={shotgunAmmo <= 0}
+                  onClick={() => {
+                    activeWeaponRef.current = 'shotgun';
+                    setActiveWeapon('shotgun');
+                  }}
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap disabled:opacity-40 ${
+                    activeWeapon === 'shotgun'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  2. Shot ({shotgunAmmo})
+                </button>
+                <button
+                  type="button"
+                  disabled={bazookaAmmo <= 0}
+                  onClick={() => {
+                    activeWeaponRef.current = 'bazooka';
+                    setActiveWeapon('bazooka');
+                  }}
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-bold transition whitespace-nowrap disabled:opacity-40 ${
+                    activeWeapon === 'bazooka'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  3. RPG ({bazookaAmmo})
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Main Viewport: Title Garage OR Game Canvas */}
+        {gameState === 'TITLE_MENU' ? (
+          <div className="rounded-2xl border border-slate-800 bg-slate-950 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <h3 className="text-xl sm:text-2xl font-extrabold text-white">Kies je bezorgwagen &amp; stad</h3>
+                <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                  Bezorg burgers op het groene baken, ontwijk verkeer en schakel achtervolgers uit. Huidige recordscore: <strong className="text-amber-300 font-mono">€ {highScore}</strong>
+                </p>
+              </div>
+
+              {/* Environment selectors */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTimeOfDay('day')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+                      timeOfDay === 'day' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>Daglicht</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimeOfDay('night')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+                      timeOfDay === 'night' ? 'bg-indigo-500 text-white' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Nachtstad</span>
+                  </button>
+                </div>
+
+                <div className="inline-flex p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setWeather('clear')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                      weather === 'clear' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Droog
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWeather('rain')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition ${
+                      weather === 'rain' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <CloudRain className="w-3.5 h-3.5" />
+                    <span>Regenbui</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 3 Vehicle Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {VEHICLES.map((v) => {
+                const selected = selectedVehicleId === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setSelectedVehicleId(v.id)}
+                    className={`text-left p-4 rounded-2xl border transition flex flex-col justify-between gap-3 ${
+                      selected
+                        ? 'bg-slate-900 border-amber-400 ring-2 ring-amber-400/25'
+                        : 'bg-slate-900/50 border-slate-800 hover:border-slate-600'
+                    }`}
+                  >
                     <div>
-                      {!hasClaimedReward ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-white">{v.name}</span>
+                        <span
+                          className="w-7 h-7 rounded-lg text-[11px] font-black text-white flex items-center justify-center border border-white/20 shrink-0"
+                          style={{ backgroundColor: v.bodyColor }}
+                        >
+                          {v.badgeText}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{v.subtitle}</p>
+                    </div>
+
+                    <div className="space-y-1.5 text-[11px] font-mono tabular-nums pt-2 border-t border-slate-800">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Snelheid</span>
+                        <span className="text-cyan-300">{'■'.repeat(v.speedRating)}{'□'.repeat(5 - v.speedRating)}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Pantser ({v.maxHealth} HP)</span>
+                        <span className="text-emerald-300">{'■'.repeat(v.armorRating)}{'□'.repeat(5 - v.armorRating)}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Bochten</span>
+                        <span className="text-amber-300">{'■'.repeat(v.handlingRating)}{'□'.repeat(5 - v.handlingRating)}</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
+              <div className="text-xs text-slate-400">
+                Tip: Verzamel blauwe kistjes op straat voor Shotgun/Bazooka-munitie, reparaties en om je Wanted-sterren te verlagen.
+              </div>
+              <button
+                type="button"
+                onClick={() => startNewRun(selectedVehicleId)}
+                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition whitespace-nowrap shrink-0"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Start Rit</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 flex justify-center shadow-inner">
+            <canvas
+              ref={canvasRef}
+              width={860}
+              height={500}
+              className="w-full max-w-[860px] h-auto object-contain block cursor-crosshair select-none"
+            />
+
+            {/* Pause Overlay */}
+            {gameState === 'PAUSED' && (
+              <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center space-y-4">
+                <h3 className="text-2xl font-black text-white tracking-tight">Spel gepauzeerd</h3>
+                <p className="text-xs text-slate-400 max-w-sm">
+                  Je huidige omzet (€ {score}) en voortgang blijven bewaard.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTimeOfDay((t) => (t === 'day' ? 'night' : 'day'))}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+                  >
+                    {timeOfDay === 'day' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+                    <span>Wissel naar {timeOfDay === 'day' ? 'Nacht' : 'Dag'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWeather((w) => (w === 'clear' ? 'rain' : 'clear'))}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5"
+                  >
+                    <CloudRain className="w-3.5 h-3.5" />
+                    <span>{weather === 'clear' ? 'Regen aan' : 'Regen uit'}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setGameState('PLAYING')}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Hervatten</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startNewRun(selectedVehicleId)}
+                    className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Opnieuw beginnen</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGameState('TITLE_MENU')}
+                    className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5"
+                  >
+                    <Wrench className="w-4 h-4" />
+                    <span>Naar Garage</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Game Over Screen */}
+            {gameState === 'GAME_OVER' && (
+              <div className="absolute inset-0 bg-slate-950/92 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-4 overflow-y-auto">
+                <h3 className="text-3xl font-black text-rose-500 uppercase tracking-tight">
+                  Wasted / Busted
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-300 max-w-md leading-relaxed">
+                  Al je bezorgwagens zijn total-loss! Je hebt <strong>{burgersDelivered} bestellingen</strong> bezorgd met een totale arcade-omzet van:
+                </p>
+                <div className="px-6 py-2.5 rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 text-2xl font-black font-mono tabular-nums">
+                  € {score},00
+                </div>
+
+                {score > 0 && (
+                  <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/40 text-emerald-200 max-w-sm w-full space-y-2 text-xs">
+                    <div className="font-bold flex items-center justify-center gap-1.5 text-emerald-400 text-sm">
+                      <Wallet className="w-4 h-4 text-emerald-400" />
+                      <span>Verdiend WerkPay Saldo: € {estimatedWerkPayReward.toFixed(2)}</span>
+                    </div>
+
+                    {currentBankAccount ? (
+                      !hasClaimedReward ? (
                         <button
                           type="button"
                           onClick={async () => {
                             const res = await claimGtaReward(score);
                             setHasClaimedReward(res.success);
                             setClaimStatus(res.message);
-                            if (res.success) {
-                              showToast(res.message, 'success');
-                            } else {
-                              showToast(res.message, 'error');
-                            }
+                            showToast(res.message, res.success ? 'success' : 'error');
                           }}
-                          className="w-full py-2.5 rounded-xl font-black bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 active:scale-95 transition flex items-center justify-center gap-2 uppercase tracking-wide text-xs"
+                          className="w-full py-2.5 px-4 rounded-xl font-black bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition flex items-center justify-center gap-2 text-xs"
                         >
                           <CreditCard className="w-4 h-4" />
-                          <span>Keer Winst Uit Op WerkPay ({currentBankAccount.account_holder})</span>
+                          <span>Uitkeren op WerkPay ({currentBankAccount.account_holder})</span>
                         </button>
                       ) : (
                         <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-300 font-bold text-center border border-emerald-500/30 text-[11px] flex items-center justify-center gap-1">
                           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                           <span>{claimStatus || 'Winst overgemaakt op je WerkPay rekening!'}</span>
                         </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-amber-300 italic">
-                      💡 Tip: Log in bij WerkPay om je verdiende GTA-winst (€ {Math.min(15.00, Math.max(0.25, Math.round((score * 0.01) * 100) / 100)).toFixed(2)}) direct op je bankrekening te storten!
-                    </p>
-                  )}
-                </div>
-              )}
+                      )
+                    ) : (
+                      <p className="text-[11px] text-amber-300">
+                        Tip: Log in bij WerkPay om je verdiende € {estimatedWerkPayReward.toFixed(2)} direct op je rekening te storten.
+                      </p>
+                    )}
+                  </div>
+                )}
 
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => startNewRun(selectedVehicleId)}
+                    className="px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-2 transition"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Opnieuw spelen</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGameState('TITLE_MENU')}
+                    className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center gap-2 transition"
+                  >
+                    <Wrench className="w-4 h-4" />
+                    <span>Andere wagen kiezen</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Optional On-Screen Touch Pad */}
+        {showTouchControls && gameState === 'PLAYING' && (
+          <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-950 border border-slate-800 select-none">
+            <div className="flex items-center gap-2">
               <button
-                onClick={handleRestart}
-                className="px-6 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-xl shadow-amber-400/20 active:scale-95 transition"
+                type="button"
+                onPointerDown={() => setVirtualKey('KeyA', true)}
+                onPointerUp={() => setVirtualKey('KeyA', false)}
+                onPointerLeave={() => setVirtualKey('KeyA', false)}
+                className="w-12 h-12 rounded-xl bg-slate-800 active:bg-amber-400 active:text-slate-950 text-white flex items-center justify-center border border-slate-700"
               >
-                <RotateCcw className="w-4 h-4" />
-                <span>Opnieuw Spelen</span>
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onPointerDown={() => setVirtualKey('KeyW', true)}
+                  onPointerUp={() => setVirtualKey('KeyW', false)}
+                  onPointerLeave={() => setVirtualKey('KeyW', false)}
+                  className="w-12 h-10 rounded-xl bg-emerald-600/80 active:bg-emerald-400 text-white flex items-center justify-center"
+                >
+                  <ArrowUp className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={() => setVirtualKey('KeyS', true)}
+                  onPointerUp={() => setVirtualKey('KeyS', false)}
+                  onPointerLeave={() => setVirtualKey('KeyS', false)}
+                  className="w-12 h-10 rounded-xl bg-rose-600/80 active:bg-rose-400 text-white flex items-center justify-center"
+                >
+                  <ArrowDown className="w-5 h-5" />
+                </button>
+              </div>
+              <button
+                type="button"
+                onPointerDown={() => setVirtualKey('KeyD', true)}
+                onPointerUp={() => setVirtualKey('KeyD', false)}
+                onPointerLeave={() => setVirtualKey('KeyD', false)}
+                className="w-12 h-12 rounded-xl bg-slate-800 active:bg-amber-400 active:text-slate-950 text-white flex items-center justify-center border border-slate-700"
+              >
+                <ArrowRight className="w-5 h-5" />
               </button>
             </div>
-          )}
-        </div>
 
-        {/* Status Bar */}
-        <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-bold text-amber-400 text-center flex flex-col sm:flex-row items-center justify-between gap-2 shadow-lg">
-          <div className="flex items-center gap-2 truncate">
-            <span className="px-2.5 py-0.5 rounded bg-amber-500/10 text-amber-300 font-black text-[10px] border border-amber-500/30 uppercase shrink-0">Live Radio</span>
-            <span className="truncate">{statusMsg}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onPointerDown={() => setVirtualKey('Nitro', true)}
+                onPointerUp={() => setVirtualKey('Nitro', false)}
+                onPointerLeave={() => setVirtualKey('Nitro', false)}
+                className="px-4 h-12 rounded-xl bg-cyan-600 active:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-1"
+              >
+                <Flame className="w-4 h-4" />
+                <span>NITRO</span>
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => setVirtualKey('Fire', true)}
+                onPointerUp={() => setVirtualKey('Fire', false)}
+                onPointerLeave={() => setVirtualKey('Fire', false)}
+                className="px-4 h-12 rounded-xl bg-amber-500 active:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1"
+              >
+                <Crosshair className="w-4 h-4" />
+                <span>SCHIET</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-4 shrink-0 text-slate-400 text-[11px]">
-            <span>💡 Pak 🔫 blauwe kistjes voor extra kogels!</span>
-          </div>
-        </div>
+        )}
 
+        {/* Footer Info Bar */}
+        <div className="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span className="font-semibold text-amber-300 truncate">{statusMsg}</span>
+          <span className="text-slate-400 text-[11px] shrink-0">
+            P = Pauze · 1/2/3 = Wapen · H = Claxon · ESC = Sluiten
+          </span>
+        </div>
       </div>
     </div>
   );
