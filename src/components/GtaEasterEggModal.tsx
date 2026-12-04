@@ -26,10 +26,12 @@ import {
   ArrowRight,
   Flame,
   Wrench,
+  Compass,
 } from 'lucide-react';
 import { AudioFX } from '../services/audio';
 import {
   BUILDINGS,
+  GtaCameraMode,
   GtaGameState,
   GtaTimeOfDay,
   GtaVehicleId,
@@ -126,6 +128,11 @@ interface CopCar {
   respawnTimer: number;
   tier: 'cruiser' | 'interceptor' | 'swat';
   shootCooldown: number;
+  lastSeenX: number;
+  lastSeenY: number;
+  searchTimer: number;
+  stunTimer: number;
+  ramCooldown: number;
 }
 
 interface HeliBoss {
@@ -157,6 +164,34 @@ const isPointInAnyBuilding = (x: number, y: number, pad = 0): boolean => {
   );
 };
 
+const normalizeAngleDelta = (diff: number): number => {
+  let d = diff;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+};
+
+const hasLineOfSight = (
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  maxDist = 440
+): boolean => {
+  const dx = getWrappedDelta(x1, x2, MAP_WIDTH);
+  const dy = getWrappedDelta(y1, y2, MAP_HEIGHT);
+  const dist = Math.hypot(dx, dy);
+  if (dist > maxDist) return false;
+  const steps = Math.max(2, Math.ceil(dist / 24));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (isPointInAnyBuilding(x1 + dx * t, y1 + dy * t, 0)) {
+      return false;
+    }
+  }
+  return true;
+};
+
 export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, onClose }) => {
   const { currentBankAccount, claimGtaReward } = useApp();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -167,6 +202,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
   const [selectedVehicleId, setSelectedVehicleId] = useState<GtaVehicleId>('bezorgbus');
   const [timeOfDay, setTimeOfDay] = useState<GtaTimeOfDay>('day');
   const [weather, setWeather] = useState<GtaWeather>('clear');
+  const [cameraMode, setCameraMode] = useState<GtaCameraMode>('rotate');
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(false);
   const [runId, setRunId] = useState<number>(0);
@@ -177,6 +213,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     return parseInt(localStorage.getItem('wd_gta_high_score') || '0', 10);
   });
   const [wantedLevel, setWantedLevel] = useState<number>(1);
+  const [escapeProgress, setEscapeProgress] = useState<number>(0);
+  const [isSpotted, setIsSpotted] = useState<boolean>(false);
   const [burgersDelivered, setBurgersDelivered] = useState<number>(0);
   const [health, setHealth] = useState<number>(100);
   const [maxHealth, setMaxHealth] = useState<number>(100);
@@ -198,6 +236,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
   const gameStateRef = useRef<GtaGameState>(gameState);
   const timeOfDayRef = useRef<GtaTimeOfDay>(timeOfDay);
   const weatherRef = useRef<GtaWeather>(weather);
+  const cameraModeRef = useRef<GtaCameraMode>(cameraMode);
   const isMutedRef = useRef<boolean>(isMuted);
   const activeWeaponRef = useRef<GtaWeaponId>(activeWeapon);
   const virtualKeysRef = useRef<Record<string, boolean>>({});
@@ -212,6 +251,9 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
   useEffect(() => {
     weatherRef.current = weather;
   }, [weather]);
+  useEffect(() => {
+    cameraModeRef.current = cameraMode;
+  }, [cameraMode]);
   useEffect(() => {
     isMutedRef.current = isMuted;
   }, [isMuted]);
@@ -363,6 +405,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       setScore(0);
       setBurgersDelivered(0);
       setWantedLevel(1);
+      setEscapeProgress(0);
+      setIsSpotted(false);
       setCombo(1);
       setActiveWeapon('pistol');
       activeWeaponRef.current = 'pistol';
@@ -370,7 +414,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       setBazookaAmmo(4);
       setHasClaimedReward(false);
       setClaimStatus('');
-      setStatusMsg('Rijd naar de groene bezorgzone en houd politie op afstand!');
+      setStatusMsg('Rijd naar de groene bezorgzone en breek de zichtlijn om politie af te schudden!');
       setGameState('PLAYING');
       gameStateRef.current = 'PLAYING';
       setRunId((prev) => prev + 1);
@@ -383,7 +427,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     [selectedVehicleId]
   );
 
-  // Global ESC & P keyboard handling even on Title/Pause/Game Over screens
+  // Global ESC, P & C keyboard handling even on Title/Pause/Game Over screens
   useEffect(() => {
     if (!isOpen) return;
     const onGlobalKey = (e: KeyboardEvent) => {
@@ -400,6 +444,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         } else if (gameStateRef.current === 'PAUSED') {
           setGameState('PLAYING');
         }
+      } else if (e.code === 'KeyC' && gameStateRef.current === 'PLAYING') {
+        setCameraMode((m) => (m === 'rotate' ? 'fixed' : 'rotate'));
       }
     };
     window.addEventListener('keydown', onGlobalKey);
@@ -434,6 +480,9 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     let shootCooldown = 0;
     let hornCooldown = 0;
     let deliveryStreakTimer = 30 * 60; // ~30 seconds in 60fps frames for rush bonus
+    let camAngle = 0;
+    let localEscapeProgress = 0;
+    let localSpotted = false;
 
     // Start player on a clear central avenue intersection (never inside a building)
     const player = {
@@ -551,20 +600,25 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     };
     spawnNewTarget();
 
-    // Cops
+    // Cops (spawned outside immediate sight so player has room to maneuver)
     const cops: CopCar[] = [
       {
         id: 1,
         x: 420,
         y: 380,
-        speed: 2.5,
+        speed: 2.35,
         angle: 0,
         health: 100,
         maxHealth: 100,
         active: true,
         respawnTimer: 0,
         tier: 'cruiser',
-        shootCooldown: 90,
+        shootCooldown: 110,
+        lastSeenX: 1590,
+        lastSeenY: 1210,
+        searchTimer: 0,
+        stunTimer: 0,
+        ramCooldown: 0,
       },
     ];
 
@@ -580,20 +634,28 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     };
 
     const handleRespawnCop = (cop: CopCar) => {
-      const dist = 540;
-      const angle = Math.random() * Math.PI * 2;
-      let nx = wrapCoord(player.x + Math.cos(angle) * dist, MAP_WIDTH);
-      let ny = wrapCoord(player.y + Math.sin(angle) * dist, MAP_HEIGHT);
-      if (isPointInAnyBuilding(nx, ny, 24)) {
-        nx = 420;
-        ny = 380;
+      let nx = 420;
+      let ny = 380;
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const dist = 700 + Math.random() * 180;
+        const angle = Math.random() * Math.PI * 2;
+        const cx = wrapCoord(player.x + Math.cos(angle) * dist, MAP_WIDTH);
+        const cy = wrapCoord(player.y + Math.sin(angle) * dist, MAP_HEIGHT);
+        if (!isPointInAnyBuilding(cx, cy, 26)) {
+          nx = cx;
+          ny = cy;
+          break;
+        }
       }
       cop.x = nx;
       cop.y = ny;
       cop.health = cop.maxHealth;
       cop.active = true;
       cop.respawnTimer = 0;
-      cop.shootCooldown = 100;
+      cop.shootCooldown = 110;
+      cop.searchTimer = 0;
+      cop.stunTimer = 0;
+      cop.ramCooldown = 0;
     };
 
     // Civilian Road Traffic
@@ -724,6 +786,24 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       shootCooldown = spec.cooldownFrames;
       playGunshotSound(chosen);
 
+      // Firing when cops are nearby triggers a 1-star alert
+      if (localWanted === 0) {
+        const anyNearCop = cops.some(
+          (c) =>
+            c.active &&
+            Math.hypot(
+              getWrappedDelta(player.x, c.x, MAP_WIDTH),
+              getWrappedDelta(player.y, c.y, MAP_HEIGHT)
+            ) < 420
+        );
+        if (anyNearCop) {
+          localWanted = 1;
+          setWantedLevel(1);
+          localEscapeProgress = 0;
+          addFloatingText(player.x, player.y - 34, 'SCHOT GEHOORD! 1★', '#fbbf24');
+        }
+      }
+
       const bx = wrapCoord(player.x + Math.cos(aimAngle) * 24, MAP_WIDTH);
       const by = wrapCoord(player.y + Math.sin(aimAngle) * 24, MAP_HEIGHT);
 
@@ -817,11 +897,17 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
     const powerUpTimer = setInterval(spawnRandomPowerUp, 5500);
 
     const damageCop = (cop: CopCar, dmg: number) => {
+      if (localWanted === 0) {
+        localWanted = 1;
+        setWantedLevel(1);
+        localEscapeProgress = 0;
+        addFloatingText(player.x, player.y - 34, 'POLITIE GEWAARSCHUWD! 1★', '#fbbf24');
+      }
       cop.health -= dmg;
       addFloatingText(cop.x, cop.y - 16, `-${dmg} HP`, '#fcd34d');
       if (cop.health <= 0 && cop.active) {
         cop.active = false;
-        cop.respawnTimer = 150;
+        cop.respawnTimer = 340;
         playExplosionSound();
         const bounty = cop.tier === 'swat' ? 400 : cop.tier === 'interceptor' ? 300 : 250;
         localScore += bounty;
@@ -889,10 +975,15 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             player.vx = 0;
             player.vy = 0;
             player.angle = 0;
+            camAngle = 0;
+            localEscapeProgress = 0;
             cops.forEach((cop, idx) => {
               cop.x = 420 + idx * 140;
               cop.y = 380;
               cop.health = cop.maxHealth;
+              cop.searchTimer = 0;
+              cop.stunTimer = 0;
+              cop.ramCooldown = 0;
             });
             addFloatingText(player.x, player.y - 30, 'CRASH! -1 AUTO', '#f43f5e');
             setStatusMsg(`Auto total-loss! Nog ${localLives} bezorgwagens over.`);
@@ -914,12 +1005,17 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           if (hornCooldown > 0) hornCooldown = Math.max(0, hornCooldown - dt);
           if (deliveryStreakTimer > 0) deliveryStreakTimer = Math.max(0, deliveryStreakTimer - dt);
 
-          // Mouse & touch shooting
+          const isRotatingCam = cameraModeRef.current === 'rotate';
+          const screenAnchorX = canvas.width / 2;
+          const screenAnchorY = isRotatingCam ? canvas.height * 0.58 : canvas.height / 2;
+          const currentCamAngle = isRotatingCam ? camAngle : 0;
+
+          // Mouse & touch shooting (properly accounts for rotated camera!)
           if ((isMouseDown || vKeys['Fire']) && shootCooldown <= 0) {
             if (isMouseDown && mouseMoved) {
-              const aimX = mousePos.x - canvas.width / 2;
-              const aimY = mousePos.y - canvas.height / 2;
-              fireWeapon(Math.atan2(aimY, aimX));
+              const aimX = mousePos.x - screenAnchorX;
+              const aimY = mousePos.y - screenAnchorY;
+              fireWeapon(Math.atan2(aimY, aimX) + currentCamAngle);
             } else {
               fireWeapon(player.angle - Math.PI / 2);
             }
@@ -991,6 +1087,11 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
           player.x = wrapCoord(player.x + player.vx * dt, MAP_WIDTH);
           player.y = wrapCoord(player.y + player.vy * dt, MAP_HEIGHT);
+
+          // Smooth camera chase rotation so W always drives upward on screen
+          const targetCamAngle = cameraModeRef.current === 'rotate' ? player.angle : 0;
+          const camDiff = normalizeAngleDelta(targetCamAngle - camAngle);
+          camAngle += camDiff * (1 - Math.pow(0.8, dt));
 
           // Building Collisions
           BUILDINGS.forEach((b) => {
@@ -1064,8 +1165,17 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             }
           });
 
-          // Wanted Level Cop Spawning (Escalating tiers)
-          const targetCopCount = localWanted >= 5 ? 4 : localWanted >= 3 ? 3 : localWanted >= 2 ? 2 : 1;
+          // Wanted Level Cop Spawning (Escalating tiers; 1 passive cruiser at 0★)
+          const targetCopCount =
+            localWanted === 0
+              ? 1
+              : localWanted >= 5
+              ? 4
+              : localWanted >= 3
+              ? 3
+              : localWanted >= 2
+              ? 2
+              : 1;
           while (cops.length < targetCopCount) {
             const tier: CopCar['tier'] =
               cops.length >= 3 ? 'swat' : cops.length >= 1 && localWanted >= 3 ? 'interceptor' : 'cruiser';
@@ -1073,56 +1183,71 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
               id: Date.now() + Math.random(),
               x: 420,
               y: 380,
-              speed: tier === 'interceptor' ? 3.2 : tier === 'swat' ? 2.55 : 2.6,
+              speed: tier === 'interceptor' ? 2.9 : tier === 'swat' ? 2.2 : 2.35,
               angle: 0,
               health: tier === 'swat' ? 180 : 100,
               maxHealth: tier === 'swat' ? 180 : 100,
               active: true,
               respawnTimer: 0,
               tier,
-              shootCooldown: 100,
+              shootCooldown: 110,
+              lastSeenX: player.x,
+              lastSeenY: player.y,
+              searchTimer: 0,
+              stunTimer: 0,
+              ramCooldown: 0,
             });
+          }
+
+          // Trim excess inactive/far cops when wanted drops to 0
+          if (localWanted === 0 && cops.length > 1) {
+            cops.splice(1);
           }
 
           // Helicopter at Wanted 5★
           if (localWanted >= 5 && !heli.active && heli.respawnTimer <= 0) {
             heli.active = true;
             heli.health = heli.maxHealth;
-            heli.x = wrapCoord(player.x + 520, MAP_WIDTH);
-            heli.y = wrapCoord(player.y - 360, MAP_HEIGHT);
+            heli.x = wrapCoord(player.x + 640, MAP_WIDTH);
+            heli.y = wrapCoord(player.y - 440, MAP_HEIGHT);
             setStatusMsg('WAARSCHUWING: Politiehelikopter in de lucht (5 sterren)!');
           } else if (localWanted < 5 && heli.active) {
             heli.active = false;
           }
+
+          let playerSpottedThisFrame = false;
 
           if (heli.respawnTimer > 0) heli.respawnTimer -= dt;
           if (heli.active) {
             const hdx = getWrappedDelta(heli.x, player.x, MAP_WIDTH);
             const hdy = getWrappedDelta(heli.y, player.y, MAP_HEIGHT);
             const hDist = Math.hypot(hdx, hdy) || 1;
-            const targetOrbitX = (hdx / hDist) * 2.3 - (hdy / hDist) * 1.4;
-            const targetOrbitY = (hdy / hDist) * 2.3 + (hdx / hDist) * 1.4;
+            if (hDist < 420) {
+              playerSpottedThisFrame = true;
+            }
+            const targetOrbitX = (hdx / hDist) * 2.15 - (hdy / hDist) * 1.4;
+            const targetOrbitY = (hdy / hDist) * 2.15 + (hdx / hDist) * 1.4;
             heli.x = wrapCoord(heli.x + targetOrbitX * dt, MAP_WIDTH);
             heli.y = wrapCoord(heli.y + targetOrbitY * dt, MAP_HEIGHT);
             heli.angle = Math.atan2(hdy, hdx) + Math.PI / 2;
 
             heli.shootCooldown -= dt;
-            if (heli.shootCooldown <= 0 && hDist < 380) {
-              heli.shootCooldown = 75;
+            if (heli.shootCooldown <= 0 && hDist < 360) {
+              heli.shootCooldown = 85;
               const aim = Math.atan2(hdy, hdx);
               bullets.push({
                 x: heli.x,
                 y: heli.y,
-                vx: Math.cos(aim) * 6.5,
-                vy: Math.sin(aim) * 6.5,
-                life: 68,
-                damage: 8,
+                vx: Math.cos(aim) * 6.2,
+                vy: Math.sin(aim) * 6.2,
+                life: 65,
+                damage: 7,
                 fromCop: true,
               });
             }
             if (heli.health <= 0) {
               heli.active = false;
-              heli.respawnTimer = 480;
+              heli.respawnTimer = 540;
               playExplosionSound();
               spawnExplosion(heli.x, heli.y, 40, 1.5);
               localScore += 500;
@@ -1132,7 +1257,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             }
           }
 
-          // Update Cops with Building Avoidance & Wall Sliding
+          // Update Cops with Line-of-Sight, Last-Known Position, Smooth Steering & Fair Ram Cooldown
           cops.forEach((cop) => {
             if (!cop.active) {
               cop.respawnTimer -= dt;
@@ -1140,14 +1265,63 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
               return;
             }
 
+            if (cop.ramCooldown > 0) cop.ramCooldown = Math.max(0, cop.ramCooldown - dt);
+            if (cop.stunTimer > 0) {
+              cop.stunTimer = Math.max(0, cop.stunTimer - dt);
+            }
+
             const cdx = getWrappedDelta(cop.x, player.x, MAP_WIDTH);
             const cdy = getWrappedDelta(cop.y, player.y, MAP_HEIGHT);
             const distToPlayer = Math.hypot(cdx, cdy) || 1;
 
-            let moveX = (cdx / distToPlayer) * cop.speed * dt;
-            let moveY = (cdy / distToPlayer) * cop.speed * dt;
+            let moveSpeed = cop.speed;
+            if (localWanted === 0) {
+              // Passive patrol: gentle wandering, no pursuit
+              moveSpeed = 1.4;
+              cop.angle += Math.sin(now / 1500 + cop.id) * 0.014 * dt;
+              cop.searchTimer = 0;
+            } else {
+              const canSeePlayer =
+                distToPlayer < 130 ||
+                (distToPlayer < 430 && hasLineOfSight(cop.x, cop.y, player.x, player.y, 430));
 
-            // Try X & Y independently so cops slide cleanly around building walls!
+              if (canSeePlayer) {
+                cop.lastSeenX = player.x;
+                cop.lastSeenY = player.y;
+                cop.searchTimer = 170;
+                playerSpottedThisFrame = true;
+              } else if (cop.searchTimer > 0) {
+                cop.searchTimer = Math.max(0, cop.searchTimer - dt);
+              }
+
+              if (cop.stunTimer > 0) {
+                moveSpeed *= 0.25;
+              } else if (canSeePlayer || cop.searchTimer > 0) {
+                const targetX = canSeePlayer ? player.x : cop.lastSeenX;
+                const targetY = canSeePlayer ? player.y : cop.lastSeenY;
+                const tdx = getWrappedDelta(cop.x, targetX, MAP_WIDTH);
+                const tdy = getWrappedDelta(cop.y, targetY, MAP_HEIGHT);
+                const targetDist = Math.hypot(tdx, tdy);
+
+                if (targetDist > 18) {
+                  const desiredAngle = Math.atan2(tdy, tdx) + Math.PI / 2;
+                  const turnDiff = normalizeAngleDelta(desiredAngle - cop.angle);
+                  const maxTurn = 0.078 * dt;
+                  cop.angle += Math.max(-maxTurn, Math.min(maxTurn, turnDiff));
+                }
+                if (!canSeePlayer) {
+                  moveSpeed *= 0.85;
+                }
+              } else {
+                // Lost trail: patrol slower while player escapes
+                moveSpeed *= 0.55;
+                cop.angle += Math.sin(now / 1100 + cop.id) * 0.02 * dt;
+              }
+            }
+
+            const moveX = Math.sin(cop.angle) * moveSpeed * dt;
+            const moveY = -Math.cos(cop.angle) * moveSpeed * dt;
+
             const nextX = wrapCoord(cop.x + moveX, MAP_WIDTH);
             const nextY = wrapCoord(cop.y + moveY, MAP_HEIGHT);
 
@@ -1156,59 +1330,123 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
             if (!blockedX) {
               cop.x = nextX;
+            } else if (localWanted === 0) {
+              cop.angle += Math.PI * 0.5;
             } else {
-              // Slide perpendicular along Y to escape corner
-              cop.y = wrapCoord(cop.y + (cdy >= 0 ? 1 : -1) * cop.speed * 0.85 * dt, MAP_HEIGHT);
+              cop.y = wrapCoord(cop.y + (cdy >= 0 ? 1 : -1) * moveSpeed * 0.7 * dt, MAP_HEIGHT);
             }
 
             if (!blockedY) {
               cop.y = wrapCoord(cop.y + moveY, MAP_HEIGHT);
+            } else if (localWanted === 0) {
+              cop.angle += Math.PI * 0.5;
             } else if (!blockedX) {
-              cop.x = wrapCoord(cop.x + (cdx >= 0 ? 1 : -1) * cop.speed * 0.85 * dt, MAP_WIDTH);
+              cop.x = wrapCoord(cop.x + (cdx >= 0 ? 1 : -1) * moveSpeed * 0.7 * dt, MAP_WIDTH);
             }
 
-            cop.angle = Math.atan2(cdy, cdx) + Math.PI / 2;
-
-            // Interceptor & SWAT can fire occasional warning shots at Wanted >= 3
-            if (localWanted >= 3 && (cop.tier === 'interceptor' || cop.tier === 'swat')) {
+            // Interceptor & SWAT shoot only when they actually have clear line of sight
+            if (
+              localWanted >= 3 &&
+              (cop.tier === 'interceptor' || cop.tier === 'swat') &&
+              cop.stunTimer <= 0
+            ) {
               cop.shootCooldown -= dt;
-              if (cop.shootCooldown <= 0 && distToPlayer < 290 && distToPlayer > 55) {
-                cop.shootCooldown = cop.tier === 'swat' ? 85 : 120;
+              if (
+                cop.shootCooldown <= 0 &&
+                distToPlayer < 280 &&
+                distToPlayer > 60 &&
+                hasLineOfSight(cop.x, cop.y, player.x, player.y, 280)
+              ) {
+                cop.shootCooldown = cop.tier === 'swat' ? 95 : 135;
                 const aim = Math.atan2(cdy, cdx);
                 bullets.push({
                   x: cop.x,
                   y: cop.y,
-                  vx: Math.cos(aim) * 6.0,
-                  vy: Math.sin(aim) * 6.0,
-                  life: 55,
-                  damage: 7,
+                  vx: Math.cos(aim) * 5.8,
+                  vy: Math.sin(aim) * 5.8,
+                  life: 52,
+                  damage: 6,
                   fromCop: true,
                 });
               }
             }
 
-            // Cop Ram Collision
-            if (distToPlayer < 28 && invulnerableTimer <= 0) {
+            // Fair Cop Ram Collision (cooldown prevents stunlock, keeps player drive momentum!)
+            if (
+              distToPlayer < 28 &&
+              cop.ramCooldown <= 0 &&
+              cop.stunTimer <= 0 &&
+              invulnerableTimer <= 0
+            ) {
+              if (localWanted === 0) {
+                localWanted = 1;
+                setWantedLevel(1);
+                localEscapeProgress = 0;
+                addFloatingText(player.x, player.y - 34, 'POLITIE AANGEREDEN! 1★', '#fbbf24');
+              }
+
+              cop.ramCooldown = 55;
+              cop.stunTimer = 42;
+              invulnerableTimer = 26;
               playRetroTone(105, 'sawtooth', 0.25, 0.18);
+
               const playerSpeedRatio = Math.abs(player.speed) / player.maxSpeed;
-              // Armored truck deals massive ram damage back to cop!
-              if (vehicleSpec.ramMultiplier > 1.4 && playerSpeedRatio > 0.55) {
+              // Armored truck or Nitro ram deals strong damage back to cop!
+              if ((vehicleSpec.ramMultiplier > 1.4 || nitroActive) && playerSpeedRatio > 0.5) {
                 damageCop(cop, Math.round(45 * vehicleSpec.ramMultiplier));
               }
-              const takenDmg = Math.max(
-                5,
-                Math.round((cop.tier === 'swat' ? 18 : 13) / vehicleSpec.ramMultiplier)
-              );
+
+              const takenDmg = nitroActive
+                ? Math.max(2, Math.round(5 / vehicleSpec.ramMultiplier))
+                : Math.max(
+                    4,
+                    Math.round((cop.tier === 'swat' ? 15 : 11) / vehicleSpec.ramMultiplier)
+                  );
               localHealth = Math.max(0, localHealth - takenDmg);
               setHealth(localHealth);
-              screenShake = 11;
-              player.speed *= -0.55;
-              cop.x = wrapCoord(cop.x - (cdx / distToPlayer) * 32, MAP_WIDTH);
-              cop.y = wrapCoord(cop.y - (cdy / distToPlayer) * 32, MAP_HEIGHT);
-              addFloatingText(player.x, player.y, `-${takenDmg} HP GERAMD!`, '#f43f5e');
+              screenShake = 9;
+
+              // Preserve escape momentum instead of reversing the player into a trap
+              player.speed *= nitroActive ? 0.92 : 0.72;
+              const pushX = wrapCoord(cop.x - (cdx / distToPlayer) * 52, MAP_WIDTH);
+              const pushY = wrapCoord(cop.y - (cdy / distToPlayer) * 52, MAP_HEIGHT);
+              if (!isPointInAnyBuilding(pushX, pushY, 14)) {
+                cop.x = pushX;
+                cop.y = pushY;
+              }
+              addFloatingText(player.x, player.y, `-${takenDmg} HP`, '#f43f5e');
               spawnExplosion(player.x, player.y, 10, 0.7);
             }
           });
+
+          // Wanted Escape Cooldown Progress (break sight & stay hidden to lose all stars!)
+          localSpotted = playerSpottedThisFrame;
+          if (localWanted > 0) {
+            if (playerSpottedThisFrame) {
+              localEscapeProgress = Math.max(0, localEscapeProgress - 2.2 * dt);
+            } else {
+              const escapeRate = localWanted >= 4 ? 0.27 : localWanted >= 2 ? 0.34 : 0.44;
+              localEscapeProgress = Math.min(100, localEscapeProgress + escapeRate * dt);
+              if (localEscapeProgress >= 100) {
+                localWanted = 0;
+                setWantedLevel(0);
+                localEscapeProgress = 0;
+                heli.active = false;
+                localScore += 100;
+                setScore(localScore);
+                if (localScore > highScoreRef.current) {
+                  highScoreRef.current = localScore;
+                  setHighScore(localScore);
+                  localStorage.setItem('wd_gta_high_score', String(localScore));
+                }
+                addFloatingText(player.x, player.y - 36, 'ONTSNAPT! +€100', '#34d399');
+                setStatusMsg('Politie afgeschud! +€ 100,00 ontsnappingsbonus.');
+                playRetroTone(720, 'sine', 0.16, 0.14);
+              }
+            }
+          } else {
+            localEscapeProgress = 0;
+          }
 
           // Update Bullets (wrapped coordinates & wrapped hit checks)
           for (let bIdx = bullets.length - 1; bIdx >= 0; bIdx--) {
@@ -1352,8 +1590,12 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
                 localHealth = Math.min(vehicleSpec.maxHealth, localHealth + 45);
                 setHealth(localHealth);
               } else if (pu.type === 'star') {
-                localWanted = Math.max(1, localWanted - 1);
+                localWanted = Math.max(0, localWanted - 1);
                 setWantedLevel(localWanted);
+                if (localWanted === 0) {
+                  localEscapeProgress = 0;
+                  heli.active = false;
+                }
               } else if (pu.type === 'ammo') {
                 localShotgunAmmo = Math.min(99, localShotgunAmmo + 10);
                 localBazookaAmmo = Math.min(20, localBazookaAmmo + 3);
@@ -1389,6 +1631,8 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             setNitro(Math.round(localNitro));
             setSpeedKmh(Math.round(Math.abs(player.speed) * 26));
             setTargetDistanceM(Math.round(distToTarget / 6));
+            setEscapeProgress(Math.round(localEscapeProgress));
+            setIsSpotted(localSpotted);
           }
         }
       }
@@ -1396,20 +1640,26 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       // ================= RENDER PASS =================
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+      const isRotatingCam = cameraModeRef.current === 'rotate';
+      const activeCamAngle = isRotatingCam ? camAngle : 0;
+      const screenAnchorX = canvas.width / 2;
+      const screenAnchorY = isRotatingCam ? canvas.height * 0.58 : canvas.height / 2;
+
       ctx.save();
       if (screenShake > 0) {
         ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
         screenShake = Math.max(0, screenShake - 0.55 * dt);
       }
 
-      const camX = player.x - canvas.width / 2;
-      const camY = player.y - canvas.height / 2;
-      ctx.translate(-camX, -camY);
+      ctx.translate(screenAnchorX, screenAnchorY);
+      ctx.rotate(-activeCamAngle);
+      ctx.translate(-player.x, -player.y);
 
-      const minTileX = Math.floor(camX / MAP_WIDTH);
-      const maxTileX = Math.floor((camX + canvas.width) / MAP_WIDTH);
-      const minTileY = Math.floor(camY / MAP_HEIGHT);
-      const maxTileY = Math.floor((camY + canvas.height) / MAP_HEIGHT);
+      const viewRadius = Math.hypot(canvas.width, canvas.height) * 0.68;
+      const minTileX = Math.floor((player.x - viewRadius) / MAP_WIDTH);
+      const maxTileX = Math.floor((player.x + viewRadius) / MAP_WIDTH);
+      const minTileY = Math.floor((player.y - viewRadius) / MAP_HEIGHT);
+      const maxTileY = Math.floor((player.y + viewRadius) / MAP_HEIGHT);
 
       const isNight = timeOfDayRef.current === 'night';
       const isRain = weatherRef.current === 'rain';
@@ -1482,11 +1732,16 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
             ctx.fillStyle = '#334155';
             ctx.fillRect(ox + b.x + 18, oy + b.y + 18, 28, 22);
 
-            // Building Name
+            // Building Name (counter-rotated so text stays upright)
+            ctx.save();
+            ctx.translate(ox + b.x + b.width / 2, oy + b.y + b.height / 2);
+            ctx.rotate(activeCamAngle);
             ctx.fillStyle = isNight ? '#e2e8f0' : '#cbd5e1';
             ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';
             ctx.textAlign = 'center';
-            ctx.fillText(b.name, ox + b.x + b.width / 2, oy + b.y + b.height / 2 + 4);
+            ctx.textBaseline = 'middle';
+            ctx.fillText(b.name, 0, 0);
+            ctx.restore();
           });
 
           // Trees
@@ -1579,6 +1834,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         const pos = drawAtWrapped(pu.x, pu.y);
         ctx.save();
         ctx.translate(pos.x, pos.y);
+        ctx.rotate(activeCamAngle);
         const floatOffset = Math.sin(now / 180) * 4;
         ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
         ctx.beginPath();
@@ -1605,13 +1861,17 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       ctx.lineWidth = 3.5;
       ctx.stroke();
 
+      ctx.save();
+      ctx.translate(tPos.x, tPos.y);
+      ctx.rotate(activeCamAngle);
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(target.name, tPos.x, tPos.y - 14);
+      ctx.fillText(target.name, 0, -14);
       ctx.fillStyle = '#4ade80';
       ctx.font = 'bold 11px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('BEZORGZONE', tPos.x, tPos.y + 16);
+      ctx.fillText('BEZORGZONE', 0, 16);
+      ctx.restore();
 
       // Bullets
       bullets.forEach((bul) => {
@@ -1642,24 +1902,35 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(-cw / 2 + 2, -ch / 2 + 6, cw - 4, 8);
 
-        // Red/Blue Flashing Siren
-        const flashRed = Math.floor(now / 110) % 2 === 0;
-        ctx.fillStyle = flashRed ? '#ef4444' : '#3b82f6';
-        ctx.fillRect(-6, -3, 12, 6);
+        // Siren lights active only when Wanted > 0
+        if (localWanted > 0) {
+          const flashRed = Math.floor(now / 110) % 2 === 0;
+          ctx.fillStyle = flashRed ? '#ef4444' : '#3b82f6';
+          ctx.fillRect(-6, -3, 12, 6);
 
-        if (isNight) {
-          ctx.fillStyle = flashRed ? 'rgba(239, 68, 68, 0.2)' : 'rgba(59, 130, 246, 0.2)';
-          ctx.beginPath();
-          ctx.arc(0, 0, 42, 0, Math.PI * 2);
-          ctx.fill();
+          if (isNight) {
+            ctx.fillStyle = flashRed ? 'rgba(239, 68, 68, 0.2)' : 'rgba(59, 130, 246, 0.2)';
+            ctx.beginPath();
+            ctx.arc(0, 0, 42, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          ctx.fillStyle = '#64748b';
+          ctx.fillRect(-6, -3, 12, 5);
         }
         ctx.restore();
 
-        // Health bar
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(pos.x - 15, pos.y - 28, 30, 4);
-        ctx.fillStyle = '#ef4444';
-        ctx.fillRect(pos.x - 15, pos.y - 28, (cop.health / cop.maxHealth) * 30, 4);
+        // Upright Health bar
+        if (cop.health < cop.maxHealth || localWanted > 0) {
+          ctx.save();
+          ctx.translate(pos.x, pos.y);
+          ctx.rotate(activeCamAngle);
+          ctx.fillStyle = '#334155';
+          ctx.fillRect(-15, -30, 30, 4);
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(-15, -30, (cop.health / cop.maxHealth) * 30, 4);
+          ctx.restore();
+        }
       });
 
       // Player Car
@@ -1769,11 +2040,15 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         ctx.stroke();
         ctx.restore();
 
-        // Heli HP bar
+        // Heli HP bar (upright)
+        ctx.save();
+        ctx.translate(hPos.x, hPos.y);
+        ctx.rotate(activeCamAngle);
         ctx.fillStyle = '#334155';
-        ctx.fillRect(hPos.x - 22, hPos.y - 36, 44, 5);
+        ctx.fillRect(-22, -38, 44, 5);
         ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(hPos.x - 22, hPos.y - 36, (heli.health / heli.maxHealth) * 44, 5);
+        ctx.fillRect(-22, -38, (heli.health / heli.maxHealth) * 44, 5);
+        ctx.restore();
       }
 
       // Particles
@@ -1792,16 +2067,18 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         }
       }
 
-      // Floating Texts
+      // Floating Texts (upright relative to camera)
       for (let fIdx = floatingTexts.length - 1; fIdx >= 0; fIdx--) {
         const ft = floatingTexts[fIdx];
         const pos = drawAtWrapped(ft.x, ft.y);
         ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.rotate(activeCamAngle);
         ctx.fillStyle = ft.color;
         ctx.font = 'bold 12px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.globalAlpha = Math.max(0, ft.life);
-        ctx.fillText(ft.text, pos.x, pos.y);
+        ctx.fillText(ft.text, 0, 0);
         ctx.restore();
         if (isPlaying) {
           ft.y = wrapCoord(ft.y - 0.7 * dt, MAP_HEIGHT);
@@ -1841,7 +2118,44 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         ctx.restore();
       }
 
-      // 9. MINIMAP (Bottom-Right)
+      // 9. WANTED ESCAPE BANNER (Top-center on canvas)
+      if (localWanted > 0) {
+        ctx.save();
+        const pillW = 240;
+        const pillH = 34;
+        const pillX = canvas.width / 2 - pillW / 2;
+        const pillY = 12;
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 10);
+        ctx.fill();
+        ctx.strokeStyle = localSpotted ? 'rgba(244, 63, 94, 0.7)' : 'rgba(16, 185, 129, 0.7)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.font = 'bold 11px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = localSpotted ? '#fda4af' : '#6ee7b7';
+        ctx.fillText(
+          localSpotted ? 'GEZIEN DOOR POLITIE — BREEK ZICHTLIJN!' : `ONTSNAPPEN... ${Math.round(localEscapeProgress)}%`,
+          canvas.width / 2,
+          pillY + 14
+        );
+
+        // Progress bar track
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(pillX + 14, pillY + 21, pillW - 28, 5);
+        ctx.fillStyle = localSpotted ? '#f43f5e' : '#10b981';
+        ctx.fillRect(
+          pillX + 14,
+          pillY + 21,
+          ((pillW - 28) * Math.max(0, Math.min(100, localEscapeProgress))) / 100,
+          5
+        );
+        ctx.restore();
+      }
+
+      // 10. MINIMAP (Bottom-Right, rotates seamlessly with activeCamAngle)
       const mmRadius = 62;
       const mmX = canvas.width - mmRadius - 18;
       const mmY = canvas.height - mmRadius - 18;
@@ -1853,6 +2167,12 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
 
       ctx.fillStyle = '#064e3b';
       ctx.fillRect(mmX - mmRadius, mmY - mmRadius, mmRadius * 2, mmRadius * 2);
+
+      // Rotate radar map around player center to match screen camera
+      ctx.save();
+      ctx.translate(mmX, mmY);
+      ctx.rotate(-activeCamAngle);
+      ctx.translate(-mmX, -mmY);
 
       const mmZoom = 0.082;
       ctx.fillStyle = '#334155';
@@ -1879,7 +2199,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         }
       });
 
-      // Target beacon
+      // Target beacon (clamped inside rotated radar circle)
       const tdxMm = getWrappedDelta(player.x, target.x, MAP_WIDTH) * mmZoom;
       const tdyMm = getWrappedDelta(player.y, target.y, MAP_HEIGHT) * mmZoom;
       const tDistMm = Math.hypot(tdxMm, tdyMm) || 1;
@@ -1901,7 +2221,12 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         const cdyMm = getWrappedDelta(player.y, cop.y, MAP_HEIGHT) * mmZoom;
         const cDist = Math.hypot(cdxMm, cdyMm) || 1;
         const clampedC = Math.min(cDist, mmRadius - 4);
-        ctx.fillStyle = Math.floor(now / 150) % 2 === 0 ? '#ef4444' : '#3b82f6';
+        ctx.fillStyle =
+          localWanted === 0
+            ? '#60a5fa'
+            : Math.floor(now / 150) % 2 === 0
+            ? '#ef4444'
+            : '#3b82f6';
         ctx.beginPath();
         ctx.arc(mmX + (cdxMm / cDist) * clampedC, mmY + (cdyMm / cDist) * clampedC, 3.8, 0, Math.PI * 2);
         ctx.fill();
@@ -1934,22 +2259,32 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
       ctx.stroke();
       ctx.restore();
 
-      ctx.restore();
+      ctx.restore(); // end rotated radar transform
+      ctx.restore(); // end circular clip
 
-      // Minimap outline & compass
+      // Minimap outline & rotating North compass marker
       ctx.strokeStyle = '#f59e0b';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(mmX, mmY, mmRadius, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#fef08a';
+      const compassPoints: Array<{ label: string; worldAngle: number; color: string }> = [
+        { label: 'N', worldAngle: -Math.PI / 2, color: '#fef08a' },
+        { label: 'E', worldAngle: 0, color: '#94a3b8' },
+        { label: 'S', worldAngle: Math.PI / 2, color: '#94a3b8' },
+        { label: 'W', worldAngle: Math.PI, color: '#94a3b8' },
+      ];
       ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('N', mmX, mmY - mmRadius - 4);
-      ctx.fillText('S', mmX, mmY + mmRadius + 10);
-      ctx.fillText('W', mmX - mmRadius - 6, mmY + 3);
-      ctx.fillText('E', mmX + mmRadius + 6, mmY + 3);
+      ctx.textBaseline = 'middle';
+      compassPoints.forEach((cp) => {
+        const a = cp.worldAngle - activeCamAngle;
+        const cx = mmX + Math.cos(a) * (mmRadius + 9);
+        const cy = mmY + Math.sin(a) * (mmRadius + 9);
+        ctx.fillStyle = cp.color;
+        ctx.fillText(cp.label, cx, cy);
+      });
 
       animationFrameId = requestAnimationFrame(render);
     };
@@ -2004,6 +2339,22 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCameraMode((m) => (m === 'rotate' ? 'fixed' : 'rotate'))}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                cameraMode === 'rotate'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+              title="Wissel tussen meedraaiende camera (W = vooruit) en vaste noord-camera (toets C)"
+            >
+              <Compass className="w-4 h-4" />
+              <span className="hidden sm:inline">
+                {cameraMode === 'rotate' ? 'Meedraai-cam' : 'Vaste cam'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setIsMuted((m) => !m)}
@@ -2078,11 +2429,17 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
                 </span>
               </div>
               <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
-                <span className="text-[10px] text-slate-400 block">Wanted</span>
-                <span className="text-sm font-bold text-rose-400">
-                  {'★'.repeat(wantedLevel)}
-                  <span className="text-slate-700">{'★'.repeat(5 - wantedLevel)}</span>
+                <span className="text-[10px] text-slate-400 block">
+                  {wantedLevel === 0 ? 'Status' : isSpotted ? 'Gezien' : `Ontsnappen ${escapeProgress}%`}
                 </span>
+                {wantedLevel === 0 ? (
+                  <span className="text-xs sm:text-sm font-bold text-emerald-400">Vrij (0★)</span>
+                ) : (
+                  <span className="text-sm font-bold text-rose-400">
+                    {'★'.repeat(wantedLevel)}
+                    <span className="text-slate-700">{'★'.repeat(5 - wantedLevel)}</span>
+                  </span>
+                )}
               </div>
               <div className="p-2 rounded-xl bg-slate-950 border border-slate-800">
                 <span className="text-[10px] text-slate-400 block">Combo / Snelheid</span>
@@ -2532,7 +2889,7 @@ export const GtaEasterEggModal: React.FC<GtaEasterEggModalProps> = ({ isOpen, on
         <div className="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs flex flex-col sm:flex-row items-center justify-between gap-2">
           <span className="font-semibold text-amber-300 truncate">{statusMsg}</span>
           <span className="text-slate-400 text-[11px] shrink-0">
-            P = Pauze · 1/2/3 = Wapen · H = Claxon · ESC = Sluiten
+            C = Camera · P = Pauze · 1/2/3 = Wapen · H = Claxon · ESC = Sluiten
           </span>
         </div>
       </div>

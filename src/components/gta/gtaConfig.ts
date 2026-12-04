@@ -1,6 +1,7 @@
 export type GtaGameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 export type GtaTimeOfDay = 'day' | 'night';
 export type GtaWeather = 'clear' | 'rain';
+export type GtaCameraMode = 'rotate' | 'fixed';
 export type GtaVehicleId = 'bezorgbus' | 'rally' | 'pantser';
 export type GtaWeaponId = 'pistol' | 'shotgun' | 'bazooka';
 
