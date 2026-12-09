@@ -38,9 +38,9 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     paperWidthMm: 58,
     printableWidthMm: 48,
     previewMaxWidthPx: 280,
-    escPosCols: 32,
+    escPosCols: 30,
     pageCssSize: '58mm auto',
-    description: '32 kolommen · USB/BT rol',
+    description: '30 kolommen · 58mm rol',
   },
   '76mm': {
     id: '76mm',
@@ -390,46 +390,41 @@ function formatEurPlain(val: number, characterSet: 'ascii' | 'pc858' = 'ascii'):
   return characterSet === 'pc858' ? `€${formatted}` : `EUR ${formatted}`;
 }
 
-function formatTwoColLine(left: string, right: string, cols: number): string {
-  const cleanL = sanitizeAscii(left);
-  const cleanR = sanitizeAscii(right);
-  const minGap = 1;
-  if (cleanL.length + cleanR.length + minGap <= cols) {
-    return cleanL + ' '.repeat(cols - cleanL.length - cleanR.length) + cleanR;
-  }
-  const maxLeft = Math.max(4, cols - cleanR.length - minGap);
-  const truncLeft = cleanL.slice(0, maxLeft);
-  const pad = Math.max(1, cols - truncLeft.length - cleanR.length);
-  return truncLeft + ' '.repeat(pad) + cleanR;
-}
-
-function formatTwoColRaw(left: string, right: string, cols: number): string {
-  const cleanL = String(left || '').replace(/\s+/g, ' ').trim();
-  const cleanR = String(right || '').replace(/\s+/g, ' ').trim();
-  const minGap = 1;
-  if (cleanL.length + cleanR.length + minGap <= cols) {
-    return cleanL + ' '.repeat(cols - cleanL.length - cleanR.length) + cleanR;
-  }
-  const maxLeft = Math.max(4, cols - cleanR.length - minGap);
-  const truncLeft = cleanL.slice(0, maxLeft);
-  const pad = Math.max(1, cols - truncLeft.length - cleanR.length);
-  return truncLeft + ' '.repeat(pad) + cleanR;
+function cleanTextForCharset(text: string, keepUnicode = false): string {
+  if (!keepUnicode) return sanitizeAscii(text);
+  return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
 function wrapTextLines(text: string, cols: number, keepUnicode = false): string[] {
-  const clean = keepUnicode ? String(text || '').replace(/\s+/g, ' ').trim() : sanitizeAscii(text);
+  const safeCols = Math.max(8, cols);
+  const clean = cleanTextForCharset(text, keepUnicode);
   if (!clean) return [];
   const words = clean.split(' ');
   const lines: string[] = [];
   let cur = '';
   for (const w of words) {
+    if (w.length > safeCols) {
+      if (cur) {
+        lines.push(cur);
+        cur = '';
+      }
+      for (let i = 0; i < w.length; i += safeCols) {
+        const part = w.slice(i, i + safeCols);
+        if (part.length === safeCols) {
+          lines.push(part);
+        } else {
+          cur = part;
+        }
+      }
+      continue;
+    }
     if (!cur) {
-      cur = w.slice(0, cols);
-    } else if (cur.length + 1 + w.length <= cols) {
+      cur = w;
+    } else if (cur.length + 1 + w.length <= safeCols) {
       cur += ' ' + w;
     } else {
       lines.push(cur);
-      cur = w.slice(0, cols);
+      cur = w;
     }
   }
   if (cur) lines.push(cur);
@@ -450,7 +445,11 @@ class EscPosBuilder {
   }
 
   public init(): this {
-    this.raw(0x1b, 0x40); // ESC @
+    this.raw(0x1b, 0x40); // ESC @ (reset)
+    this.raw(0x1b, 0x4d, 0x00); // ESC M 0 (Font A 12x24)
+    this.raw(0x1b, 0x20, 0x00); // ESC SP 0 (geen extra tekenruimte)
+    this.raw(0x1d, 0x21, 0x00); // GS ! 0 (normale tekengrootte 1x1)
+    this.raw(0x1d, 0x4c, 0x00, 0x00); // GS L 0 0 (linkermarge reset)
     if (this.usePc858) {
       this.raw(0x1b, 0x74, 19); // ESC t 19 (PC858 Euro)
     }
@@ -508,6 +507,49 @@ class EscPosBuilder {
   }
 }
 
+function writeTwoColWrapped(
+  b: EscPosBuilder,
+  left: string,
+  right: string,
+  cols: number,
+  keepUnicode: boolean
+): void {
+  const safeCols = Math.max(12, cols);
+  const cleanL = cleanTextForCharset(left, keepUnicode);
+  const cleanR = cleanTextForCharset(right, keepUnicode);
+
+  if (!cleanR) {
+    for (const l of wrapTextLines(cleanL, safeCols, keepUnicode)) {
+      b.line(l);
+    }
+    return;
+  }
+
+  if (!cleanL) {
+    const pad = Math.max(0, safeCols - cleanR.length);
+    b.line(' '.repeat(pad) + cleanR.slice(0, safeCols));
+    return;
+  }
+
+  if (cleanL.length + 1 + cleanR.length <= safeCols) {
+    b.line(cleanL + ' '.repeat(safeCols - cleanL.length - cleanR.length) + cleanR);
+    return;
+  }
+
+  const wrapped = wrapTextLines(cleanL, safeCols, keepUnicode);
+  for (let i = 0; i < wrapped.length - 1; i++) {
+    b.line(wrapped[i]);
+  }
+  const lastLine = wrapped[wrapped.length - 1] || '';
+  if (lastLine.length + 1 + cleanR.length <= safeCols) {
+    b.line(lastLine + ' '.repeat(safeCols - lastLine.length - cleanR.length) + cleanR);
+  } else {
+    b.line(lastLine);
+    const pad = Math.max(0, safeCols - cleanR.length);
+    b.line(' '.repeat(pad) + cleanR.slice(0, safeCols));
+  }
+}
+
 export function buildEscPosReceiptBytes(
   order: Order,
   size: ReceiptSizeId = '80mm',
@@ -515,6 +557,7 @@ export function buildEscPosReceiptBytes(
 ): Uint8Array {
   const preset = RECEIPT_SIZE_PRESETS[size] || RECEIPT_SIZE_PRESETS['80mm'];
   const cols = preset.escPosCols;
+  const boldCols = cols <= 32 ? Math.max(16, cols - 1) : cols;
   const sep = '-'.repeat(cols);
   const dblSep = '='.repeat(cols);
 
@@ -535,11 +578,9 @@ export function buildEscPosReceiptBytes(
   const showPaymentDetails = options?.showPaymentDetails !== undefined ? options.showPaymentDetails : isNormal;
 
   const brandRaw = order.paymentMeta?.brandName || 'WERKDONALDS';
-  const brand = (keepUnicode ? brandRaw : sanitizeAscii(brandRaw)).toUpperCase();
-  const subtitle = keepUnicode ? (options?.headerSubtitle || '').trim() : sanitizeAscii(options?.headerSubtitle || '');
-  const footer = keepUnicode
-    ? (options?.footerText || `Bedankt!`).trim()
-    : sanitizeAscii(options?.footerText || 'Bedankt!');
+  const brand = cleanTextForCharset(brandRaw, keepUnicode).toUpperCase();
+  const subtitle = cleanTextForCharset(options?.headerSubtitle || '', keepUnicode);
+  const footer = cleanTextForCharset(options?.footerText || 'Bedankt!', keepUnicode);
 
   const orderTypeShort =
     order.orderType === 'dine_in' ? 'OPETEN' : order.orderType === 'delivery' ? 'BEZORG' : 'MEENEMEN';
@@ -553,44 +594,61 @@ export function buildEscPosReceiptBytes(
   b.tightLineSpacing(isUltra);
 
   if (isUltra) {
-    // Super korte bon: 1 kopregel + directe artikelen + totaal, ~4-6 cm papier
+    // Super korte bon: 1 kopregel + directe artikelen + totaal, volledig teruglopend op 58mm/44mm
     if (showHeader) {
-      b.align('left').bold(true).line(
-        formatTwoColRaw(
-          `${brand} #${order.no}`,
-          showOrderType ? `${orderTypeShort} ${order.time || ''}`.trim() : order.time || '',
-          cols
-        )
-      ).bold(false);
+      b.align('left').bold(true);
+      writeTwoColWrapped(
+        b,
+        `${brand} #${order.no}`,
+        showOrderType ? `${orderTypeShort} ${order.time || ''}`.trim() : order.time || '',
+        boldCols,
+        keepUnicode
+      );
+      b.bold(false);
     } else {
-      b.align('left').bold(true).line(
-        formatTwoColRaw(`#${order.no}`, showOrderType ? orderTypeShort : order.time || '', cols)
-      ).bold(false);
+      b.align('left').bold(true);
+      writeTwoColWrapped(
+        b,
+        `#${order.no}`,
+        showOrderType ? orderTypeShort : order.time || '',
+        boldCols,
+        keepUnicode
+      );
+      b.bold(false);
     }
     if (showCustomerInfo && order.identifier) {
-      b.line(`Klant: ${order.identifier}`);
+      for (const l of wrapTextLines(`Klant: ${order.identifier}`, cols, keepUnicode)) {
+        b.line(l);
+      }
     }
     b.line(sep);
   } else {
     // Compact of Normaal
     if (showHeader) {
+      const useDoubleWidth = !compactText && cols >= 40;
+      const headerWrapCols = useDoubleWidth ? Math.floor(cols / 2) : boldCols;
       b.align('center')
         .bold(true)
-        .size(!compactText && cols >= 32, !compactText)
-        .line(brand)
-        .size(false, false)
-        .bold(false);
-      if (subtitle && isNormal) {
-        b.line(subtitle);
+        .size(useDoubleWidth, !compactText);
+      for (const bLine of wrapTextLines(brand, headerWrapCols, keepUnicode)) {
+        b.line(bLine);
       }
-      b.line(`${order.time || ''} ${new Date(order.timestamp || Date.now()).toLocaleDateString('nl-NL')}`);
+      b.size(false, false).bold(false);
+      if (subtitle && isNormal) {
+        for (const sLine of wrapTextLines(subtitle, cols, keepUnicode)) {
+          b.line(sLine);
+        }
+      }
+      const dateLine = `${order.time || ''} ${new Date(order.timestamp || Date.now()).toLocaleDateString('nl-NL')}`.trim();
+      for (const dLine of wrapTextLines(dateLine, cols, keepUnicode)) {
+        b.line(dLine);
+      }
       b.line(isNormal ? dblSep : sep);
     }
 
-    b.align('left')
-      .bold(true)
-      .line(formatTwoColRaw(`BON #${order.no}`, showOrderType ? orderTypeShort : '', cols))
-      .bold(false);
+    b.align('left').bold(true);
+    writeTwoColWrapped(b, `BON #${order.no}`, showOrderType ? orderTypeShort : '', boldCols, keepUnicode);
+    b.bold(false);
 
     if (showCustomerInfo && order.identifier) {
       for (const l of wrapTextLines(`Klant: ${order.identifier}`, cols, keepUnicode)) {
@@ -600,11 +658,14 @@ export function buildEscPosReceiptBytes(
     b.line(sep);
   }
 
-  // Items
+  // Items (op smalle rollen zoals 58mm/44mm normale dikte zodat bold niet buiten 384 dots valt, met automatische regelomloop)
+  const boldItems = cols >= 40;
   for (const item of order.items) {
     const qtyName = `${item.qty}x ${item.name}`;
     const linePrice = formatEurPlain(item.price * item.qty, charSet);
-    b.bold(true).line(formatTwoColRaw(qtyName, linePrice, cols)).bold(false);
+    if (boldItems) b.bold(true);
+    writeTwoColWrapped(b, qtyName, linePrice, cols, keepUnicode);
+    if (boldItems) b.bold(false);
 
     if (showItemNotes && item.itemNote) {
       for (const noteLine of wrapTextLines(` > ${item.itemNote}`, cols, keepUnicode)) {
@@ -616,14 +677,13 @@ export function buildEscPosReceiptBytes(
   b.line(sep);
 
   if (order.discount > 0) {
-    b.line(formatTwoColRaw('Korting:', `-${formatEurPlain(order.discount, charSet)}`, cols));
+    writeTwoColWrapped(b, 'Korting:', `-${formatEurPlain(order.discount, charSet)}`, cols, keepUnicode);
   }
 
   b.bold(true)
-    .size(false, !compactText && !isUltra)
-    .line(formatTwoColRaw('TOTAAL', formatEurPlain(order.total, charSet), cols))
-    .size(false, false)
-    .bold(false);
+    .size(false, !compactText && !isUltra);
+  writeTwoColWrapped(b, 'TOTAAL', formatEurPlain(order.total, charSet), boldCols, keepUnicode);
+  b.size(false, false).bold(false);
 
   if (showPaymentDetails) {
     b.line(sep);
@@ -633,15 +693,15 @@ export function buildEscPosReceiptBytes(
         : order.paymentMethod === 'cash'
         ? 'Contant'
         : 'Cadeaubon';
-    b.line(formatTwoColRaw('Betaald:', methodLabel, cols));
+    writeTwoColWrapped(b, 'Betaald:', methodLabel, cols, keepUnicode);
     if (order.paymentMeta?.account) {
-      b.line(formatTwoColRaw('Rekening:', `@${order.paymentMeta.account}`, cols));
+      writeTwoColWrapped(b, 'Rekening:', `@${order.paymentMeta.account}`, cols, keepUnicode);
     }
     if (order.paymentMeta?.balance_after !== undefined) {
-      b.line(formatTwoColRaw('Saldo:', formatEurPlain(order.paymentMeta.balance_after, charSet), cols));
+      writeTwoColWrapped(b, 'Saldo:', formatEurPlain(order.paymentMeta.balance_after, charSet), cols, keepUnicode);
     }
     if (order.paymentMeta?.change > 0) {
-      b.line(formatTwoColRaw('Wisselgeld:', formatEurPlain(order.paymentMeta.change, charSet), cols));
+      writeTwoColWrapped(b, 'Wisselgeld:', formatEurPlain(order.paymentMeta.change, charSet), cols, keepUnicode);
     }
   }
 
@@ -652,7 +712,7 @@ export function buildEscPosReceiptBytes(
     }
   }
 
-  b.feedAndCut(feedLines, cutPaper);
+  b.align('left').feedAndCut(feedLines, cutPaper);
   return b.toUint8Array();
 }
 
@@ -663,6 +723,7 @@ export function buildEscPosTestPageBytes(
   const preset = RECEIPT_SIZE_PRESETS[size] || RECEIPT_SIZE_PRESETS['80mm'];
   const cols = preset.escPosCols;
   const charSet = options?.characterSet || 'ascii';
+  const keepUnicode = charSet === 'pc858';
   const feedLines = options?.feedLines !== undefined ? options.feedLines : 2;
   const cutPaper = options?.cutPaper !== false;
 
@@ -672,13 +733,24 @@ export function buildEscPosTestPageBytes(
     .bold(true)
     .line('WERKDONALDS POS - TEST')
     .bold(false)
-    .align('left')
-    .line(formatTwoColLine('Formaat:', preset.shortLabel, cols))
-    .line(formatTwoColLine('Stijl:', options?.receiptStyle || 'compact', cols))
-    .line(formatTwoColLine('USB Baud:', `${options?.baudRate || 9600}`, cols))
-    .line('-'.repeat(cols))
+    .align('left');
+  writeTwoColWrapped(b, 'Formaat:', `${preset.shortLabel} (${cols} kol)`, cols, keepUnicode);
+  writeTwoColWrapped(b, 'Stijl:', options?.receiptStyle || 'compact', cols, keepUnicode);
+  writeTwoColWrapped(
+    b,
+    'Verbinding:',
+    options?.connectionType === 'network' && options?.networkHost
+      ? `${options.networkHost}`
+      : `${options?.baudRate || 9600} baud`,
+    cols,
+    keepUnicode
+  );
+  b.line('-'.repeat(cols));
+  writeTwoColWrapped(b, '1x Cheeseburger Menu Groot', formatEurPlain(8.5, charSet), cols, keepUnicode);
+  b.line('-'.repeat(cols))
     .align('center')
-    .line('Kort & scherp OK!')
+    .line('Breedte & omslag OK!')
+    .align('left')
     .feedAndCut(feedLines, cutPaper);
 
   return b.toUint8Array();

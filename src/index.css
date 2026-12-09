@@ -97,6 +97,9 @@
     top: 0 !important;
     width: var(--wd-receipt-print-width, 72mm) !important;
     max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
     height: auto !important;
     max-height: none !important;
     overflow: visible !important;

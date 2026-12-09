@@ -6,6 +6,7 @@ import {
   RECEIPT_SIZE_LIST,
   getNetworkPrinterBridgeCommand,
   getNetworkPrinterBridgeScript,
+  normalizeReceiptPrinterConfig,
   parseNetworkTarget,
   receiptPrinter
 } from '../../services/receiptPrinter';
@@ -292,10 +293,52 @@ export const ManagerScreen: React.FC = () => {
   const [savingPrinterConfig, setSavingPrinterConfig] = useState<boolean>(false);
   const [showNetworkBridgeGuide, setShowNetworkBridgeGuide] = useState<boolean>(false);
   const [networkErrorHint, setNetworkErrorHint] = useState<string>('');
+  const lastSavedPrinterUpdatedAtRef = useRef<string>(receiptPrinterConfig.updatedAt || '');
+
+  const hasUnsavedPrinterChanges = useMemo(() => {
+    const a = { ...normalizeReceiptPrinterConfig(printerDraft), updatedAt: undefined };
+    const b = { ...normalizeReceiptPrinterConfig(receiptPrinterConfig), updatedAt: undefined };
+    return JSON.stringify(a) !== JSON.stringify(b);
+  }, [printerDraft, receiptPrinterConfig]);
+
+  const hasUnsavedPrinterChangesRef = useRef<boolean>(false);
+  useEffect(() => {
+    hasUnsavedPrinterChangesRef.current = hasUnsavedPrinterChanges;
+  }, [hasUnsavedPrinterChanges]);
 
   useEffect(() => {
-    setPrinterDraft(receiptPrinterConfig);
+    const incomingUpdatedAt = receiptPrinterConfig.updatedAt || '';
+    if (!hasUnsavedPrinterChangesRef.current || incomingUpdatedAt !== lastSavedPrinterUpdatedAtRef.current) {
+      lastSavedPrinterUpdatedAtRef.current = incomingUpdatedAt;
+      setPrinterDraft(receiptPrinterConfig);
+    }
   }, [receiptPrinterConfig]);
+
+  const handleSavePrinterSettings = async (andTestPrint = false) => {
+    setSavingPrinterConfig(true);
+    try {
+      const normalizedDraft = normalizeReceiptPrinterConfig(printerDraft);
+      const res = await updateReceiptPrinterConfig(normalizedDraft);
+      if (res.success) {
+        lastSavedPrinterUpdatedAtRef.current = normalizedDraft.updatedAt || '';
+      }
+      if (andTestPrint && receiptPrinter.getConnectionInfo().connected) {
+        await receiptPrinter.printTestPage(normalizedDraft.receiptSize, normalizedDraft);
+        showToast(
+          res.success
+            ? `Instellingen (${normalizedDraft.receiptSize}) opgeslagen & testbon verstuurd!`
+            : `${res.message} (testbon wel verstuurd)`,
+          res.success ? 'success' : 'warning'
+        );
+      } else {
+        showToast(res.message, res.success ? 'success' : 'error');
+      }
+    } catch (e: any) {
+      showToast(e?.message || 'Opslaan of testen mislukt.', 'error');
+    } finally {
+      setSavingPrinterConfig(false);
+    }
+  };
 
   // Manager Menu 2FA Security Gate State (2FA is optional unless enabled on user account)
   const [managerUnlocked, setManagerUnlocked] = useState<boolean>(() => {
@@ -2649,16 +2692,21 @@ export const ManagerScreen: React.FC = () => {
             <button
               type="button"
               disabled={savingPrinterConfig}
-              onClick={async () => {
-                setSavingPrinterConfig(true);
-                const res = await updateReceiptPrinterConfig(printerDraft);
-                setSavingPrinterConfig(false);
-                showToast(res.message, res.success ? 'success' : 'error');
-              }}
-              className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow flex items-center gap-1.5 transition"
+              onClick={() => handleSavePrinterSettings(false)}
+              className={`px-4 py-2 rounded-xl disabled:opacity-50 font-black text-xs shadow flex items-center gap-1.5 transition ${
+                hasUnsavedPrinterChanges
+                  ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 ring-2 ring-amber-300/60'
+                  : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+              }`}
             >
               <Database className="w-4 h-4" />
-              <span>{savingPrinterConfig ? 'Opslaan...' : 'Opslaan voor iedereen'}</span>
+              <span>
+                {savingPrinterConfig
+                  ? 'Opslaan...'
+                  : hasUnsavedPrinterChanges
+                  ? 'Wijzigingen opslaan'
+                  : 'Opslaan voor iedereen'}
+              </span>
             </button>
           </div>
 
@@ -2735,8 +2783,16 @@ export const ManagerScreen: React.FC = () => {
                       onClick={async () => {
                         setPrinterHardwareBusy(true);
                         try {
+                          if (hasUnsavedPrinterChanges) {
+                            await updateReceiptPrinterConfig(printerDraft);
+                          }
                           await receiptPrinter.printTestPage(printerDraft.receiptSize, printerDraft);
-                          showToast(`Korte testbon (${printerDraft.receiptSize}) verstuurd!`, 'success');
+                          showToast(
+                            hasUnsavedPrinterChanges
+                              ? `Instellingen (${printerDraft.receiptSize}) opgeslagen & testbon verstuurd!`
+                              : `Korte testbon (${printerDraft.receiptSize}) verstuurd!`,
+                            'success'
+                          );
                         } catch (e: any) {
                           showToast(e?.message || 'Testbon versturen mislukt.', 'error');
                         } finally {
@@ -2745,7 +2801,7 @@ export const ManagerScreen: React.FC = () => {
                       }}
                       className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px]"
                     >
-                      Korte Testbon
+                      {hasUnsavedPrinterChanges ? 'Opslaan & Testbon' : 'Korte Testbon'}
                     </button>
                     <button
                       type="button"
@@ -3429,6 +3485,25 @@ export const ManagerScreen: React.FC = () => {
               <div className="text-[10px] text-slate-500 text-center mt-2">
                 Feed: {printerDraft.feedLines} regel(s) · {printerDraft.cutPaper ? 'Snijden' : 'Niet snijden'}
               </div>
+              <button
+                type="button"
+                disabled={savingPrinterConfig}
+                onClick={() => handleSavePrinterSettings(false)}
+                className={`w-full mt-3 py-2 px-3 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition ${
+                  hasUnsavedPrinterChanges
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-lg'
+                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>
+                  {savingPrinterConfig
+                    ? 'Opslaan...'
+                    : hasUnsavedPrinterChanges
+                    ? `Bon-formaat (${printerDraft.receiptSize}) opslaan`
+                    : `Opgeslagen (${printerDraft.receiptSize})`}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -3734,6 +3809,58 @@ export const ManagerScreen: React.FC = () => {
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* 5. Duidelijke Opslaan-balk onderaan */}
+          <div
+            className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+              hasUnsavedPrinterChanges
+                ? 'bg-amber-500/10 border-amber-400/50'
+                : 'bg-slate-950/90 border-slate-800'
+            }`}
+          >
+            <div className="text-xs">
+              <div className={`font-black ${hasUnsavedPrinterChanges ? 'text-amber-300' : 'text-emerald-300'}`}>
+                {hasUnsavedPrinterChanges
+                  ? 'Je hebt nog niet-opgeslagen bon-instellingen'
+                  : 'Alle bon-instellingen zijn opgeslagen voor iedereen'}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Formaat: {printerDraft.receiptSize} · Stijl:{' '}
+                {printerDraft.receiptStyle === 'ultra_compact'
+                  ? 'Extra Kort'
+                  : printerDraft.receiptStyle === 'normal'
+                  ? 'Uitgebreid'
+                  : 'Compact'}{' '}
+                · Auto-print: {printerDraft.autoPrintOnOrder ? 'AAN' : 'UIT'}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {printerConnectionInfo.connected && (
+                <button
+                  type="button"
+                  disabled={savingPrinterConfig || printerHardwareBusy}
+                  onClick={() => handleSavePrinterSettings(true)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-cyan-300 border border-cyan-500/30 font-bold text-xs flex items-center gap-1.5 transition"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Opslaan &amp; Testbon</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingPrinterConfig}
+                onClick={() => handleSavePrinterSettings(false)}
+                className={`px-5 py-2 rounded-xl disabled:opacity-50 font-black text-xs shadow flex items-center gap-1.5 transition ${
+                  hasUnsavedPrinterChanges
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                    : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                }`}
+              >
+                <Database className="w-4 h-4" />
+                <span>{savingPrinterConfig ? 'Opslaan...' : 'Bon-instellingen Opslaan'}</span>
+              </button>
             </div>
           </div>
         </div>

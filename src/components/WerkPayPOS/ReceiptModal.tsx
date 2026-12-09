@@ -253,11 +253,11 @@ export const ReceiptModal: React.FC = () => {
           >
             {isUltra ? (
               showHeader && (
-                <div className="pb-1.5 border-b border-dashed border-slate-400 flex items-center justify-between font-black gap-1">
-                  <span className="uppercase">
-                    {(activeReceiptOrder.paymentMeta?.brandName || 'WERKDONALDS').slice(0, 14)} #{activeReceiptOrder.no}
+                <div className="pb-1.5 border-b border-dashed border-slate-400 flex items-start justify-between font-black gap-1.5">
+                  <span className="uppercase break-words min-w-0">
+                    {activeReceiptOrder.paymentMeta?.brandName || 'WERKDONALDS'} #{activeReceiptOrder.no}
                   </span>
-                  <span className="text-[10px] font-bold">
+                  <span className="text-[10px] font-bold shrink-0">
                     {showOrderType
                       ? activeReceiptOrder.orderType === 'dine_in'
                         ? 'OPETEN'
