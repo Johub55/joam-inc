@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { euro, formatCardUid } from '../../services/store';
 import { CashApprovalModal } from './CashApprovalModal';
 import { DiyTerminalModal } from './DiyTerminalModal';
-import { terminalManager, TerminalCallbacks } from '../../services/terminalService';
+import { terminalManager } from '../../services/terminalService';
 import { AudioFX } from '../../services/audio';
 import { TerminalSelector } from './TerminalSelector';
 import {
@@ -208,6 +208,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const hasEnoughQuickBalance = activeBal >= finalTotal;
 
   const executeTerminalCheckout = async (uid: string, pin: string) => {
+    const prevToken = activeClaimTokenRef.current;
+    activeClaimTokenRef.current = '';
+    if (prevToken) {
+      unregisterInTabClaimToken(prevToken);
+    }
+    setTerminalCloudWaiting(false);
+    setTerminalWaitingCard(false);
     setIsProcessing(true);
     setErrorMessage('');
     try {
@@ -246,7 +253,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
 
   // Listen to DIY Pinapparaat callbacks (USB Web Serial + Firebase Cloud Relay)
   useEffect(() => {
-    const callbacks: TerminalCallbacks = {
+    return terminalManager.subscribe({
       onStatusChange: (status) => {
         setTerminalConnected(terminalManager.getIsConnected());
         setTerminalWaitingCard(status === 'waiting_card');
@@ -256,8 +263,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
         setWpPin(data.pin);
         await executeTerminalCheckoutRef.current(data.uid, data.pin);
       }
-    };
-    terminalManager.setCallbacks(callbacks);
+    });
   }, []);
 
   const terminalCloudWaitingRef = useRef<boolean>(false);
@@ -450,44 +456,50 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     handledCloudSubmitRef.current = '';
 
     const claimToken = `${getTerminalTabSessionId()}_pospay_${Date.now()}`;
-    activeClaimTokenRef.current = claimToken;
     let cloudActivated = false;
     let usbActivated = false;
     let cloudErrMessage = '';
 
-    // 1. Atomic single-payment lock via Firebase Cloud Relay
-    try {
-      const claimRes = await claimHardwareTerminalPayMode(
-        finalTotal,
-        simOrderNo,
-        claimToken,
-        undefined,
-        selectedTerminalIdRef.current,
-        { requireExisting: !allowCreateIfMissing, allowOffline: allowCreateIfMissing }
-      );
-      if (!claimRes.acquired) {
+    // 1. Atomic single-payment lock via Firebase Cloud Relay (als een Terminal-ID gekozen is)
+    if (selectedTerminalIdRef.current) {
+      activeClaimTokenRef.current = claimToken;
+      try {
+        const claimRes = await claimHardwareTerminalPayMode(
+          finalTotal,
+          simOrderNo,
+          claimToken,
+          undefined,
+          selectedTerminalIdRef.current,
+          { requireExisting: !allowCreateIfMissing, allowOffline: allowCreateIfMissing }
+        );
+        if (!claimRes.acquired) {
+          activeClaimTokenRef.current = '';
+          unregisterInTabClaimToken(claimToken);
+          if (!terminalManager.getIsConnected()) {
+            if (claimRes.notFound) {
+              setTerminalNotFoundMsg(
+                claimRes.busyMessage ||
+                  `Pinapparaat "${selectedTerminalIdRef.current}" niet gevonden in Firebase Cloud.`
+              );
+              return;
+            }
+            setErrorMessage(
+              claimRes.busyMessage || 'Pinapparaat is al bezig met een andere betaling.'
+            );
+            return;
+          }
+          cloudErrMessage = claimRes.busyMessage || 'Cloud terminal niet klaar.';
+        } else {
+          cloudActivated = true;
+          setTerminalCloudWaiting(true);
+          setTerminalWaitingCard(true);
+        }
+      } catch (e: any) {
         activeClaimTokenRef.current = '';
         unregisterInTabClaimToken(claimToken);
-        if (claimRes.notFound) {
-          setTerminalNotFoundMsg(
-            claimRes.busyMessage ||
-              `Pinapparaat "${selectedTerminalIdRef.current}" niet gevonden in Firebase Cloud.`
-          );
-          return;
-        }
-        setErrorMessage(
-          claimRes.busyMessage || 'Pinapparaat is al bezig met een andere betaling.'
-        );
-        return;
+        console.warn('Firebase terminal relay warning:', e);
+        cloudErrMessage = e?.message || 'Firebase terminal niet bereikbaar.';
       }
-      cloudActivated = true;
-      setTerminalCloudWaiting(true);
-      setTerminalWaitingCard(true);
-    } catch (e: any) {
-      activeClaimTokenRef.current = '';
-      unregisterInTabClaimToken(claimToken);
-      console.warn('Firebase terminal relay warning:', e);
-      cloudErrMessage = e?.message || 'Firebase terminal niet bereikbaar.';
     }
 
     // 2. Also send over USB Web Serial if connected
@@ -1598,13 +1610,22 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                           <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
                           <span>{terminalLiveConn?.headline} · {terminalLiveConn?.detail}</span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
-                          className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[10px]"
-                        >
-                          Controleer opnieuw
-                        </button>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
+                            className="py-1.5 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px]"
+                          >
+                            Controleer opnieuw
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartTerminalPayment(true)}
+                            className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[10px]"
+                          >
+                            Toch klaarzetten
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -1664,16 +1685,22 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                       </div>
                     )}
 
-                    {!selectedTerminalId && (
+                    {!selectedTerminalId && !terminalConnected && (
                       <div className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/35 text-amber-200 text-[11px] font-semibold">
-                        Nog geen pinapparaat ingesteld. Voeg hierboven eerst zelf een pinapparaat toe.
+                        Nog geen pinapparaat ingesteld. Voeg hierboven eerst zelf een pinapparaat toe of verbind via USB.
                       </div>
                     )}
 
                     <div className="flex gap-2 pt-1">
                       <button
                         type="button"
-                        disabled={!selectedTerminalId || terminalCloudWaiting || terminalWaitingCard || terminalProbing || Boolean(terminalBusyCheck.busy) || Boolean(terminalNotFoundMsg) || terminalOfflineBlocked || terminalFeatureBlocked}
+                        disabled={
+                          (!selectedTerminalId && !terminalConnected) ||
+                          terminalCloudWaiting ||
+                          terminalWaitingCard ||
+                          terminalProbing ||
+                          (!terminalConnected && (Boolean(terminalBusyCheck.busy) || Boolean(terminalNotFoundMsg) || terminalOfflineBlocked || terminalFeatureBlocked))
+                        }
                         onClick={() => handleStartTerminalPayment(false)}
                         className="flex-1 py-2 px-3 rounded-xl text-xs font-black bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 flex items-center justify-center gap-1.5 transition"
                       >

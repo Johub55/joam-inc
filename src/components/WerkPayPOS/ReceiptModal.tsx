@@ -132,6 +132,25 @@ export const ReceiptModal: React.FC = () => {
     }
   };
 
+  const handleConnectNetwork = async () => {
+    const host = receiptPrinterConfig.networkHost || '192.168.192.168';
+    const port = receiptPrinterConfig.networkPort || 9100;
+    setPrinterBusy(true);
+    try {
+      const info = await receiptPrinter.connectNetwork(
+        host,
+        port,
+        receiptPrinterConfig.networkBridgeUrl || 'http://127.0.0.1:9109'
+      );
+      await scanAndSyncPrinterHost(false);
+      showToast(`Verbonden met ${info.deviceName}`, 'success');
+    } catch (e: any) {
+      showToast(e?.message || `Kan ${host}:${port} niet bereiken.`, 'error');
+    } finally {
+      setPrinterBusy(false);
+    }
+  };
+
   const handleDisconnectPrinter = async () => {
     await receiptPrinter.disconnect();
     await scanAndSyncPrinterHost(false);
@@ -372,6 +391,8 @@ export const ReceiptModal: React.FC = () => {
                       ? `Lokaal: ${printerConnectionInfo.deviceName}`
                       : activePrinterHost
                       ? `Printer gevonden op: ${activePrinterHost.deviceLabel}`
+                      : receiptPrinterConfig.networkHost
+                      ? `Netwerk IP (${receiptPrinterConfig.networkHost}:${receiptPrinterConfig.networkPort || 9100})`
                       : `USB-Serieel (${receiptPrinterConfig.baudRate || 9600} baud)`}
                   </span>
                 </div>
@@ -388,6 +409,17 @@ export const ReceiptModal: React.FC = () => {
 
               {!printerConnectionInfo.connected && (
                 <div className="flex flex-wrap gap-1.5">
+                  {(receiptPrinterConfig.networkHost || receiptPrinterConfig.connectionType === 'network') && (
+                    <button
+                      type="button"
+                      disabled={printerBusy}
+                      onClick={handleConnectNetwork}
+                      className="flex-1 min-w-[110px] py-1.5 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-bold text-[11px] flex items-center justify-center gap-1"
+                    >
+                      <Wifi className="w-3 h-3 text-emerald-400" />
+                      <span>Netwerk ({receiptPrinterConfig.networkHost || '192.168.192.168'})</span>
+                    </button>
+                  )}
                   {caps.hasWebSerial && (
                     <button
                       type="button"

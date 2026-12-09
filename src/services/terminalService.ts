@@ -3695,15 +3695,51 @@ class TerminalManager {
   private reader: any = null;
   private writer: any = null;
   private isConnected = false;
-  private callbacks: TerminalCallbacks = {};
+  private legacyCallback: TerminalCallbacks | null = null;
+  private subscribers = new Set<TerminalCallbacks>();
   private keepReading = false;
 
   public isWebSerialAvailable(): boolean {
     return typeof navigator !== 'undefined' && 'serial' in navigator;
   }
 
+  public subscribe(cb: TerminalCallbacks): () => void {
+    this.subscribers.add(cb);
+    return () => {
+      this.subscribers.delete(cb);
+    };
+  }
+
   public setCallbacks(cb: TerminalCallbacks) {
-    this.callbacks = cb;
+    this.legacyCallback = cb;
+  }
+
+  private emitStatus(status: NonNullable<TerminalCallbacks['onStatusChange']> extends (s: infer S) => any ? S : never) {
+    this.legacyCallback?.onStatusChange?.(status);
+    for (const sub of this.subscribers) {
+      try { sub.onStatusChange?.(status); } catch {}
+    }
+  }
+
+  private emitLog(msg: string) {
+    this.legacyCallback?.onLog?.(msg);
+    for (const sub of this.subscribers) {
+      try { sub.onLog?.(msg); } catch {}
+    }
+  }
+
+  private emitPaymentData(data: { uid: string; pin: string }) {
+    this.legacyCallback?.onPaymentData?.(data);
+    for (const sub of this.subscribers) {
+      try { sub.onPaymentData?.(data); } catch {}
+    }
+  }
+
+  private emitCancel() {
+    this.legacyCallback?.onCancel?.();
+    for (const sub of this.subscribers) {
+      try { sub.onCancel?.(); } catch {}
+    }
   }
 
   public getIsConnected(): boolean {
@@ -3719,15 +3755,15 @@ class TerminalManager {
     }
 
     try {
-      this.callbacks.onStatusChange?.('connecting');
+      this.emitStatus('connecting');
       // @ts-ignore
       this.port = await navigator.serial.requestPort();
       await this.port.open({ baudRate: 115200 });
 
       this.isConnected = true;
       this.keepReading = true;
-      this.callbacks.onStatusChange?.('connected');
-      this.callbacks.onLog?.('USB Serial verbonden op 115200 baud met Arduino.');
+      this.emitStatus('connected');
+      this.emitLog('USB Serial verbonden op 115200 baud met Arduino.');
 
       // Start asynchronous read loop
       this.startReadLoop();
@@ -3738,7 +3774,7 @@ class TerminalManager {
       return { success: true, message: 'Verbonden met Arduino Pinapparaat!' };
     } catch (err: any) {
       this.isConnected = false;
-      this.callbacks.onStatusChange?.('disconnected');
+      this.emitStatus('disconnected');
       return { 
         success: false, 
         message: err?.message || 'Kon geen verbinding maken met COM poort.' 
@@ -3766,8 +3802,8 @@ class TerminalManager {
       this.reader = null;
       this.writer = null;
       this.isConnected = false;
-      this.callbacks.onStatusChange?.('disconnected');
-      this.callbacks.onLog?.('Verbinding met Arduino verbroken.');
+      this.emitStatus('disconnected');
+      this.emitLog('Verbinding met Arduino verbroken.');
     }
   }
 
@@ -3795,7 +3831,7 @@ class TerminalManager {
       }
     } catch (error) {
       if (this.keepReading) {
-        this.callbacks.onLog?.(`Leesfout: ${error}`);
+        this.emitLog(`Leesfout: ${error}`);
       }
     } finally {
       try {
@@ -3805,7 +3841,7 @@ class TerminalManager {
   }
 
   private processIncomingLine(line: string) {
-    this.callbacks.onLog?.(`[Arduino -> POS]: ${line}`);
+    this.emitLog(`[Arduino -> POS]: ${line}`);
 
     if (line.startsWith('RESULT:OK:')) {
       // Format: RESULT:OK:UID=4129883155049012:PIN=1234
@@ -3816,13 +3852,13 @@ class TerminalManager {
         if (p.startsWith('UID=')) uid = p.substring(4);
         if (p.startsWith('PIN=')) pin = p.substring(4);
       }
-      this.callbacks.onStatusChange?.('processing');
-      this.callbacks.onPaymentData?.({ uid, pin });
+      this.emitStatus('processing');
+      this.emitPaymentData({ uid, pin });
     } else if (line.startsWith('RESULT:CANCEL')) {
-      this.callbacks.onStatusChange?.('connected');
-      this.callbacks.onCancel?.();
+      this.emitStatus('connected');
+      this.emitCancel();
     } else if (line.startsWith('ACK:WAITING_FOR_CARD')) {
-      this.callbacks.onStatusChange?.('waiting_card');
+      this.emitStatus('waiting_card');
     }
   }
 
@@ -3833,10 +3869,10 @@ class TerminalManager {
       const writer = this.port.writable.getWriter();
       await writer.write(encoder.encode(line + '\n'));
       writer.releaseLock();
-      this.callbacks.onLog?.(`[POS -> Arduino]: ${line}`);
+      this.emitLog(`[POS -> Arduino]: ${line}`);
       return true;
     } catch (e) {
-      this.callbacks.onLog?.(`Schrijffout: ${e}`);
+      this.emitLog(`Schrijffout: ${e}`);
       return false;
     }
   }

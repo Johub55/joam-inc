@@ -1,4 +1,5 @@
 import express from "express";
+import net from "net";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
@@ -50,6 +51,164 @@ async function startServer() {
   // API Health Check
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
+  });
+
+  const validatePrinterTarget = (rawHost: unknown, rawPort: unknown) => {
+    const raw = typeof rawHost === "string" ? rawHost.trim() : "";
+    let host = raw.replace(/^https?:\/\//i, "").split("/")[0].trim();
+    let port = Number(rawPort);
+    const colonIdx = host.lastIndexOf(":");
+    if (colonIdx > 0 && /^\d+$/.test(host.slice(colonIdx + 1))) {
+      if (!Number.isFinite(port) || port <= 0) {
+        port = Number(host.slice(colonIdx + 1));
+      }
+      host = host.slice(0, colonIdx);
+    }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      port = 9100;
+    }
+    if (!host || host.length > 128 || !/^[a-zA-Z0-9._-]+$/.test(host)) {
+      return { error: "Ongeldig IP-adres of hostnaam." as const };
+    }
+    if (host === "169.254.169.254" || host.toLowerCase() === "metadata.google.internal") {
+      return { error: "Doeladres niet toegestaan." as const };
+    }
+    return { host, port };
+  };
+
+  app.post("/api/printer/tcp-probe", async (req, res) => {
+    const target = validatePrinterTarget(req.body?.host, req.body?.port);
+    if ("error" in target) {
+      return res.status(400).json({ ok: false, error: target.error });
+    }
+    const { host, port } = target;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (payload: { ok: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        try {
+          socket.destroy();
+        } catch {}
+        res.json({ ...payload, host, port });
+        resolve();
+      };
+      const socket = net.createConnection({ host, port });
+      socket.setTimeout(2200);
+      socket.on("connect", () => finish({ ok: true }));
+      socket.on("timeout", () => finish({ ok: false, error: `Timeout bij verbinden met ${host}:${port} vanaf server.` }));
+      socket.on("error", (err: any) => finish({ ok: false, error: err?.message || `Kan ${host}:${port} niet bereiken.` }));
+    });
+  });
+
+  app.post("/api/printer/tcp-print", async (req, res) => {
+    const target = validatePrinterTarget(req.body?.host, req.body?.port);
+    if ("error" in target) {
+      return res.status(400).json({ ok: false, error: target.error });
+    }
+    const { host, port } = target;
+    const b64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64.trim() : "";
+    if (!b64) {
+      return res.status(400).json({ ok: false, error: "Geen printdata ontvangen." });
+    }
+    const rawBytes = Buffer.from(b64, "base64");
+    if (rawBytes.length === 0 || rawBytes.length > 512 * 1024) {
+      return res.status(400).json({ ok: false, error: "Ongeldige printdata-grootte." });
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const fail = (message: string) => {
+        if (settled) return;
+        settled = true;
+        try {
+          socket.destroy();
+        } catch {}
+        res.status(502).json({ ok: false, host, port, error: message });
+        resolve();
+      };
+      const socket = net.createConnection({ host, port });
+      socket.setTimeout(3500);
+      socket.on("connect", () => {
+        socket.write(rawBytes, (writeErr) => {
+          if (writeErr) return fail(writeErr.message);
+          socket.end(() => {
+            if (settled) return;
+            settled = true;
+            res.json({ ok: true, host, port, bytesWritten: rawBytes.length });
+            resolve();
+          });
+        });
+      });
+      socket.on("timeout", () => fail(`Timeout naar netwerkprinter ${host}:${port}.`));
+      socket.on("error", (err: any) => fail(err?.message || `Verbinding met ${host}:${port} mislukt.`));
+    });
+  });
+
+  app.get("/api/printer/bridge-script", (req, res) => {
+    const defaultHostRaw = typeof req.query.host === "string" ? req.query.host.trim() : "192.168.192.168";
+    const defaultHost = /^[a-zA-Z0-9._-]+$/.test(defaultHostRaw) ? defaultHostRaw : "192.168.192.168";
+    const defaultPort = Math.max(1, Math.min(65535, Number(req.query.port) || 9100));
+    const script = [
+      "#!/usr/bin/env python3",
+      "import base64, json, socket",
+      "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer",
+      "",
+      `DEFAULT_HOST = ${JSON.stringify(defaultHost)}`,
+      `DEFAULT_PORT = ${defaultPort}`,
+      "BRIDGE_PORT = 9109",
+      "",
+      "class Handler(BaseHTTPRequestHandler):",
+      "    def _cors(self):",
+      "        self.send_header('Access-Control-Allow-Origin', '*')",
+      "        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')",
+      "        self.send_header('Access-Control-Allow-Headers', 'Content-Type')",
+      "        self.send_header('Access-Control-Allow-Private-Network', 'true')",
+      "    def _json(self, code, payload):",
+      "        body = json.dumps(payload).encode('utf-8')",
+      "        self.send_response(code)",
+      "        self._cors()",
+      "        self.send_header('Content-Type', 'application/json')",
+      "        self.send_header('Content-Length', str(len(body)))",
+      "        self.end_headers()",
+      "        self.wfile.write(body)",
+      "    def do_OPTIONS(self):",
+      "        self.send_response(204)",
+      "        self._cors()",
+      "        self.end_headers()",
+      "    def do_GET(self):",
+      "        self._json(200, {'ok': True, 'bridge': 'werkpay-escpos', 'defaultHost': DEFAULT_HOST, 'defaultPort': DEFAULT_PORT})",
+      "    def do_POST(self):",
+      "        length = int(self.headers.get('Content-Length') or 0)",
+      "        data = json.loads(self.rfile.read(length) or b'{}')",
+      "        host = str(data.get('host') or DEFAULT_HOST).strip()",
+      "        port = int(data.get('port') or DEFAULT_PORT)",
+      "        if self.path == '/probe':",
+      "            try:",
+      "                with socket.create_connection((host, port), timeout=2.2):",
+      "                    return self._json(200, {'ok': True, 'host': host, 'port': port})",
+      "            except Exception as e:",
+      "                return self._json(200, {'ok': False, 'host': host, 'port': port, 'error': str(e)})",
+      "        if self.path == '/print':",
+      "            try:",
+      "                raw = base64.b64decode(data.get('dataBase64') or '')",
+      "                with socket.create_connection((host, port), timeout=3.5) as s:",
+      "                    s.sendall(raw)",
+      "                return self._json(200, {'ok': True, 'host': host, 'port': port, 'bytesWritten': len(raw)})",
+      "            except Exception as e:",
+      "                return self._json(502, {'ok': False, 'host': host, 'port': port, 'error': str(e)})",
+      "        self._json(404, {'ok': False, 'error': 'Not found'})",
+      "    def log_message(self, fmt, *args):",
+      "        pass",
+      "",
+      "print(f'WerkPay Printer Bridge actief op http://127.0.0.1:{BRIDGE_PORT} -> {DEFAULT_HOST}:{DEFAULT_PORT}', flush=True)",
+      "ThreadingHTTPServer(('127.0.0.1', BRIDGE_PORT), Handler).serve_forever()",
+      "",
+    ].join("\n");
+
+    res.setHeader("Content-Type", "text/x-python; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="werkpay_printer_bridge.py"');
+    res.send(script);
   });
 
   // Server-Side Gemini AI Product Image Generator (gemini-4-hydrogen)

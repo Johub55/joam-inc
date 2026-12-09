@@ -1517,7 +1517,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const publishLocalPrinterHost = useCallback(async () => {
     if (!deviceId) return;
     try {
-      const scan = await receiptPrinter.scanHardware();
+      const scan = await receiptPrinter.scanHardware(receiptPrinterConfigRef.current.networkBridgeUrl);
       setLocalPrinterHardware(scan);
       setPrinterConnectionInfo(receiptPrinter.getConnectionInfo());
 
@@ -1545,6 +1545,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ? scan.deviceName
           : scan.hasPairedSerial
           ? `${scan.pairedSerialLabel || 'USB-Serieel'} (klaar)`
+          : receiptPrinterConfigRef.current.networkHost
+          ? `LAN ${receiptPrinterConfigRef.current.networkHost}:${receiptPrinterConfigRef.current.networkPort || 9100} (offline)`
           : 'Geen printer',
         lastSeen: new Date().toISOString()
       };
@@ -1563,31 +1565,53 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const scanAndSyncPrinterHost = useCallback(async (tryAutoConnect: boolean = true) => {
     const cfg = receiptPrinterConfigRef.current;
     receiptPrinter.initSerialWatchers(
-      tryAutoConnect || cfg.autoReconnectSerial !== false,
+      (tryAutoConnect && cfg.autoReconnectSerial !== false) || false,
       {
         baudRate: cfg.baudRate || 9600,
         dataBits: cfg.serialDataBits || 8,
         flowControl: cfg.serialFlowControl || 'none'
       }
     );
-    if (tryAutoConnect) {
+
+    const tryNetFirst = cfg.connectionType === 'network';
+    if (tryAutoConnect && tryNetFirst && cfg.networkHost && cfg.autoConnectNetwork !== false) {
+      await receiptPrinter.autoConnectNetwork({
+        host: cfg.networkHost,
+        port: cfg.networkPort || 9100,
+        bridgeUrl: cfg.networkBridgeUrl,
+      });
+    }
+
+    if (tryAutoConnect && cfg.autoReconnectSerial !== false && !receiptPrinter.getConnectionInfo().connected) {
       await receiptPrinter.autoConnectKnownSerial({
         baudRate: cfg.baudRate || 9600,
         dataBits: cfg.serialDataBits || 8,
         flowControl: cfg.serialFlowControl || 'none'
       });
     }
+
+    if (tryAutoConnect && cfg.networkHost && cfg.autoConnectNetwork !== false && !receiptPrinter.getConnectionInfo().connected) {
+      await receiptPrinter.autoConnectNetwork({
+        host: cfg.networkHost,
+        port: cfg.networkPort || 9100,
+        bridgeUrl: cfg.networkBridgeUrl,
+      });
+    }
+
     await publishLocalPrinterHost();
   }, [publishLocalPrinterHost]);
 
-  // Keep local USB-Serial printer watcher & Hub heartbeat alive
+  // Keep local printer watcher (Network IP & USB-Serial) & Hub heartbeat alive
   useEffect(() => {
     const unsubConn = receiptPrinter.onConnectionChange((info) => {
       setPrinterConnectionInfo(info);
       publishLocalPrinterHost();
     });
 
-    scanAndSyncPrinterHost(receiptPrinterConfig.autoReconnectSerial !== false);
+    scanAndSyncPrinterHost(
+      receiptPrinterConfig.autoReconnectSerial !== false ||
+        receiptPrinterConfig.autoConnectNetwork !== false
+    );
 
     const t = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -1602,6 +1626,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     publishLocalPrinterHost,
     scanAndSyncPrinterHost,
     receiptPrinterConfig.autoReconnectSerial,
+    receiptPrinterConfig.autoConnectNetwork,
+    receiptPrinterConfig.connectionType,
+    receiptPrinterConfig.networkHost,
+    receiptPrinterConfig.networkPort,
+    receiptPrinterConfig.networkBridgeUrl,
     receiptPrinterConfig.baudRate,
     receiptPrinterConfig.serialDataBits,
     receiptPrinterConfig.serialFlowControl
@@ -1666,7 +1695,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return {
       success: false,
       mode: 'none',
-      message: 'Geen actieve USB-Serieel/bonprinter gevonden op de verbonden apparaten.'
+      message: 'Geen actieve bonprinter (Netwerk/USB-Serieel) gevonden op de verbonden apparaten.'
     };
   }, [deviceId, printerHosts]);
 

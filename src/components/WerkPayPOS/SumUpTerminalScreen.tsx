@@ -22,7 +22,7 @@ import {
   HardwareTerminalState
 } from '../../services/firebase';
 import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
-import { terminalManager, TerminalCallbacks } from '../../services/terminalService';
+import { terminalManager } from '../../services/terminalService';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { TerminalCustomizationModal } from './TerminalCustomizationPanel';
 import { LinkCardModal } from './LinkCardModal';
@@ -451,12 +451,11 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   // Listen to USB Web Serial callbacks when pay sheet is open
   useEffect(() => {
     if (!showPaySheet) return;
-    const cb: TerminalCallbacks = {
+    return terminalManager.subscribe({
       onPaymentData: async (data) => {
         await executeChargeRef.current('workpay', { mode: 'terminal', cardUid: data.uid, pin: data.pin }, false);
       }
-    };
-    terminalManager.setCallbacks(cb);
+    });
   }, [showPaySheet]);
 
   // Listen to Firebase Cloud submits when waiting on Pico W (Betaling)
@@ -662,9 +661,18 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   const picoPayFeatureBlocked = !picoEffectiveCfg.nfcEnabled || !picoEffectiveCfg.keypadEnabled;
   const picoRefundFeatureBlocked = !picoEffectiveCfg.nfcEnabled;
 
-  const handleStartPicoCloud = async () => {
+  const handleStartPicoCloud = async (allowOfflineOrCreate = false) => {
     setPayError('');
     handledCloudSigRef.current = '';
+    const targetTermId = selectedTerminalIdRef.current;
+    const usbConnected = terminalManager.getIsConnected();
+
+    if (!targetTermId && usbConnected) {
+      setPicoWaiting(true);
+      await terminalManager.startPayment(finalTotal, orderNo).catch(() => {});
+      return;
+    }
+
     const claimToken = `${getTerminalTabSessionId()}_werkpin_${Date.now()}`;
     activeClaimTokenRef.current = claimToken;
     try {
@@ -673,16 +681,21 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         orderNo,
         claimToken,
         undefined,
-        selectedTerminalIdRef.current,
-        { requireExisting: true }
+        targetTermId,
+        { requireExisting: !allowOfflineOrCreate, allowOffline: allowOfflineOrCreate }
       );
       if (!claimRes.acquired) {
         activeClaimTokenRef.current = '';
+        if (usbConnected) {
+          setPicoWaiting(true);
+          await terminalManager.startPayment(finalTotal, orderNo).catch(() => {});
+          return;
+        }
         setPayError(claimRes.busyMessage || 'Pinapparaat is al bezig met een andere betaling.');
         return;
       }
       setPicoWaiting(true);
-      if (terminalManager.getIsConnected()) {
+      if (usbConnected) {
         await terminalManager.startPayment(finalTotal, orderNo).catch(() => {});
       }
     } catch (e: any) {
@@ -703,7 +716,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     }
   };
 
-  const handleStartRefundPicoCloud = async () => {
+  const handleStartRefundPicoCloud = async (allowOfflineOrCreate = false) => {
     setRefundError('');
     handledRefundSigRef.current = '';
     const claimToken = `${getTerminalTabSessionId()}_refund_${Date.now()}`;
@@ -713,7 +726,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         'Terugboeken',
         claimToken,
         selectedTerminalIdRef.current,
-        { requireExisting: true }
+        { requireExisting: !allowOfflineOrCreate, allowOffline: allowOfflineOrCreate }
       );
       if (!claimRes.acquired) {
         refundClaimTokenRef.current = '';
@@ -2604,9 +2617,18 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                       </div>
 
                       {picoOfflineBlocked && (
-                        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs text-left flex items-start gap-2 font-bold">
-                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                          <span>{picoLiveConn?.headline}: {picoLiveConn?.detail}</span>
+                        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs text-left space-y-2">
+                          <div className="flex items-start gap-2 font-bold">
+                            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                            <span>{picoLiveConn?.headline}: {picoLiveConn?.detail}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleStartPicoCloud(true)}
+                            className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px]"
+                          >
+                            Toch klaarzetten (Cloud / Simulator)
+                          </button>
                         </div>
                       )}
 
@@ -2642,15 +2664,27 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                         </div>
                       )}
 
-                      <button
-                        type="button"
-                        disabled={!selectedTerminalId || Boolean(picoBusyCheck.busy) || picoOfflineBlocked || picoPayFeatureBlocked}
-                        onClick={handleStartPicoCloud}
-                        className="w-full py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2"
-                      >
-                        <Radio className="w-4 h-4" />
-                        <span>Activeer Pinapparaat</span>
-                      </button>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={
+                            (!selectedTerminalId && !terminalManager.getIsConnected()) ||
+                            (!terminalManager.getIsConnected() && (Boolean(picoBusyCheck.busy) || picoOfflineBlocked || picoPayFeatureBlocked))
+                          }
+                          onClick={() => handleStartPicoCloud(false)}
+                          className="flex-1 py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2"
+                        >
+                          <Radio className="w-4 h-4" />
+                          <span>Activeer Pinapparaat</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowDiyModal(true)}
+                          className="px-3.5 py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs shrink-0"
+                        >
+                          Simulator
+                        </button>
+                      </div>
                     </>
                   ) : (
                     <div className="p-5 rounded-2xl bg-cyan-950/30 border border-cyan-500/40 space-y-3">
@@ -2929,9 +2963,18 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                       </div>
 
                       {picoOfflineBlocked && (
-                        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs text-left flex items-start gap-2 font-bold">
-                          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                          <span>{picoLiveConn?.headline}: {picoLiveConn?.detail}</span>
+                        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs text-left space-y-2">
+                          <div className="flex items-start gap-2 font-bold">
+                            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                            <span>{picoLiveConn?.headline}: {picoLiveConn?.detail}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleStartRefundPicoCloud(true)}
+                            className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px]"
+                          >
+                            Toch klaarzetten (Cloud / Simulator)
+                          </button>
                         </div>
                       )}
 
@@ -2966,7 +3009,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                       <button
                         type="button"
                         disabled={!selectedTerminalId || Boolean(picoBusyCheck.busy) || refundProcessing || picoOfflineBlocked || picoRefundFeatureBlocked}
-                        onClick={handleStartRefundPicoCloud}
+                        onClick={() => handleStartRefundPicoCloud(false)}
                         className="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 text-slate-950 font-black text-sm shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2"
                       >
                         <Radio className="w-4 h-4" />
@@ -3066,7 +3109,19 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
       )}
 
       {showDiyModal && (
-        <DiyTerminalModal onClose={() => setShowDiyModal(false)} />
+        <DiyTerminalModal
+          onClose={() => setShowDiyModal(false)}
+          onSimulateCardScan={
+            showPaySheet
+              ? async (uid, pin) => {
+                  setShowDiyModal(false);
+                  setPicoWaiting(false);
+                  activeClaimTokenRef.current = '';
+                  await executeChargeRef.current('workpay', { mode: 'terminal', cardUid: uid, pin }, Boolean(selectedTerminalIdRef.current));
+                }
+              : undefined
+          }
+        />
       )}
 
       <TerminalCustomizationModal

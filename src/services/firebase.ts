@@ -1069,8 +1069,8 @@ export async function claimHardwareTerminalPayMode(
 ): Promise<{ acquired: boolean; busyMessage?: string; notFound?: boolean; offline?: boolean }> {
   const numAmount = Number(amount);
   const numOrderNo = Number(orderNo);
-  const safeAmount = Number.isFinite(numAmount) ? Math.max(0, Math.round(numAmount * 100) / 100) : 0;
-  const safeOrderNo = Number.isFinite(numOrderNo) ? Math.max(0, Math.floor(numOrderNo)) : 0;
+  const safeAmount = Number.isFinite(numAmount) ? Math.max(0, Math.min(100000, Math.round(numAmount * 100) / 100)) : 0;
+  const safeOrderNo = Number.isFinite(numOrderNo) ? Math.max(0, Math.min(99999999, Math.floor(numOrderNo))) : 0;
   const safeToken = claimToken.trim().slice(0, 110);
   const safeId = normalizeHardwareTerminalId(terminalId);
   if (!safeId) {

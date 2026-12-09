@@ -4,6 +4,9 @@ import { euro } from '../../services/store';
 import { Product, ProductOption, Coupon, GiftCard, PosUser, ReceiptPrinterConfig } from '../../types';
 import {
   RECEIPT_SIZE_LIST,
+  getNetworkPrinterBridgeCommand,
+  getNetworkPrinterBridgeScript,
+  parseNetworkTarget,
   receiptPrinter
 } from '../../services/receiptPrinter';
 import {
@@ -79,7 +82,10 @@ import {
   Users,
   Wifi,
   CheckCircle2,
-  Scissors
+  Scissors,
+  Copy,
+  Terminal,
+  Globe
 } from 'lucide-react';
 
 const COMMON_POS_EMOJIS = ['🍔', '🍟', '🥤', '🍦', '🍩', '🧇', '🍕', '🌮', '🥩', '🍱', '☕', '🧁', '🍪', '🍎', '🥗', '🥘', '🥡', '🍴', '🍳', '🛑', '⚠️', '🚨', '🚫', '⛔', '🔧', '⚙️', '💻', '📢', '🔥', '✨', '💎', '👑', '✅', '❌'];
@@ -284,6 +290,8 @@ export const ManagerScreen: React.FC = () => {
   const [printerDraft, setPrinterDraft] = useState<ReceiptPrinterConfig>(receiptPrinterConfig);
   const [printerHardwareBusy, setPrinterHardwareBusy] = useState<boolean>(false);
   const [savingPrinterConfig, setSavingPrinterConfig] = useState<boolean>(false);
+  const [showNetworkBridgeGuide, setShowNetworkBridgeGuide] = useState<boolean>(false);
+  const [networkErrorHint, setNetworkErrorHint] = useState<string>('');
 
   useEffect(() => {
     setPrinterDraft(receiptPrinterConfig);
@@ -2680,7 +2688,7 @@ export const ManagerScreen: React.FC = () => {
                             ? 'Dit apparaat'
                             : 'Printopdrachten gaan automatisch naar dit apparaat'
                         }`
-                      : 'Koppel op één kassa via USB-Serieel; andere kassa’s sturen bonnen dan automatisch daarheen.'}
+                      : 'Koppel op één kassa via Netwerk IP (poort 9100) of USB-Serieel; andere kassa’s printen dan automatisch via dit apparaat.'}
                   </div>
                 </div>
               </div>
@@ -2713,7 +2721,9 @@ export const ManagerScreen: React.FC = () => {
                     ? `Lokaal verbonden: ${printerConnectionInfo.deviceName}`
                     : localPrinterHardware?.hasPairedSerial
                     ? `Gekoppelde USB-Serieel poort klaar (${localPrinterHardware.pairedSerialLabel || 'Poort'})`
-                    : 'Dit apparaat heeft nog geen actieve USB-Serieel printer'}
+                    : printerDraft.networkHost
+                    ? `Netwerkprinter ingesteld (${printerDraft.networkHost}:${printerDraft.networkPort || 9100}) — nog niet verbonden`
+                    : 'Dit apparaat heeft nog geen actieve netwerk- of USB-printer'}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2849,6 +2859,242 @@ export const ManagerScreen: React.FC = () => {
               </div>
             </div>
 
+            {/* Netwerk LAN Bonprinter (Raw TCP Poort 9100 + Lokale Bridge) */}
+            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-cyan-500/25 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-cyan-400" />
+                  <div>
+                    <div className="font-black text-white text-xs">
+                      Netwerk Bonprinter (LAN IP · Poort 9100)
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Voor Wi-Fi / LAN thermische printers (zoals 192.168.192.168 op poort 9100)
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      localPrinterHardware?.networkBridgeOnline
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {localPrinterHardware?.networkBridgeOnline
+                      ? 'Lokale Bridge actief (127.0.0.1:9109)'
+                      : 'Lokale Bridge uit'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNetworkBridgeGuide((prev) => !prev)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-bold text-[10px] flex items-center gap-1"
+                  >
+                    <Terminal className="w-3 h-3" />
+                    <span>{showNetworkBridgeGuide ? 'Verberg Bridge Hulp' : 'Terminal Bridge'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                <div className="sm:col-span-5 space-y-1">
+                  <label className="text-[10px] font-bold text-slate-400">Printer IP-adres</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={printerDraft.networkHost || ''}
+                      onChange={(e) => {
+                        setNetworkErrorHint('');
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          networkHost: e.target.value,
+                          connectionType: 'network',
+                        }));
+                      }}
+                      placeholder="192.168.192.168"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-xs"
+                    />
+                    {!printerDraft.networkHost && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrinterDraft((prev) => ({
+                            ...prev,
+                            networkHost: '192.168.192.168',
+                            networkPort: prev.networkPort || 9100,
+                            connectionType: 'network',
+                          }))
+                        }
+                        className="shrink-0 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-mono text-[10px] font-bold"
+                        title="Vul 192.168.192.168 in"
+                      >
+                        192.168.192.168
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-[10px] font-bold text-slate-400">TCP Poort</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={printerDraft.networkPort || 9100}
+                    onChange={(e) =>
+                      setPrinterDraft((prev) => ({
+                        ...prev,
+                        networkPort: Math.max(1, Math.min(65535, Number(e.target.value) || 9100)),
+                      }))
+                    }
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white font-mono text-xs"
+                  />
+                </div>
+
+                <div className="sm:col-span-3 space-y-1">
+                  <label className="text-[10px] font-bold text-slate-400">Bridge URL (optioneel)</label>
+                  <input
+                    type="text"
+                    value={printerDraft.networkBridgeUrl || 'http://127.0.0.1:9109'}
+                    onChange={(e) =>
+                      setPrinterDraft((prev) => ({ ...prev, networkBridgeUrl: e.target.value }))
+                    }
+                    placeholder="http://127.0.0.1:9109"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-slate-300 font-mono text-[11px]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <button
+                    type="button"
+                    disabled={printerHardwareBusy}
+                    onClick={async () => {
+                      const target = parseNetworkTarget(
+                        printerDraft.networkHost || '192.168.192.168',
+                        printerDraft.networkPort || 9100
+                      );
+                      if (!target.host) {
+                        showToast('Vul eerst een geldig IP-adres in.', 'warning');
+                        return;
+                      }
+                      setPrinterHardwareBusy(true);
+                      setNetworkErrorHint('');
+                      try {
+                        const info = await receiptPrinter.connectNetwork(
+                          target.host,
+                          target.port,
+                          printerDraft.networkBridgeUrl || 'http://127.0.0.1:9109'
+                        );
+                        const nextCfg: ReceiptPrinterConfig = {
+                          ...printerDraft,
+                          connectionType: 'network',
+                          networkHost: target.host,
+                          networkPort: target.port,
+                        };
+                        setPrinterDraft(nextCfg);
+                        await updateReceiptPrinterConfig(nextCfg);
+                        await scanAndSyncPrinterHost(false);
+                        showToast(`Verbonden met ${info.deviceName}!`, 'success');
+                      } catch (e: any) {
+                        const msg = e?.message || `Kan ${target.host}:${target.port} niet bereiken.`;
+                        setNetworkErrorHint(msg);
+                        setShowNetworkBridgeGuide(true);
+                        showToast(msg, 'error');
+                      } finally {
+                        setPrinterHardwareBusy(false);
+                      }
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow flex items-center justify-center gap-1"
+                  >
+                    <Wifi className="w-3.5 h-3.5" />
+                    <span>Verbind IP</span>
+                  </button>
+                </div>
+              </div>
+
+              {networkErrorHint && (
+                <div className="p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-[11px] flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                  <span>{networkErrorHint}</span>
+                </div>
+              )}
+
+              {(showNetworkBridgeGuide || (!localPrinterHardware?.networkBridgeOnline && !printerConnectionInfo.connected)) && (
+                <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2 text-[11px]">
+                  <div className="text-slate-300 leading-relaxed">
+                    <span className="font-black text-cyan-300">Waarom ziet de cloud-website {printerDraft.networkHost || '192.168.192.168'} niet direct?</span>{' '}
+                    Een website op internet mag uit veiligheid geen directe TCP-verbinding naar een privé LAN-IP openen en draait niet op jouw Wi-Fi. Start op je Linux/Ubuntu-laptop (waarmee <code className="text-amber-300">nc {printerDraft.networkHost || '192.168.192.168'} {printerDraft.networkPort || 9100}</code> al werkt) één keer deze lokale bridge:
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const cmd = getNetworkPrinterBridgeCommand(
+                          printerDraft.networkHost || '192.168.192.168',
+                          printerDraft.networkPort || 9100
+                        );
+                        try {
+                          await navigator.clipboard.writeText(cmd);
+                          showToast('Terminal-commando gekopieerd! Plak in Ubuntu terminal.', 'success');
+                        } catch {
+                          showToast('Kopiëren mislukt; selecteer de tekst hieronder.', 'warning');
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-[11px] flex items-center gap-1.5"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Kopieer Terminal Commando</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const script = getNetworkPrinterBridgeScript(
+                          printerDraft.networkHost || '192.168.192.168',
+                          printerDraft.networkPort || 9100
+                        );
+                        const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'werkpay_printer_bridge.py';
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                        showToast('werkpay_printer_bridge.py gedownload (start met: python3 werkpay_printer_bridge.py)', 'info');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download bridge.py</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          autoConnectNetwork: prev.autoConnectNetwork === false,
+                        }))
+                      }
+                      className={`ml-auto px-2.5 py-1 rounded-lg border text-[10px] font-bold ${
+                        printerDraft.autoConnectNetwork !== false
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      Auto-verbinden IP: {printerDraft.autoConnectNetwork !== false ? 'AAN' : 'UIT'}
+                    </button>
+                  </div>
+                  <pre className="p-2.5 rounded-lg bg-black/70 border border-slate-800 text-[10px] text-emerald-300 font-mono overflow-x-auto max-h-28 select-all">
+                    {getNetworkPrinterBridgeCommand(
+                      printerDraft.networkHost || '192.168.192.168',
+                      printerDraft.networkPort || 9100
+                    )}
+                  </pre>
+                </div>
+              )}
+            </div>
+
             {/* Host Mode & Apparatenlijst */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
               <div className="space-y-1.5">
@@ -2936,7 +3182,7 @@ export const ManagerScreen: React.FC = () => {
                           }`}
                         >
                           {h.connected
-                            ? `Printer (${h.transport?.toUpperCase() || 'OK'})`
+                            ? `Printer (${h.transport === 'network' ? 'LAN IP' : h.transport?.toUpperCase() || 'OK'})`
                             : h.hasPairedSerial
                             ? 'Poort klaar'
                             : 'Geen printer'}
@@ -3213,10 +3459,11 @@ export const ManagerScreen: React.FC = () => {
                   onChange={(e) => setPrinterDraft((prev) => ({ ...prev, connectionType: e.target.value as any }))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-2 text-white font-semibold"
                 >
+                  <option value="network">Netwerk (IP:9100)</option>
                   <option value="serial">USB-Serieel</option>
                   <option value="usb">WebUSB</option>
                   <option value="ble">Bluetooth</option>
-                  <option value="browser">Systeem / LAN</option>
+                  <option value="browser">Systeem / PDF</option>
                 </select>
               </div>
 

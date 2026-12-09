@@ -1,16 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   terminalManager, 
   ARDUINO_SKETCH_CODE, 
   PICO_W_SKETCH_CODE,
-  PICO_W_I2C_NFC_SKETCH_CODE,
-  TerminalCallbacks 
+  PICO_W_I2C_NFC_SKETCH_CODE
 } from '../../services/terminalService';
 import { showToast } from '../../services/appToast';
 import { AudioFX } from '../../services/audio';
 import { useApp } from '../../context/AppContext';
-import { findLoyaltyCustomerByPhoneOrName, findLoyaltyCustomerByNfcUid } from '../../services/loyalty';
+import {
+  findLoyaltyCustomerByPhoneOrName,
+  findLoyaltyCustomerByNfcUid,
+  findLoyaltyCustomerByNfcUidAsync
+} from '../../services/loyalty';
 import { accountMatchesUid } from '../../services/store';
+import { getAllBankAccountsFromFirestore } from '../../services/firestoreSync';
 import {
   FIREBASE_REST_BASE,
   getActiveHardwareTerminalId,
@@ -20,6 +24,8 @@ import {
   HardwareTerminalKeyAction,
   HardwareTerminalState,
   replyToHardwareTerminalBell,
+  setHardwareTerminalIdle,
+  setHardwareTerminalState,
   subscribeHardwareTerminal,
   TERMINAL_KEY_ACTION_OPTIONS,
   triggerHardwareTerminalBell,
@@ -72,10 +78,24 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [simLcdLine2, setSimLcdLine2] = useState<string>('');
   const [simUid, setSimUid] = useState<string>('4129883155049012');
   const [simPin, setSimPin] = useState<string>('');
-  const [simState, setSimState] = useState<'idle' | 'check_card' | 'card_scanned' | 'approved' | 'declined'>('idle');
+  const [simState, setSimState] = useState<'idle' | 'check_card' | 'card_scanned' | 'submitting' | 'approved' | 'declined'>('idle');
   const [simBacklight, setSimBacklight] = useState<boolean>(true);
   const [simTempClearedId, setSimTempClearedId] = useState<string>('');
   const [simLastReceipt, setSimLastReceipt] = useState<string>('');
+  const [simTransientMsg, setSimTransientMsg] = useState<{ line1: string; line2: string; untilMs: number } | null>(null);
+  const simTimeoutRef = useRef<number | null>(null);
+  const lastCloudSigRef = useRef<string>('');
+
+  const clearSimTimeout = () => {
+    if (simTimeoutRef.current !== null) {
+      window.clearTimeout(simTimeoutRef.current);
+      simTimeoutRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearSimTimeout();
+  }, []);
 
   const currentSketchCode = selectedBoard === 'pico_w' 
     ? (nfcMode === 'i2c' ? PICO_W_I2C_NFC_SKETCH_CODE : PICO_W_SKETCH_CODE)
@@ -85,7 +105,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     : 'WerkPay_DIY_Terminal.ino';
 
   useEffect(() => {
-    const callbacks: TerminalCallbacks = {
+    const unsubscribe = terminalManager.subscribe({
       onStatusChange: (status) => {
         setTerminalStatus(status);
         setIsConnected(terminalManager.getIsConnected());
@@ -93,13 +113,15 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       onLog: (msg) => {
         setLogs(prev => [msg, ...prev.slice(0, 40)]);
       },
-      onPaymentData: (data) => {
-        if (onSimulateCardScan) {
-          onSimulateCardScan(data.uid, data.pin);
-        }
-      }
-    };
-    terminalManager.setCallbacks(callbacks);
+      ...(onSimulateCardScan
+        ? {
+            onPaymentData: (data) => {
+              onSimulateCardScan(data.uid, data.pin);
+            }
+          }
+        : {})
+    });
+    return unsubscribe;
   }, [onSimulateCardScan]);
 
   useEffect(() => {
@@ -124,7 +146,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [simNowMs, setSimNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    const id = window.setInterval(() => setSimNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => setSimNowMs(Date.now()), 500);
     return () => window.clearInterval(id);
   }, []);
 
@@ -133,7 +155,92 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   }, [effectiveCfg.backlightEnabled]);
 
   useEffect(() => {
+    const st = liveTerminalState?.status || 'IDLE';
+    const sig = `${st}:${liveTerminalState?.amount ?? ''}:${liveTerminalState?.orderNo ?? ''}:${liveTerminalState?.reason || ''}:${liveTerminalState?.updatedAt || ''}`;
+    if (lastCloudSigRef.current === sig) return;
+    lastCloudSigRef.current = sig;
+
+    if (st === 'PAY' || st === 'LINK' || st === 'APPROVED' || st === 'DECLINED' || st === 'CHECK_RESULT') {
+      clearSimTimeout();
+      setSimTransientMsg(null);
+      setSimPin('');
+      setSimState('idle');
+    } else if (st === 'IDLE') {
+      setSimPin('');
+      setSimState((prev) => (prev === 'check_card' ? prev : 'idle'));
+    }
+  }, [
+    liveTerminalState?.status,
+    liveTerminalState?.amount,
+    liveTerminalState?.orderNo,
+    liveTerminalState?.reason,
+    liveTerminalState?.updatedAt,
+  ]);
+
+  useEffect(() => {
     if (simState !== 'idle') return;
+
+    const now = Date.now();
+    if (simTransientMsg && now < simTransientMsg.untilMs) {
+      setSimLcdLine1(simTransientMsg.line1.slice(0, 16));
+      setSimLcdLine2(simTransientMsg.line2.slice(0, 16));
+      return;
+    }
+    if (simTransientMsg && now >= simTransientMsg.untilMs) {
+      setSimTransientMsg(null);
+    }
+
+    const cloudStatus = liveTerminalState?.status;
+    if (cloudStatus === 'PAY') {
+      const amtStr = Number(liveTerminalState?.amount || 0).toFixed(2);
+      const ordStr = String(liveTerminalState?.orderNo || '');
+      const l1 = (effectiveCfg.statusTexts.payCard.line1 || 'Te betalen: E{bedrag}')
+        .replace(/\{bedrag\}/g, amtStr)
+        .replace(/\{order\}/g, ordStr);
+      const l2 = (effectiveCfg.statusTexts.payCard.line2 || 'Houd pas  #{order}')
+        .replace(/\{bedrag\}/g, amtStr)
+        .replace(/\{order\}/g, ordStr);
+      setSimLcdLine1(l1.slice(0, 16));
+      setSimLcdLine2(l2.slice(0, 16));
+      return;
+    }
+
+    if (cloudStatus === 'LINK') {
+      const nameStr = (liveTerminalState?.username || 'Klant').trim();
+      const l1 = (effectiveCfg.statusTexts.link.line1 || 'Pas Koppelen:').replace(/\{naam\}/g, nameStr);
+      const l2 = (effectiveCfg.statusTexts.link.line2 || '{naam}').replace(/\{naam\}/g, nameStr);
+      setSimLcdLine1(l1.slice(0, 16));
+      setSimLcdLine2(l2.slice(0, 16));
+      return;
+    }
+
+    if (cloudStatus === 'APPROVED') {
+      const amtStr = Number(liveTerminalState?.amount || 0).toFixed(2);
+      const l1 = (effectiveCfg.statusTexts.approved.line1 || 'Betaald! Bedankt').replace(/\{bedrag\}/g, amtStr);
+      const l2 = (effectiveCfg.statusTexts.approved.line2 || (liveTerminalState?.reason || 'Betaling OK')).replace(/\{bedrag\}/g, amtStr);
+      setSimLcdLine1(l1.slice(0, 16));
+      setSimLcdLine2(l2.slice(0, 16));
+      return;
+    }
+
+    if (cloudStatus === 'DECLINED') {
+      const reasonStr = (liveTerminalState?.reason || 'Geweigerd').trim();
+      const l1 = (effectiveCfg.statusTexts.declined.line1 || 'Geweigerd!').replace(/\{reden\}/g, reasonStr);
+      const l2 = (effectiveCfg.statusTexts.declined.line2 || '{reden}').replace(/\{reden\}/g, reasonStr);
+      setSimLcdLine1(l1.slice(0, 16));
+      setSimLcdLine2(l2.slice(0, 16));
+      return;
+    }
+
+    if (cloudStatus === 'CHECK_RESULT') {
+      const tierStr = String(liveTerminalState?.reason || '').replace(/^OK\|/, '') || 'Brons';
+      const l1 = `${liveTerminalState?.username || 'WerkPay'} [${tierStr}]`.slice(0, 16);
+      const l2 = `EUR ${Number(liveTerminalState?.amount || 0).toFixed(2)} ${Number(liveTerminalState?.orderNo || 0)}C`.slice(0, 16);
+      setSimLcdLine1(l1);
+      setSimLcdLine2(l2);
+      return;
+    }
+
     const bellTiming = getTimedMessageRemainingSec(
       liveTerminalState?.bellReplyId,
       liveTerminalState?.bellReplyDurationSec ?? 8,
@@ -175,12 +282,19 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   }, [
     simState,
     simNowMs,
+    simTransientMsg,
+    liveTerminalState?.status,
+    liveTerminalState?.amount,
+    liveTerminalState?.orderNo,
+    liveTerminalState?.username,
+    liveTerminalState?.reason,
     effectiveCfg.customLine1,
     effectiveCfg.customLine2,
     effectiveCfg.tempMsgId,
     effectiveCfg.tempLine1,
     effectiveCfg.tempLine2,
     effectiveCfg.tempDurationSec,
+    effectiveCfg.statusTexts,
     liveTerminalState?.bellReplyId,
     liveTerminalState?.bellReplyLine1,
     liveTerminalState?.bellReplyLine2,
@@ -286,84 +400,111 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const normalizeSimUid = (val: string) => val.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 
   const restoreSimIdleScreen = () => {
+    clearSimTimeout();
+    setSimTransientMsg(null);
     setSimState('idle');
-    const now = Date.now();
-    const bellTiming = getTimedMessageRemainingSec(
-      liveTerminalState?.bellReplyId,
-      liveTerminalState?.bellReplyDurationSec ?? 8,
-      now
-    );
-    if (
-      bellTiming.active &&
-      liveTerminalState?.bellReplyId !== simTempClearedId &&
-      (liveTerminalState?.bellReplyLine1 || liveTerminalState?.bellReplyLine2)
-    ) {
-      setSimLcdLine1((liveTerminalState?.bellReplyLine1 || '').slice(0, 16));
-      setSimLcdLine2((liveTerminalState?.bellReplyLine2 || '').slice(0, 16));
-      return;
-    }
+  };
 
-    const tempTiming = getTimedMessageRemainingSec(
-      effectiveCfg.tempMsgId,
-      effectiveCfg.tempDurationSec,
-      now
-    );
-    const hasTemp = Boolean(
-      tempTiming.active &&
-      effectiveCfg.tempMsgId !== simTempClearedId &&
-      (effectiveCfg.tempLine1 || effectiveCfg.tempLine2)
-    );
-    if (hasTemp) {
-      setSimLcdLine1(effectiveCfg.tempLine1.slice(0, 16));
-      setSimLcdLine2(effectiveCfg.tempLine2.slice(0, 16));
-    } else if (effectiveCfg.customLine1 || effectiveCfg.customLine2) {
-      setSimLcdLine1(effectiveCfg.customLine1.slice(0, 16));
-      setSimLcdLine2(effectiveCfg.customLine2.slice(0, 16));
-    } else {
-      setSimLcdLine1('WerkPay Terminal');
-      setSimLcdLine2('B=Saldo/PasCheck');
-    }
+  const showSimTransient = (line1: string, line2: string, durationMs = 2400) => {
+    clearSimTimeout();
+    const clean1 = String(line1 || '').slice(0, 16);
+    const clean2 = String(line2 || '').slice(0, 16);
+    setSimState('idle');
+    setSimTransientMsg({ line1: clean1, line2: clean2, untilMs: Date.now() + durationMs });
+    setSimLcdLine1(clean1);
+    setSimLcdLine2(clean2);
+    simTimeoutRef.current = window.setTimeout(() => {
+      setSimTransientMsg(null);
+    }, durationMs);
   };
 
   const handleSimTapCard = async () => {
     if (!effectiveCfg.nfcEnabled) {
-      setSimLcdLine1('NFC Uitgeschak.');
-      setSimLcdLine2('Zet aan in web');
-      setTimeout(restoreSimIdleScreen, 1800);
+      showSimTransient('NFC Uitgeschak.', 'Zet aan in web', 2000);
+      return;
+    }
+
+    const cleanUid = normalizeSimUid(simUid) || simUid.trim();
+    if (!cleanUid) {
+      showSimTransient('Geen Pas UID!', 'Vul UID in rechts', 2000);
       return;
     }
 
     if (simState === 'check_card') {
-      const cleanUid = normalizeSimUid(simUid);
-      const match = bankAccounts.find((acc) => accountMatchesUid(acc, cleanUid));
+      clearSimTimeout();
+      setSimState('submitting');
       setSimLcdLine1('Pas checken...');
       setSimLcdLine2('Even geduld...');
+
+      let match = bankAccounts.find((acc) => accountMatchesUid(acc, cleanUid));
       if (!match) {
-        setTimeout(() => {
-          setSimState('declined');
-          setSimLcdLine1((effectiveCfg.statusTexts.declined.line1 || 'Geweigerd!').slice(0, 16));
-          setSimLcdLine2((effectiveCfg.statusTexts.declined.line2 || 'Pas onbekend!').replace(/\{reden\}/g, 'Pas onbekend!').slice(0, 16));
-          setTimeout(restoreSimIdleScreen, 2600);
-        }, 450);
+        try {
+          const dbAccs = await getAllBankAccountsFromFirestore();
+          match = dbAccs.find((acc) => accountMatchesUid(acc, cleanUid));
+        } catch {}
+      }
+
+      if (!match) {
+        const loyaltyOnly =
+          findLoyaltyCustomerByNfcUid(cleanUid) ||
+          (await findLoyaltyCustomerByNfcUidAsync(cleanUid).catch(() => null));
+        if (loyaltyOnly) {
+          const line1 = `${loyaltyOnly.name} [${loyaltyOnly.tier}]`.slice(0, 16);
+          const line2 = `EUR 0.00 ${loyaltyOnly.coins ?? 0}C`.slice(0, 16);
+          showSimTransient(line1, line2, 4200);
+          return;
+        }
+        showSimTransient(
+          effectiveCfg.statusTexts.declined.line1 || 'Geweigerd!',
+          (effectiveCfg.statusTexts.declined.line2 || 'Pas onbekend!').replace(/\{reden\}/g, 'Pas onbekend!'),
+          2800
+        );
         return;
       }
+
       const loyalty =
         findLoyaltyCustomerByNfcUid(cleanUid) ||
         findLoyaltyCustomerByPhoneOrName(match.account_holder) ||
         findLoyaltyCustomerByPhoneOrName(match.username);
       const coins = loyalty?.coins ?? 0;
       const tier = loyalty?.tier ?? (match.is_admin ? 'VIP' : 'Brons');
+      const bal = match.is_admin ? 99999 : Number(match.balance || 0);
       const line1 = `${match.account_holder} [${tier}]`.slice(0, 16);
-      const line2 = `EUR ${Number(match.balance || 0).toFixed(2)} ${coins}C`.slice(0, 16);
-      setTimeout(() => {
-        setSimState('approved');
-        setSimLcdLine1(line1);
-        setSimLcdLine2(line2);
-        setTimeout(restoreSimIdleScreen, 4200);
-      }, 450);
+      const line2 = `EUR ${bal.toFixed(2)} ${coins}C`.slice(0, 16);
+      showSimTransient(line1, line2, 4200);
       return;
     }
 
+    // Cloud LINK mode (LinkCardModal, LoyaltyNfcModal, PicoCardLoginPanel login, SumUp Refund)
+    if (activeTerminalId && liveTerminalState?.status === 'LINK') {
+      clearSimTimeout();
+      setSimTransientMsg(null);
+      setSimState('submitting');
+      setSimLcdLine1('Pas gelezen!');
+      setSimLcdLine2('Verwerken...');
+      try {
+        await setHardwareTerminalState(
+          {
+            status: 'CARD_SCANNED',
+            username: liveTerminalState.username || '',
+            amount: 0,
+            orderNo: 0,
+            scannedUid: cleanUid,
+            enteredPin: '',
+            reason: liveTerminalState.reason || '',
+            updatedAt: new Date().toISOString(),
+          },
+          activeTerminalId
+        );
+        showSimTransient('Pas gescand!', cleanUid, 2200);
+      } catch {
+        showSimTransient('Fout bij scan', 'Probeer opnieuw', 2000);
+      }
+      return;
+    }
+
+    clearSimTimeout();
+    setSimTransientMsg(null);
     setSimState('card_scanned');
     setSimLcdLine1((effectiveCfg.statusTexts.payPin.line1 || '#OK *Wis  A=Stop').slice(0, 16));
     setSimLcdLine2((effectiveCfg.statusTexts.payPin.line2 || 'PIN: ').slice(0, 10));
@@ -371,35 +512,71 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   };
 
   const submitSimPin = () => {
-    if (simPin.length >= 4) {
-      setSimLcdLine1('Controleren...');
-      setSimLcdLine2('Even geduld...');
-      setTimeout(() => {
-        setSimState('approved');
-        setSimLastReceipt(`Bon #SIM-${String(Date.now()).slice(-4)}`);
-        const app1 = (effectiveCfg.statusTexts.approved.line1 || 'Betaald! Bedankt').replace(/\{bedrag\}/g, '0.00');
-        const app2 = (effectiveCfg.statusTexts.approved.line2 || 'Betaling OK').replace(/\{bedrag\}/g, '0.00');
-        setSimLcdLine1(app1.slice(0, 16));
-        setSimLcdLine2(app2.slice(0, 16));
-        if (onSimulateCardScan) {
-          onSimulateCardScan(simUid, simPin);
-        }
-        setTimeout(() => {
-          setSimPin('');
-          restoreSimIdleScreen();
-        }, 2500);
-      }, 1000);
+    if (simPin.length < 4) {
+      showSimTransient('Pincode te kort', 'Min. 4 cijfers', 1600);
+      return;
     }
+    const cleanUid = normalizeSimUid(simUid) || simUid.trim();
+    const entered = simPin;
+    clearSimTimeout();
+    setSimTransientMsg(null);
+    setSimState('submitting');
+    setSimLcdLine1('Controleren...');
+    setSimLcdLine2('Even geduld...');
+
+    simTimeoutRef.current = window.setTimeout(async () => {
+      if (onSimulateCardScan) {
+        setSimPin('');
+        setSimState('idle');
+        await Promise.resolve(onSimulateCardScan(cleanUid, entered));
+        return;
+      }
+
+      if (activeTerminalId && liveTerminalState?.status === 'PAY') {
+        try {
+          await setHardwareTerminalState(
+            {
+              status: 'SUBMITTED',
+              username: liveTerminalState.username || '',
+              amount: Number(liveTerminalState.amount || 0),
+              orderNo: Number(liveTerminalState.orderNo || 0),
+              scannedUid: cleanUid,
+              enteredPin: entered,
+              reason: liveTerminalState.reason || '',
+              updatedAt: new Date().toISOString(),
+            },
+            activeTerminalId
+          );
+          setSimLastReceipt(`Bon #SIM-${String(liveTerminalState.orderNo || Date.now()).slice(-4)}`);
+          setSimPin('');
+          setSimState('idle');
+        } catch {
+          setSimPin('');
+          showSimTransient('Cloud Fout', 'Probeer opnieuw', 2200);
+        }
+        return;
+      }
+
+      setSimLastReceipt(`Bon #SIM-${String(Date.now()).slice(-4)}`);
+      setSimPin('');
+      const app1 = (effectiveCfg.statusTexts.approved.line1 || 'Betaald! Bedankt').replace(/\{bedrag\}/g, '0.00');
+      const app2 = (effectiveCfg.statusTexts.approved.line2 || 'Betaling OK').replace(/\{bedrag\}/g, '0.00');
+      showSimTransient(app1, app2, 2500);
+    }, 550);
   };
 
   const executeSimCustomKeyAction = (action: HardwareTerminalKeyAction) => {
     if (action === 'none') return;
     if (action === 'cancel') {
-      if (simState !== 'idle') {
-        setSimLcdLine1('Geannuleerd!');
-        setSimLcdLine2('Terug naar start');
+      const isCloudActive =
+        Boolean(activeTerminalId) &&
+        (liveTerminalState?.status === 'PAY' || liveTerminalState?.status === 'LINK');
+      if (isCloudActive && activeTerminalId) {
+        setHardwareTerminalIdle(activeTerminalId).catch(() => {});
+      }
+      if (simState !== 'idle' || isCloudActive) {
         setSimPin('');
-        setTimeout(restoreSimIdleScreen, 1000);
+        showSimTransient('Geannuleerd!', 'Terug naar start', 1200);
       }
       return;
     }
@@ -423,21 +600,27 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       return;
     }
     if (action === 'balance_check') {
+      clearSimTimeout();
+      setSimTransientMsg(null);
       setSimState('check_card');
       setSimLcdLine1((effectiveCfg.statusTexts.check.line1 || 'Scan pas: Saldo').slice(0, 16));
       setSimLcdLine2((effectiveCfg.statusTexts.check.line2 || 'Houd pas  A=Stop').slice(0, 16));
       return;
     }
     if (action === 'receipt') {
-      setSimLcdLine1(simLastReceipt ? 'Laatste Bon:' : 'Geen recente bon');
-      setSimLcdLine2(simLastReceipt || 'Nog niet betaald');
-      setTimeout(restoreSimIdleScreen, 2400);
+      showSimTransient(
+        simLastReceipt ? 'Laatste Bon:' : 'Geen recente bon',
+        simLastReceipt || 'Nog niet betaald',
+        2400
+      );
       return;
     }
     if (action === 'wifi_info') {
-      setSimLcdLine1(`ID: ${activeTerminalId || 'SIM'}`.slice(0, 16));
-      setSimLcdLine2((liveTerminalState?.picoIp || 'Browser Sim v3.7').slice(0, 16));
-      setTimeout(restoreSimIdleScreen, 3200);
+      showSimTransient(
+        `ID: ${activeTerminalId || 'SIM'}`,
+        liveTerminalState?.picoIp || 'Browser Sim v3.7',
+        3200
+      );
       return;
     }
     if (action === 'backlight') {
@@ -457,9 +640,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
           replyToHardwareTerminalBell(activeTerminalId, 'Geen medewerker', 'beschikbaar!', 8).catch(() => {});
         }
         if (simState === 'idle') {
-          setSimLcdLine1('Geen medewerker');
-          setSimLcdLine2('beschikbaar!');
-          setTimeout(restoreSimIdleScreen, 4000);
+          showSimTransient('Geen medewerker', 'beschikbaar!', 4000);
         }
         return;
       }
@@ -467,27 +648,25 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
         triggerHardwareTerminalBell(activeTerminalId).catch(() => {});
       }
       if (simState === 'idle') {
-        setSimLcdLine1('Balie Bel!');
-        setSimLcdLine2('Hulp onderweg...');
-        setTimeout(restoreSimIdleScreen, 2200);
+        showSimTransient('Balie Bel!', 'Hulp onderweg...', 2200);
       } else {
         showToast('Balie Bel signaal verstuurd naar kassa!', 'info');
       }
       return;
     }
     if (action === 'custom_msg') {
-      setSimLcdLine1((effectiveCfg.customLine1 || 'Welkom bij').slice(0, 16));
-      setSimLcdLine2((effectiveCfg.customLine2 || 'WerkPay POS!').slice(0, 16));
-      setTimeout(restoreSimIdleScreen, 3000);
+      showSimTransient(
+        effectiveCfg.customLine1 || 'Welkom bij',
+        effectiveCfg.customLine2 || 'WerkPay POS!',
+        3000
+      );
       return;
     }
   };
 
   const handleSimKeyPress = (char: string) => {
     if (!effectiveCfg.keypadEnabled) {
-      setSimLcdLine1('Keypad Geblok.');
-      setSimLcdLine2('Zet aan in web');
-      setTimeout(restoreSimIdleScreen, 1500);
+      showSimTransient('Keypad Geblok.', 'Zet aan in web', 1800);
       return;
     }
 
@@ -1287,7 +1466,22 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                 <div className="bg-gradient-to-b from-slate-900 to-slate-950 border border-slate-700 p-5 rounded-3xl shadow-2xl space-y-4 max-w-sm mx-auto w-full">
                   <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                     <span className="text-xs font-black text-cyan-400 tracking-wider">WERKPAY TERMINAL</span>
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <div className="flex items-center gap-2">
+                      {activeTerminalId && (
+                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border font-bold ${
+                          liveTerminalState?.status === 'PAY'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse'
+                            : liveTerminalState?.status === 'LINK'
+                            ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse'
+                            : 'bg-slate-800 text-slate-300 border-slate-700'
+                        }`}>
+                          {liveTerminalState?.status === 'PAY'
+                            ? `PAY €${Number(liveTerminalState.amount || 0).toFixed(2)}`
+                            : liveTerminalState?.status || 'IDLE'}
+                        </span>
+                      )}
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    </div>
                   </div>
 
                   {/* 16x2 I2C LCD Emulatie */}
@@ -1329,7 +1523,9 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                       {!effectiveCfg.nfcEnabled
                         ? 'NFC Uitgeschakeld'
                         : simState === 'card_scanned'
-                        ? '✓ Pas Aangeboden'
+                        ? '✓ Pas Aangeboden (Toets PIN + #)'
+                        : liveTerminalState?.status === 'LINK'
+                        ? 'Houd Pas Hier (Scan voor Koppelen/Login)'
                         : 'Houd Pas Hier (Klik om te scannen)'}
                     </span>
                     <span className="text-[10px] text-slate-400 font-mono">UID: {simUid}</span>

@@ -66,6 +66,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
   const [status, setStatus] = useState<string>('Terminal klaarmaken via Firebase Cloud...');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [notFoundError, setNotFoundError] = useState<boolean>(false);
+  const [offlineError, setOfflineError] = useState<boolean>(false);
   const [retryTrigger, setRetryTrigger] = useState<number>(0);
   const [forceCreateTrigger, setForceCreateTrigger] = useState<boolean>(false);
   const [linkType, setLinkType] = useState<'primary' | 'extra'>('primary');
@@ -239,6 +240,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
     const startScan = async () => {
       setSaveError(null);
       setNotFoundError(false);
+      setOfflineError(false);
 
       if (!currentTerminal) {
         setStatus('Geen Pico W pinapparaat ingesteld — scan met een USB NFC-lezer of vul handmatig een UID in.');
@@ -256,7 +258,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
           label,
           claimTokenRef.current,
           currentTerminal,
-          { requireExisting: !forceCreateTrigger }
+          { requireExisting: !forceCreateTrigger, allowOffline: forceCreateTrigger }
         );
         if (!active) return;
 
@@ -264,6 +266,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
           unregisterInTabClaimToken(claimTokenRef.current);
           if (claimRes.notFound || claimRes.offline) {
             setNotFoundError(Boolean(claimRes.notFound));
+            setOfflineError(Boolean(claimRes.offline));
             setSaveError(
               claimRes.busyMessage ||
                 (claimRes.offline
@@ -435,6 +438,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
                   lockAcquiredRef.current = false;
                   releaseHardwareTerminalIfOwned(claimTokenRef.current, terminalIdRef.current).catch(() => {});
                 }
+                setForceCreateTrigger(false);
                 setTerminalId(next);
               }}
             />
@@ -494,7 +498,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
               )}
               <span className="leading-relaxed">{saveError || status}</span>
 
-              {saveError && notFoundError && (
+              {saveError && (notFoundError || offlineError) && (
                 <div className="flex flex-wrap gap-2 justify-center font-sans">
                   <button
                     type="button"
@@ -513,7 +517,7 @@ export const LoyaltyNfcModal: React.FC<LoyaltyNfcModalProps> = ({
                 </div>
               )}
 
-              {saveError && !notFoundError && (saveError.toLowerCase().includes('bezig') || saveError.toLowerCase().includes('bezet')) && (
+              {saveError && !notFoundError && !offlineError && (saveError.toLowerCase().includes('bezig') || saveError.toLowerCase().includes('bezet')) && (
                 <button
                   type="button"
                   onClick={async () => {

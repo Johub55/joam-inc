@@ -285,7 +285,7 @@ export interface CashPaymentRequest {
 
 export type ReceiptSizeType = '44mm' | '58mm' | '76mm' | '80mm' | 'a4';
 export type ReceiptPrintMode = 'ask' | 'auto_escpos' | 'browser';
-export type ReceiptConnectionType = 'browser' | 'serial' | 'usb' | 'ble';
+export type ReceiptConnectionType = 'browser' | 'serial' | 'usb' | 'ble' | 'network';
 export type ReceiptStyleType = 'ultra_compact' | 'compact' | 'normal';
 export type ReceiptAccountFilterMode = 'all' | 'only_selected' | 'except_selected';
 export type ReceiptHostMode = 'auto' | 'specific' | 'local_only';
@@ -295,6 +295,10 @@ export interface ReceiptPrinterConfig {
   receiptStyle: ReceiptStyleType;
   printMode: ReceiptPrintMode;
   connectionType: ReceiptConnectionType;
+  networkHost?: string;
+  networkPort?: number;
+  networkBridgeUrl?: string;
+  autoConnectNetwork?: boolean;
   baudRate: number;
   serialDataBits: 7 | 8;
   serialFlowControl: 'none' | 'hardware';
@@ -333,7 +337,7 @@ export interface PrinterHostInfo {
   hasPairedSerial: boolean;
   hasPairedUsb: boolean;
   supportsWebSerial: boolean;
-  transport: 'serial' | 'usb' | 'ble' | null;
+  transport: 'serial' | 'usb' | 'ble' | 'network' | null;
   printerName: string;
   lastSeen: string;
 }

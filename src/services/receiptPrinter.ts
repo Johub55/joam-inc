@@ -108,6 +108,10 @@ export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   receiptStyle: 'compact',
   printMode: 'auto_escpos',
   connectionType: 'serial',
+  networkHost: '',
+  networkPort: 9100,
+  networkBridgeUrl: 'http://127.0.0.1:9109',
+  autoConnectNetwork: true,
   baudRate: 9600,
   serialDataBits: 8,
   serialFlowControl: 'none',
@@ -136,6 +140,32 @@ export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   allowedPaymentMethods: ['workpay', 'cash', 'giftcard'],
 };
 
+export function parseNetworkTarget(
+  rawHost?: string,
+  rawPort?: number | string
+): { host: string; port: number } {
+  let host = String(rawHost || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .trim();
+  let port = Number(rawPort);
+  const colonIdx = host.lastIndexOf(':');
+  if (colonIdx > 0 && /^\d+$/.test(host.slice(colonIdx + 1))) {
+    if (!Number.isFinite(port) || port <= 0) {
+      port = Number(host.slice(colonIdx + 1));
+    }
+    host = host.slice(0, colonIdx);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    port = 9100;
+  }
+  return {
+    host: host.slice(0, 128),
+    port,
+  };
+}
+
 export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
   const src = raw && typeof raw === 'object' ? raw : {};
   const receiptSize: ReceiptSizeId =
@@ -154,9 +184,13 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
     src.connectionType === 'serial' ||
     src.connectionType === 'usb' ||
     src.connectionType === 'ble' ||
+    src.connectionType === 'network' ||
     src.connectionType === 'browser'
       ? src.connectionType
       : DEFAULT_RECEIPT_PRINTER_CONFIG.connectionType;
+  const parsedNet = parseNetworkTarget(src.networkHost, src.networkPort);
+  const rawBridge = typeof src.networkBridgeUrl === 'string' ? src.networkBridgeUrl.trim().replace(/\/+$/, '') : '';
+  const networkBridgeUrl = rawBridge ? rawBridge.slice(0, 160) : 'http://127.0.0.1:9109';
   const rawBaud = Number(src.baudRate);
   const baudRate = [9600, 19200, 38400, 57600, 115200].includes(rawBaud) ? rawBaud : 9600;
   const serialDataBits: 7 | 8 = Number(src.serialDataBits) === 7 ? 7 : 8;
@@ -201,6 +235,10 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
     receiptStyle,
     printMode,
     connectionType,
+    networkHost: parsedNet.host,
+    networkPort: parsedNet.port,
+    networkBridgeUrl,
+    autoConnectNetwork: src.autoConnectNetwork !== undefined ? Boolean(src.autoConnectNetwork) : true,
     baudRate,
     serialDataBits,
     serialFlowControl,
@@ -646,7 +684,7 @@ export function buildEscPosTestPageBytes(
   return b.toUint8Array();
 }
 
-export type ThermalTransportType = 'serial' | 'usb' | 'ble' | null;
+export type ThermalTransportType = 'serial' | 'usb' | 'ble' | 'network' | null;
 
 export interface ThermalPrinterConnectionInfo {
   connected: boolean;
@@ -667,9 +705,93 @@ export interface LocalHardwareScanResult {
   hasPairedSerial: boolean;
   hasPairedUsb: boolean;
   pairedSerialLabel: string;
+  networkBridgeOnline?: boolean;
+  networkTarget?: string;
   connected: boolean;
   transport: ThermalTransportType;
   deviceName: string;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export function getNetworkPrinterBridgeScript(
+  defaultHost: string = '192.168.192.168',
+  defaultPort: number = 9100
+): string {
+  const parsed = parseNetworkTarget(defaultHost || '192.168.192.168', defaultPort);
+  const safeHost = parsed.host || '192.168.192.168';
+  const safePort = parsed.port || 9100;
+  return [
+    '#!/usr/bin/env python3',
+    'import base64, json, socket',
+    'from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer',
+    '',
+    `DEFAULT_HOST = ${JSON.stringify(safeHost)}`,
+    `DEFAULT_PORT = ${safePort}`,
+    'BRIDGE_PORT = 9109',
+    '',
+    'class Handler(BaseHTTPRequestHandler):',
+    '    def _cors(self):',
+    "        self.send_header('Access-Control-Allow-Origin', '*')",
+    "        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')",
+    "        self.send_header('Access-Control-Allow-Headers', 'Content-Type')",
+    "        self.send_header('Access-Control-Allow-Private-Network', 'true')",
+    '    def _json(self, code, payload):',
+    "        body = json.dumps(payload).encode('utf-8')",
+    '        self.send_response(code)',
+    '        self._cors()',
+    "        self.send_header('Content-Type', 'application/json')",
+    "        self.send_header('Content-Length', str(len(body)))",
+    '        self.end_headers()',
+    '        self.wfile.write(body)',
+    '    def do_OPTIONS(self):',
+    '        self.send_response(204)',
+    '        self._cors()',
+    '        self.end_headers()',
+    '    def do_GET(self):',
+    "        self._json(200, {'ok': True, 'bridge': 'werkpay-escpos', 'defaultHost': DEFAULT_HOST, 'defaultPort': DEFAULT_PORT})",
+    '    def do_POST(self):',
+    "        length = int(self.headers.get('Content-Length') or 0)",
+    "        data = json.loads(self.rfile.read(length) or b'{}')",
+    "        host = str(data.get('host') or DEFAULT_HOST).strip()",
+    "        port = int(data.get('port') or DEFAULT_PORT)",
+    "        if self.path == '/probe':",
+    '            try:',
+    '                with socket.create_connection((host, port), timeout=2.2):',
+    "                    return self._json(200, {'ok': True, 'host': host, 'port': port})",
+    '            except Exception as e:',
+    "                return self._json(200, {'ok': False, 'host': host, 'port': port, 'error': str(e)})",
+    "        if self.path == '/print':",
+    '            try:',
+    "                raw = base64.b64decode(data.get('dataBase64') or '')",
+    '                with socket.create_connection((host, port), timeout=3.5) as s:',
+    '                    s.sendall(raw)',
+    "                return self._json(200, {'ok': True, 'host': host, 'port': port, 'bytesWritten': len(raw)})",
+    '            except Exception as e:',
+    "                return self._json(502, {'ok': False, 'host': host, 'port': port, 'error': str(e)})",
+    "        self._json(404, {'ok': False, 'error': 'Not found'})",
+    '    def log_message(self, fmt, *args):',
+    '        pass',
+    '',
+    "print(f'WerkPay Printer Bridge actief op http://127.0.0.1:{BRIDGE_PORT} -> {DEFAULT_HOST}:{DEFAULT_PORT}', flush=True)",
+    "ThreadingHTTPServer(('127.0.0.1', BRIDGE_PORT), Handler).serve_forever()",
+  ].join('\n');
+}
+
+export function getNetworkPrinterBridgeCommand(
+  defaultHost: string = '192.168.192.168',
+  defaultPort: number = 9100
+): string {
+  const script = getNetworkPrinterBridgeScript(defaultHost, defaultPort);
+  return `python3 - <<'EOF'\n${script}\nEOF`;
 }
 
 const THERMAL_BLE_SERVICES = [
@@ -703,6 +825,13 @@ class ReceiptPrinterManager {
   // Web Bluetooth
   private bleDevice: any = null;
   private bleCharacteristic: any = null;
+
+  // LAN TCP Network Printer (via local Ubuntu/PC bridge or LAN backend server)
+  private networkHost: string = '';
+  private networkPort: number = 9100;
+  private networkVia: 'bridge' | 'server' | null = null;
+  private networkActiveBridgeUrl: string = 'http://127.0.0.1:9109';
+  private networkBridgeOnline: boolean = false;
 
   public onConnectionChange(cb: (info: ThermalPrinterConnectionInfo) => void): () => void {
     this.listeners.add(cb);
@@ -778,7 +907,33 @@ class ReceiptPrinterManager {
     }
   }
 
-  public async scanHardware(): Promise<LocalHardwareScanResult> {
+  public async checkBridgeHealth(bridgeUrl: string = 'http://127.0.0.1:9109'): Promise<boolean> {
+    const clean = (bridgeUrl || 'http://127.0.0.1:9109').trim().replace(/\/+$/, '');
+    const candidates = Array.from(new Set([clean, 'http://127.0.0.1:9109', 'http://localhost:9109'].filter(Boolean)));
+    for (const base of candidates) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 900) : null;
+        const res = await fetch(`${base}/health`, {
+          method: 'GET',
+          signal: controller?.signal,
+        });
+        if (timer) clearTimeout(timer);
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          if (json && json.ok) {
+            this.networkBridgeOnline = true;
+            this.networkActiveBridgeUrl = base;
+            return true;
+          }
+        }
+      } catch {}
+    }
+    this.networkBridgeOnline = false;
+    return false;
+  }
+
+  public async scanHardware(bridgeUrl?: string): Promise<LocalHardwareScanResult> {
     const caps = this.getCapabilities();
     let hasPairedSerial = false;
     let hasPairedUsb = false;
@@ -804,6 +959,8 @@ class ReceiptPrinterManager {
       }
     } catch {}
 
+    await this.checkBridgeHealth(bridgeUrl || this.networkActiveBridgeUrl).catch(() => false);
+
     const conn = this.getConnectionInfo();
     return {
       supportsWebSerial: caps.hasWebSerial,
@@ -812,6 +969,8 @@ class ReceiptPrinterManager {
       hasPairedSerial,
       hasPairedUsb,
       pairedSerialLabel,
+      networkBridgeOnline: this.networkBridgeOnline,
+      networkTarget: this.networkHost ? `${this.networkHost}:${this.networkPort}` : '',
       connected: conn.connected,
       transport: conn.transport,
       deviceName: conn.deviceName,
@@ -827,6 +986,7 @@ class ReceiptPrinterManager {
     if (this.transport === 'serial' && this.serialPort?.writable) {
       return this.getConnectionInfo();
     }
+    if (this.transport === 'network') return null;
     if (this.isConnecting) return null;
 
     const baudRate = opts?.baudRate || this.lastSerialConfig.baudRate || 9600;
@@ -864,6 +1024,154 @@ class ReceiptPrinterManager {
     }
   }
 
+  private async probeNetworkInternal(
+    host: string,
+    port: number,
+    bridgeUrl?: string
+  ): Promise<{ ok: true; via: 'bridge' | 'server'; bridgeBase?: string } | { ok: false; error: string }> {
+    const clean = (bridgeUrl || this.networkActiveBridgeUrl || 'http://127.0.0.1:9109').trim().replace(/\/+$/, '');
+    const candidates = Array.from(new Set([clean, 'http://127.0.0.1:9109', 'http://localhost:9109'].filter(Boolean)));
+    let bridgeTcpError = '';
+    let bridgeWasReachable = false;
+
+    for (const base of candidates) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 2600) : null;
+        const res = await fetch(`${base}/probe`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host, port }),
+          signal: controller?.signal,
+        });
+        if (timer) clearTimeout(timer);
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const json = await res.json();
+          bridgeWasReachable = true;
+          this.networkBridgeOnline = true;
+          if (json?.ok) {
+            return { ok: true, via: 'bridge', bridgeBase: base };
+          }
+          if (json?.error) {
+            bridgeTcpError = String(json.error);
+          }
+        }
+      } catch {
+        // Bridge not active at this candidate URL
+      }
+    }
+
+    if (!bridgeWasReachable) {
+      this.networkBridgeOnline = false;
+    }
+
+    // Fallback: backend TCP probe (works whenever web app server runs inside same LAN)
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 2600) : null;
+      const res = await fetch('/api/printer/tcp-probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host, port }),
+        signal: controller?.signal,
+      });
+      if (timer) clearTimeout(timer);
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const json = await res.json();
+        if (json?.ok) {
+          return { ok: true, via: 'server' };
+        }
+        if (bridgeTcpError) {
+          return { ok: false, error: `Printer ${host}:${port} onbereikbaar via bridge (${bridgeTcpError}).` };
+        }
+        if (!bridgeWasReachable) {
+          return {
+            ok: false,
+            error: `Cloud-server kan ${host}:${port} niet direct bereiken in je privé-netwerk. Start de Lokale Bridge op je Ubuntu-laptop (127.0.0.1:9109).`,
+          };
+        }
+        return { ok: false, error: String(json?.error || `Kan ${host}:${port} niet bereiken.`) };
+      }
+    } catch {
+      // Static build without backend API
+    }
+
+    if (bridgeTcpError) {
+      return { ok: false, error: `Printer ${host}:${port} weigerde verbinding: ${bridgeTcpError}` };
+    }
+    return {
+      ok: false,
+      error: `Geen lokale Printer Bridge actief op 127.0.0.1:9109. Start het bridge-commando in je terminal op ${host}.`,
+    };
+  }
+
+  public async connectNetwork(
+    rawHost: string,
+    rawPort: number = 9100,
+    bridgeUrl: string = 'http://127.0.0.1:9109'
+  ): Promise<ThermalPrinterConnectionInfo> {
+    const parsed = parseNetworkTarget(rawHost, rawPort);
+    if (!parsed.host || !/^[a-zA-Z0-9._-]+$/.test(parsed.host)) {
+      throw new Error('Vul een geldig printer IP-adres in (bijv. 192.168.192.168).');
+    }
+
+    await this.disconnect();
+    const probe = await this.probeNetworkInternal(parsed.host, parsed.port, bridgeUrl);
+    if (probe.ok === false) {
+      throw new Error(probe.error);
+    }
+
+    this.networkHost = parsed.host;
+    this.networkPort = parsed.port;
+    this.networkVia = probe.via;
+    if (probe.bridgeBase) {
+      this.networkActiveBridgeUrl = probe.bridgeBase;
+    }
+    this.transport = 'network';
+    this.deviceName = `Netwerkprinter (${parsed.host}:${parsed.port}${probe.via === 'bridge' ? ' via Bridge' : ''})`;
+    this.emitChange();
+    return this.getConnectionInfo();
+  }
+
+  public async autoConnectNetwork(opts?: {
+    host?: string;
+    port?: number;
+    bridgeUrl?: string;
+  }): Promise<ThermalPrinterConnectionInfo | null> {
+    const parsed = parseNetworkTarget(opts?.host, opts?.port);
+    if (!parsed.host) return null;
+    if (
+      this.transport === 'network' &&
+      this.networkHost === parsed.host &&
+      this.networkPort === parsed.port
+    ) {
+      return this.getConnectionInfo();
+    }
+    if (this.transport || this.isConnecting) return null;
+
+    this.isConnecting = true;
+    try {
+      const probe = await this.probeNetworkInternal(parsed.host, parsed.port, opts?.bridgeUrl);
+      if (!probe.ok) return null;
+      this.networkHost = parsed.host;
+      this.networkPort = parsed.port;
+      this.networkVia = probe.via;
+      if (probe.bridgeBase) {
+        this.networkActiveBridgeUrl = probe.bridgeBase;
+      }
+      this.transport = 'network';
+      this.deviceName = `Netwerkprinter (${parsed.host}:${parsed.port}${probe.via === 'bridge' ? ' via Bridge' : ''})`;
+      this.emitChange();
+      return this.getConnectionInfo();
+    } catch {
+      return null;
+    } finally {
+      this.isConnecting = false;
+    }
+  }
+
   public async disconnect(): Promise<void> {
     try {
       if (this.serialPort) {
@@ -885,6 +1193,9 @@ class ReceiptPrinterManager {
     this.usbDevice = null;
     this.bleDevice = null;
     this.bleCharacteristic = null;
+    this.networkHost = '';
+    this.networkPort = 9100;
+    this.networkVia = null;
     this.transport = null;
     this.deviceName = '';
     this.emitChange();
@@ -1007,7 +1318,29 @@ class ReceiptPrinterManager {
 
   public async writeRaw(bytes: Uint8Array): Promise<void> {
     if (!this.transport) {
-      throw new Error('Geen bonprinter verbonden. Koppel eerst via USB-Serieel, WebUSB of Bluetooth.');
+      throw new Error('Geen bonprinter verbonden. Koppel eerst via Netwerk IP, USB-Serieel, WebUSB of Bluetooth.');
+    }
+
+    if (this.transport === 'network' && this.networkHost) {
+      const dataBase64 = uint8ToBase64(bytes);
+      const endpoint =
+        this.networkVia === 'bridge'
+          ? `${this.networkActiveBridgeUrl}/print`
+          : '/api/printer/tcp-print';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          host: this.networkHost,
+          port: this.networkPort || 9100,
+          dataBase64,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        throw new Error(json?.error || `Printen naar ${this.networkHost}:${this.networkPort} mislukt.`);
+      }
+      return;
     }
 
     if (this.transport === 'serial' && this.serialPort?.writable) {

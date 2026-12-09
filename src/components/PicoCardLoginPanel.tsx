@@ -272,7 +272,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
     };
   }, []);
 
-  const handleStartScan = async () => {
+  const handleStartScan = async (allowOfflineOrCreate = false) => {
     setErrorMsg('');
     setStatusNote('');
     setBusyWarning('');
@@ -298,8 +298,14 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
         : 'Inloggen';
       const claimRes =
         effectiveAuthStyle === 'pin'
-          ? await claimHardwareTerminalPayMode(0, 0, token, label, targetTermId, { requireExisting: true })
-          : await claimHardwareTerminalLinkMode(label, token, targetTermId, { requireExisting: true });
+          ? await claimHardwareTerminalPayMode(0, 0, token, label, targetTermId, {
+              requireExisting: !allowOfflineOrCreate,
+              allowOffline: allowOfflineOrCreate,
+            })
+          : await claimHardwareTerminalLinkMode(label, token, targetTermId, {
+              requireExisting: !allowOfflineOrCreate,
+              allowOffline: allowOfflineOrCreate,
+            });
 
       if (!claimRes.acquired) {
         if (isMountedRef.current) {
@@ -373,9 +379,19 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
       )}
 
       {isOfflineBlocked && !waiting && (
-        <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] font-semibold flex items-start gap-2">
-          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-          <span>{liveConn?.headline}: {liveConn?.detail}</span>
+        <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] font-semibold space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{liveConn?.headline}: {liveConn?.detail}</span>
+          </div>
+          <button
+            type="button"
+            disabled={claiming}
+            onClick={() => handleStartScan(true)}
+            className="w-full py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[11px] transition disabled:opacity-50"
+          >
+            Toch klaarzetten (Cloud / Simulator)
+          </button>
         </div>
       )}
 
@@ -420,7 +436,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
             <button
               type="button"
               disabled={!terminalId || claiming || Boolean(busyWarning) || isOfflineBlocked || isFeatureDisabled}
-              onClick={handleStartScan}
+              onClick={() => handleStartScan(false)}
               className="w-full min-h-[42px] py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 disabled:opacity-45 text-cyan-200 font-black text-xs flex items-center justify-center gap-2 transition"
             >
               {claiming ? <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" /> : <Radio className="w-4 h-4 text-cyan-400" />}
@@ -454,7 +470,7 @@ export const PicoCardLoginPanel: React.FC<PicoCardLoginPanelProps> = ({
             <button
               type="button"
               disabled={!terminalId || claiming || Boolean(busyWarning) || isOfflineBlocked || isFeatureDisabled}
-              onClick={handleStartScan}
+              onClick={() => handleStartScan(false)}
               className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-500/20"
             >
               {claiming ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radio className="w-4 h-4" />}

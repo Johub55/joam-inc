@@ -40,6 +40,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
   const [linkedUid, setLinkedUid] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [notFoundError, setNotFoundError] = useState<boolean>(false);
+  const [offlineError, setOfflineError] = useState<boolean>(false);
   const [retryTrigger, setRetryTrigger] = useState<number>(0);
   const [forceCreateTrigger, setForceCreateTrigger] = useState<boolean>(false);
   const [linkMode, setLinkMode] = useState<'primary' | 'extra'>(defaultMode);
@@ -188,6 +189,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
     const startLinkMode = async () => {
       setSaveError(null);
       setNotFoundError(false);
+      setOfflineError(false);
       if (!currentTerminal) {
         setStatus('Stel hierboven eerst zelf een pinapparaat in om te scannen, of vul handmatig een UID in.');
         setShowManual(true);
@@ -199,19 +201,22 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
           username,
           claimTokenRef.current,
           currentTerminal,
-          { requireExisting: !forceCreateTrigger }
+          { requireExisting: !forceCreateTrigger, allowOffline: forceCreateTrigger }
         );
         if (!active) return;
 
         if (!claimRes.acquired) {
           unregisterInTabClaimToken(claimTokenRef.current);
-          if (claimRes.notFound) {
-            setNotFoundError(true);
+          if (claimRes.notFound || claimRes.offline) {
+            setNotFoundError(Boolean(claimRes.notFound));
+            setOfflineError(Boolean(claimRes.offline));
             setSaveError(
               claimRes.busyMessage ||
-                `Pinapparaat "${currentTerminal}" niet gevonden in Firebase Cloud.`
+                (claimRes.offline
+                  ? `Pinapparaat "${currentTerminal}" is offline (geen stroom of WiFi).`
+                  : `Pinapparaat "${currentTerminal}" niet gevonden in Firebase Cloud.`)
             );
-            setStatus('Pinapparaat niet gevonden.');
+            setStatus(claimRes.offline ? 'Pinapparaat is offline.' : 'Pinapparaat niet gevonden.');
             setShowManual(true);
             return;
           }
@@ -334,6 +339,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
               lockAcquiredRef.current = false;
               releaseHardwareTerminalIfOwned(claimTokenRef.current, terminalIdRef.current).catch(() => {});
             }
+            setForceCreateTrigger(false);
             setTerminalId(next);
           }}
         />
@@ -408,7 +414,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
             <Loader2 className="w-7 h-7 animate-spin text-purple-400" />
           )}
           <span>{saveError || status}</span>
-          {saveError && notFoundError && (
+          {saveError && (notFoundError || offlineError) && (
             <div className="flex flex-wrap gap-2 justify-center mt-1 font-sans">
               <button
                 type="button"
@@ -426,7 +432,7 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
               </button>
             </div>
           )}
-          {saveError && !notFoundError && (saveError.toLowerCase().includes('bezig') || saveError.toLowerCase().includes('bezet')) && (
+          {saveError && !notFoundError && !offlineError && (saveError.toLowerCase().includes('bezig') || saveError.toLowerCase().includes('bezet')) && (
             <button
               type="button"
               onClick={async () => {
