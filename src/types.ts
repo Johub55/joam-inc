@@ -15,7 +15,7 @@ export interface BrandConfig {
   headerGradient: string;
 }
 
-export type PosScreenType = 'kassa' | 'keuken' | 'afhaal' | 'pickup_control' | 'volgscherm' | 'voorraad' | 'manager' | 'loyalty_terminal' | 'sumup_terminal';
+export type PosScreenType = 'kassa' | 'keuken' | 'afhaal' | 'pickup_control' | 'volgscherm' | 'voorraad' | 'manager' | 'bonnen' | 'loyalty_terminal' | 'sumup_terminal';
 
 export type WerkPayScreenType = 'wallet' | 'overboeken' | 'accounts';
 
@@ -342,10 +342,46 @@ export interface PrinterHostInfo {
   lastSeen: string;
 }
 
+export interface CustomReceiptLine {
+  id: string;
+  type: 'text' | 'two_col' | 'separator' | 'spacer';
+  text?: string;
+  rightText?: string;
+  align?: 'left' | 'center' | 'right';
+  bold?: boolean;
+  large?: boolean;
+}
+
+export interface CustomReceiptPayload {
+  id: string;
+  title: string;
+  subtitle?: string;
+  showTitle: boolean;
+  showTimestamp: boolean;
+  footerText?: string;
+  showFooter: boolean;
+  receiptSize?: ReceiptSizeType;
+  cutPaper?: boolean;
+  feedLines?: number;
+  openCashDrawer?: boolean;
+  lines: CustomReceiptLine[];
+  createdAt?: number;
+}
+
+export interface SavedCustomReceiptTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  payload: Omit<CustomReceiptPayload, 'id' | 'createdAt'>;
+  updatedAt: number;
+}
+
 export interface RemotePrintJob {
   jobId: string;
+  jobType?: 'order' | 'custom';
   orderNo: number;
-  order: Order;
+  order?: Order;
+  customReceipt?: CustomReceiptPayload;
   targetDeviceId: string;
   requestedBy: string;
   requestedByUsername: string;
@@ -355,4 +391,5 @@ export interface RemotePrintJob {
   printedAt?: number;
   errorMessage?: string;
 }
+
 

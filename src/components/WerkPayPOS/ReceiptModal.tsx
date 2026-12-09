@@ -42,6 +42,10 @@ export const ReceiptModal: React.FC = () => {
     if (!activeReceiptOrder) return;
     if (!receiptPrinterConfig.autoPrintOnOrder || !allowedToPrint) return;
     if (lastAutoPrintedOrderRef.current === activeReceiptOrder.no) return;
+    const isRecentOrder =
+      !activeReceiptOrder.timestamp ||
+      Math.abs(Date.now() - activeReceiptOrder.timestamp) < 30_000;
+    if (!isRecentOrder) return;
     lastAutoPrintedOrderRef.current = activeReceiptOrder.no;
 
     if (!isA4 && activePrinterHost) {
@@ -196,7 +200,11 @@ export const ReceiptModal: React.FC = () => {
         <div className="no-print px-4 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>Bestelling Geslaagd · Bon #{activeReceiptOrder.no}</span>
+            <span>
+              {!activeReceiptOrder.timestamp || Math.abs(Date.now() - activeReceiptOrder.timestamp) < 60_000
+                ? `Bestelling Geslaagd · Bon #${activeReceiptOrder.no}`
+                : `Bon Bekijken & Herprinten · Bon #${activeReceiptOrder.no}`}
+            </span>
           </div>
           <button
             type="button"

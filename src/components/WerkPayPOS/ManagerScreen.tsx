@@ -198,6 +198,9 @@ export const ManagerScreen: React.FC = () => {
     printerHosts,
     activePrinterHost,
     scanAndSyncPrinterHost,
+    setActiveReceiptOrder,
+    printOrderSmart,
+    setPosScreen,
     brandProducts,
     setRealRestaurantMode,
     clearRealRestaurantProducts
@@ -2494,6 +2497,88 @@ export const ManagerScreen: React.FC = () => {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Bonnen Herprinten & Custom Bonnen Snelkoppeling */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-black text-sm text-white flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-cyan-400" />
+              <span>Recente Bonnen Herprinten</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Druk een eerdere bestelbon met één klik opnieuw af of open het tabblad voor custom bonnen.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPosScreen('bonnen')}
+            className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-1.5 whitespace-nowrap transition"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Open Bonnen &amp; Custom Bonnen</span>
+          </button>
+        </div>
+
+        {orders.length === 0 ? (
+          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400 text-center">
+            Nog geen bestellingen beschikbaar om te herprinten.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+            {[...orders]
+              .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+              .slice(0, 8)
+              .map((o) => (
+                <div
+                  key={`${o.no}_${o.timestamp}`}
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-black text-amber-400 tabular-nums">
+                      #{o.no}
+                    </span>
+                    <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                      {euro(o.total)}
+                    </span>
+                  </div>
+                  <div className="text-slate-300 font-semibold truncate">
+                    {o.identifier || 'Balie'} · {o.time || ''}
+                  </div>
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await printOrderSmart(o);
+                          if (res.success) {
+                            showToast(`Herprint: ${res.message}`, 'success');
+                          } else {
+                            showToast(res.message, 'info');
+                            setActiveReceiptOrder(o);
+                          }
+                        } catch (err: any) {
+                          showToast(err?.message || 'Herprinten mislukt.', 'error');
+                        }
+                      }}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1 transition"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Herprint</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveReceiptOrder(o)}
+                      className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] border border-slate-700 transition"
+                    >
+                      Bekijk
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
       </div>
 
       {/* Systeemregie & Controle Paneel */}

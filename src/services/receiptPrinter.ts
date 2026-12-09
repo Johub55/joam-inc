@@ -1,4 +1,5 @@
 import type {
+  CustomReceiptPayload,
   Order,
   PosUser,
   ReceiptPrinterConfig,
@@ -756,6 +757,135 @@ export function buildEscPosTestPageBytes(
   return b.toUint8Array();
 }
 
+export function buildCustomEscPosReceiptBytes(
+  payload: CustomReceiptPayload,
+  size: ReceiptSizeId = '80mm',
+  options?: Partial<ReceiptPrinterConfig>
+): Uint8Array {
+  const effectiveSize: ReceiptSizeId =
+    payload.receiptSize && payload.receiptSize in RECEIPT_SIZE_PRESETS
+      ? payload.receiptSize
+      : size;
+  const preset = RECEIPT_SIZE_PRESETS[effectiveSize] || RECEIPT_SIZE_PRESETS['80mm'];
+  const cols = preset.escPosCols;
+  const boldCols = cols <= 32 ? Math.max(16, cols - 1) : cols;
+  const sep = '-'.repeat(cols);
+
+  const charSet = options?.characterSet || 'ascii';
+  const keepUnicode = charSet === 'pc858';
+  const isUltra = options?.receiptStyle === 'ultra_compact';
+  const feedLines =
+    payload.feedLines !== undefined
+      ? payload.feedLines
+      : options?.feedLines !== undefined
+      ? options.feedLines
+      : 2;
+  const cutPaper =
+    payload.cutPaper !== undefined
+      ? payload.cutPaper
+      : options?.cutPaper !== false;
+
+  const b = new EscPosBuilder(charSet).init().tightLineSpacing(isUltra);
+
+  if (payload.openCashDrawer) {
+    b.openCashDrawer();
+  }
+
+  let hasHeaderContent = false;
+  if (payload.showTitle && payload.title && payload.title.trim()) {
+    hasHeaderContent = true;
+    const useDoubleWidth = cols >= 40;
+    const headerCols = useDoubleWidth ? Math.floor(cols / 2) : boldCols;
+    b.align('center').bold(true).size(useDoubleWidth, true);
+    for (const tLine of wrapTextLines(payload.title, headerCols, keepUnicode)) {
+      b.line(tLine);
+    }
+    b.size(false, false).bold(false);
+  }
+
+  if (payload.showTitle && payload.subtitle && payload.subtitle.trim()) {
+    hasHeaderContent = true;
+    b.align('center');
+    for (const sLine of wrapTextLines(payload.subtitle, cols, keepUnicode)) {
+      b.line(sLine);
+    }
+  }
+
+  if (payload.showTimestamp) {
+    hasHeaderContent = true;
+    const dt = new Date(payload.createdAt || Date.now());
+    const stamp = `${dt.toLocaleDateString('nl-NL')} ${dt.toLocaleTimeString('nl-NL', {
+      hour: '2-digit',
+      minute: '2-digit',
+    })}`;
+    b.align('center');
+    for (const dLine of wrapTextLines(stamp, cols, keepUnicode)) {
+      b.line(dLine);
+    }
+  }
+
+  if (hasHeaderContent) {
+    b.align('left').line(sep);
+  }
+
+  const lines = Array.isArray(payload.lines) ? payload.lines : [];
+  for (const item of lines) {
+    if (!item) continue;
+    if (item.type === 'separator') {
+      b.align('left').bold(false).size(false, false).line(sep);
+      continue;
+    }
+    if (item.type === 'spacer') {
+      b.align('left').bold(false).size(false, false).line('');
+      continue;
+    }
+    if (item.type === 'two_col') {
+      const useBold = Boolean(item.bold);
+      const colLimit = useBold ? boldCols : cols;
+      b.align('left').size(false, false).bold(useBold);
+      writeTwoColWrapped(b, item.text || '', item.rightText || '', colLimit, keepUnicode);
+      b.bold(false);
+      continue;
+    }
+
+    // Standard / multiline free text block
+    const align = item.align === 'center' || item.align === 'right' ? item.align : 'left';
+    const isLarge = Boolean(item.large);
+    const isBold = Boolean(item.bold) || isLarge;
+    const useDoubleWidth = isLarge && cols >= 40;
+    const lineCols = useDoubleWidth ? Math.floor(cols / 2) : isBold ? boldCols : cols;
+
+    b.align(align).bold(isBold).size(useDoubleWidth, isLarge);
+    const rawParagraphs = String(item.text || '').split(/\r?\n/);
+    for (const para of rawParagraphs) {
+      const trimmed = para.trim();
+      if (!trimmed) {
+        b.line('');
+        continue;
+      }
+      const wrapped = wrapTextLines(trimmed, lineCols, keepUnicode);
+      if (wrapped.length === 0) {
+        b.line('');
+      } else {
+        for (const w of wrapped) {
+          b.line(w);
+        }
+      }
+    }
+    b.size(false, false).bold(false).align('left');
+  }
+
+  if (payload.showFooter && payload.footerText && payload.footerText.trim()) {
+    b.align('left').line(sep).align('center');
+    for (const fLine of wrapTextLines(payload.footerText, cols, keepUnicode)) {
+      b.line(fLine);
+    }
+  }
+
+  b.align('left').feedAndCut(feedLines, cutPaper);
+  return b.toUint8Array();
+}
+
 export type ThermalTransportType = 'serial' | 'usb' | 'ble' | 'network' | null;
 
 export interface ThermalPrinterConnectionInfo {
@@ -1460,6 +1590,15 @@ class ReceiptPrinterManager {
       });
       await this.writeRaw(bytes);
     }
+  }
+
+  public async printCustomReceipt(
+    payload: CustomReceiptPayload,
+    size: ReceiptSizeId = '80mm',
+    options?: Partial<ReceiptPrinterConfig>
+  ): Promise<void> {
+    const bytes = buildCustomEscPosReceiptBytes(payload, size, options);
+    await this.writeRaw(bytes);
   }
 
   public async printTestPage(

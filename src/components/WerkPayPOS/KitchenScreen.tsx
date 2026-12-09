@@ -36,8 +36,11 @@ import {
   Play,
   SlidersHorizontal,
   Megaphone,
-  ShieldCheck
+  ShieldCheck,
+  Printer,
+  Receipt
 } from 'lucide-react';
+import { showToast } from '../../services/appToast';
 
 export const STAGE_CONFIG: Record<OrderItemStage, {
   label: string;
@@ -239,6 +242,8 @@ export const KitchenScreen: React.FC = () => {
     setAllOrderItemsDone, 
     deleteOrder, 
     setTrackedOrderNo,
+    setActiveReceiptOrder,
+    printOrderSmart,
     managerOverride
   } = useApp();
 
@@ -1164,7 +1169,40 @@ export const KitchenScreen: React.FC = () => {
                           <span>{isReady ? `Klaar (${elapsedMins}m)` : `${elapsedMins}m`}</span>
                         </span>
 
-                        {/* Customer popup tracker view */}
+                        {/* Customer popup tracker view + Quick Reprint */}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await printOrderSmart(order);
+                                if (res.success) {
+                                  showToast(`Herprint: ${res.message}`, 'success');
+                                } else {
+                                  showToast(res.message, 'info');
+                                  setActiveReceiptOrder(order);
+                                }
+                              } catch (err: any) {
+                                showToast(err?.message || 'Herprinten mislukt.', 'error');
+                              }
+                            }}
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 flex items-center gap-1 font-bold transition"
+                            title="Bon direct herprinten op bonprinter"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Herprint</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveReceiptOrder(order)}
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 flex items-center gap-1 transition"
+                            title="Bon bekijken of printen via browser"
+                          >
+                            <Receipt className="w-3 h-3" />
+                            <span>Bon</span>
+                          </button>
+                        </div>
+
                         <button
                           type="button"
                           onClick={() => setTrackedOrderNo(order.no)}

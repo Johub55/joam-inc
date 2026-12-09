@@ -23,7 +23,8 @@ import type {
   LinkedNfcTag,
   ReceiptPrinterConfig,
   PrinterHostInfo,
-  RemotePrintJob
+  RemotePrintJob,
+  CustomReceiptPayload
 } from '../types';
 import { showToast } from '../services/appToast';
 import {
@@ -342,6 +343,7 @@ interface AppContextType {
   canCurrentAccountPrint: boolean;
   scanAndSyncPrinterHost: (tryAutoConnect?: boolean) => Promise<void>;
   printOrderSmart: (order: Order) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
+  printCustomReceiptSmart: (payload: CustomReceiptPayload) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
 
   // Order Tracking & User Orders
   myOrderNumbers: number[];
@@ -1699,6 +1701,71 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [deviceId, printerHosts]);
 
+  const printCustomReceiptSmart = useCallback(async (payload: CustomReceiptPayload): Promise<{
+    success: boolean;
+    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none';
+    message: string;
+    targetLabel?: string;
+  }> => {
+    const cfg = receiptPrinterConfigRef.current;
+    const effectiveSize = payload.receiptSize || cfg.receiptSize || '80mm';
+    const localConn = receiptPrinter.getConnectionInfo();
+    const useLocalDirect =
+      localConn.connected &&
+      (cfg.printerHostMode !== 'specific' ||
+        !cfg.preferredPrinterDeviceId ||
+        cfg.preferredPrinterDeviceId === deviceId);
+
+    if (useLocalDirect && effectiveSize !== 'a4') {
+      await receiptPrinter.printCustomReceipt(payload, effectiveSize, cfg);
+      const label = payload.title?.trim() || 'Custom bon';
+      return {
+        success: true,
+        mode: 'local',
+        message: `"${label}" geprint op dit apparaat (${localConn.deviceName})`,
+        targetLabel: localConn.deviceName
+      };
+    }
+
+    if (cfg.printerHostMode !== 'local_only' && effectiveSize !== 'a4') {
+      const targetHost =
+        cfg.printerHostMode === 'specific' && cfg.preferredPrinterDeviceId
+          ? printerHosts.find((h) => h.deviceId === cfg.preferredPrinterDeviceId && h.connected)
+          : printerHosts.find((h) => h.connected);
+
+      if (targetHost && targetHost.deviceId !== deviceId) {
+        const job: RemotePrintJob = {
+          jobId: `custom_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+          jobType: 'custom',
+          orderNo: 0,
+          customReceipt: payload,
+          targetDeviceId: targetHost.deviceId,
+          requestedBy: currentPosUserRef.current?.name || 'Medewerker',
+          requestedByUsername: currentPosUserRef.current?.username || 'gast',
+          createdAt: Date.now(),
+          status: 'pending'
+        };
+        await enqueueRemotePrintJobInHub(job);
+        const label = payload.title?.trim() || 'Custom bon';
+        return {
+          success: true,
+          mode: 'remote',
+          message: `"${label}" doorgestuurd naar ${targetHost.deviceLabel} (${targetHost.printerName})`,
+          targetLabel: `${targetHost.deviceLabel}`
+        };
+      }
+    }
+
+    return {
+      success: false,
+      mode: 'none',
+      message:
+        effectiveSize === 'a4'
+          ? 'A4 formaat wordt via Browser / PDF Print afgedrukt.'
+          : 'Geen actieve bonprinter (Netwerk/USB-Serieel) gevonden op de verbonden apparaten.'
+    };
+  }, [deviceId, printerHosts]);
+
   const updateReceiptPrinterConfig = useCallback(async (next: ReceiptPrinterConfig): Promise<{ success: boolean; message: string }> => {
     const actorUsername = currentPosUserRef.current?.username?.trim().toLowerCase() || '';
     if (actorUsername !== 'joas') {
@@ -3023,8 +3090,19 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
             }).catch(() => {});
 
             try {
-              await receiptPrinter.printOrder(job.order, cfg.receiptSize, cfg);
-              showToast(`🖨️ Bon #${job.orderNo} geprint (vanaf ${job.requestedBy})`, 'success');
+              if (job.jobType === 'custom' || job.customReceipt) {
+                if (!job.customReceipt) {
+                  throw new Error('Geen custom bon-inhoud meegegeven.');
+                }
+                const targetSize = job.customReceipt.receiptSize || cfg.receiptSize;
+                await receiptPrinter.printCustomReceipt(job.customReceipt, targetSize, cfg);
+                showToast(`🖨️ Custom bon "${job.customReceipt.title || 'Vrije bon'}" geprint (vanaf ${job.requestedBy})`, 'success');
+              } else if (job.order) {
+                await receiptPrinter.printOrder(job.order, cfg.receiptSize, cfg);
+                showToast(`🖨️ Bon #${job.orderNo} geprint (vanaf ${job.requestedBy})`, 'success');
+              } else {
+                throw new Error('Printopdracht bevat geen bongegevens.');
+              }
             } catch (err: any) {
               updateRemotePrintJobStatusInHub(job.jobId, {
                 status: 'error',
@@ -6421,6 +6499,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         canCurrentAccountPrint,
         scanAndSyncPrinterHost,
         printOrderSmart,
+        printCustomReceiptSmart,
         myOrderNumbers,
         addMyOrderNumber,
         isUserOrder,

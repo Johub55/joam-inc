@@ -33,7 +33,8 @@ import {
   Megaphone,
   Radio,
   Palette,
-  Lock
+  Lock,
+  Printer
 } from 'lucide-react';
 import { getStatusMeta } from '../services/orderStatus';
 
@@ -131,6 +132,10 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
     }
     if (screen === 'pickup_control' && !canAccessPickupControl) {
       showToast('Geen toegang tot TV & Nieuws Beheer. Alleen bevoegde rangen kunnen dit scherm openen.', 'error');
+      return;
+    }
+    if (screen === 'bonnen' && isCustomer) {
+      showToast('Log eerst in als medewerker om Bonnen & Custom Bonnen te openen.', 'error');
       return;
     }
     
@@ -635,6 +640,20 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
             >
               <BarChart3 className="w-4 h-4" />
               <span>Manager &amp; Menu</span>
+            </button>
+          )}
+
+          {/* Bonnen & Custom Bonnen - strictly hidden from customers */}
+          {!isCustomer && isLoggedInStaff && (
+            <button
+              onClick={() => handleSelectPosScreen('bonnen')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                posScreen === 'bonnen' ? 'bg-cyan-500 text-slate-950 font-black shadow-md shadow-cyan-500/25' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Bonnen herprinten en eigen custom bonnen (zonder eten) afdrukken"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Bonnen &amp; Custom</span>
             </button>
           )}
         </div>

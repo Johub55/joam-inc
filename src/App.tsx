@@ -18,6 +18,7 @@ import { PickupScreen } from './components/WerkPayPOS/PickupScreen';
 import { PickupControlScreen } from './components/WerkPayPOS/PickupControlScreen';
 import { InventoryScreen } from './components/WerkPayPOS/InventoryScreen';
 import { ManagerScreen } from './components/WerkPayPOS/ManagerScreen';
+import { CustomReceiptScreen } from './components/WerkPayPOS/CustomReceiptScreen';
 import { OrderTrackingScreen } from './components/WerkPayPOS/OrderTrackingScreen';
 import { LoyaltyTerminalScreen } from './components/WerkPayPOS/LoyaltyTerminalScreen';
 import { SumUpTerminalScreen } from './components/WerkPayPOS/SumUpTerminalScreen';
@@ -265,6 +266,7 @@ const MainLayout: React.FC = () => {
                   </div>
                 )
               )}
+              {posScreen === 'bonnen' && isLoggedInStaff && <CustomReceiptScreen />}
               {posScreen === 'volgscherm' && <OrderTrackingScreen />}
               {posScreen === 'loyalty_terminal' && <LoyaltyTerminalScreen />}
               {posScreen === 'sumup_terminal' && isLoggedInStaff && (
