@@ -71,6 +71,97 @@ export function getServerSessionToken(): string {
   return inMemoryServerToken;
 }
 
+export async function getFirebaseIdToken(): Promise<string> {
+  try {
+    if (auth.currentUser) {
+      return await auth.currentUser.getIdToken();
+    }
+  } catch {}
+  return '';
+}
+
+export async function ensureAdminServerSession(options?: {
+  username?: string;
+  isAdmin?: boolean;
+  secret?: string;
+  forceRefresh?: boolean;
+}): Promise<{ ok: boolean; requiresAuth?: boolean; notSupported?: boolean; error?: string }> {
+  const secret = String(options?.secret || '');
+  if (inMemoryServerToken && !options?.forceRefresh && !secret) {
+    return { ok: true };
+  }
+
+  const firebaseIdToken = await getFirebaseIdToken();
+  const cleanUsername = String(options?.username || '').trim().replace(/^@+/, '').toLowerCase();
+  const isAdmin = Boolean(options?.isAdmin || cleanUsername === 'joas');
+
+  if (secret) {
+    try {
+      const resp = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: cleanUsername,
+          secret,
+          ...(firebaseIdToken ? { firebaseIdToken } : {}),
+        }),
+      });
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        return {
+          ok: false,
+          notSupported: true,
+          error: 'Geen WerkPay-server bereikbaar op dit adres. Open WerkPay via de AI Studio server-URL (niet GitHub Pages).',
+        };
+      }
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.token) {
+        setServerSessionToken(data.token);
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        requiresAuth: true,
+        error: data?.error || 'Ongeldig wachtwoord, pincode of admin-code.',
+      };
+    } catch {
+      return { ok: false, error: 'Kan geen verbinding maken met de WerkPay-server.' };
+    }
+  }
+
+  try {
+    const resp = await fetch('/api/auth/staff-bridge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: cleanUsername,
+        isAdmin,
+        ...(firebaseIdToken ? { firebaseIdToken } : {}),
+      }),
+    });
+    const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      return {
+        ok: false,
+        notSupported: true,
+        error: 'Geen WerkPay-server bereikbaar op dit adres. Open WerkPay via de AI Studio server-URL (niet GitHub Pages).',
+      };
+    }
+    const data = await resp.json().catch(() => null);
+    if (resp.ok && data?.token) {
+      setServerSessionToken(data.token);
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      requiresAuth: Boolean(data?.requiresAuth ?? resp.status === 401),
+      error: data?.error || 'Beheerder-verificatie vereist.',
+    };
+  } catch {
+    return { ok: false, error: 'Kan geen verbinding maken met de WerkPay-server.' };
+  }
+}
+
 export async function authorizedServerFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
   if (inMemoryServerToken) {

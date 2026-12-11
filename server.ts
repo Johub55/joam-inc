@@ -250,26 +250,35 @@ async function startServer() {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
   });
 
-  app.get("/api/public-config", (_req, res) => {
+  const readFirebaseRuntimeConfig = (): Record<string, string> | null => {
     try {
       const envJson = (process.env.FIREBASE_WEB_CONFIG_JSON || "").trim();
       if (envJson) {
-        return res.json(JSON.parse(envJson));
+        const cfg = JSON.parse(envJson);
+        return cfg && typeof cfg === "object" ? cfg : null;
       }
       const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
       if (fs.existsSync(cfgPath)) {
         const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-        return res.json({
-          apiKey: cfg.apiKey,
-          authDomain: cfg.authDomain,
-          projectId: cfg.projectId,
-          storageBucket: cfg.storageBucket,
-          messagingSenderId: cfg.messagingSenderId,
-          appId: cfg.appId,
-          firestoreDatabaseId: cfg.firestoreDatabaseId,
-        });
+        return cfg && typeof cfg === "object" ? cfg : null;
       }
     } catch {}
+    return null;
+  };
+
+  app.get("/api/public-config", (_req, res) => {
+    const cfg = readFirebaseRuntimeConfig();
+    if (cfg) {
+      return res.json({
+        apiKey: cfg.apiKey,
+        authDomain: cfg.authDomain,
+        projectId: cfg.projectId,
+        storageBucket: cfg.storageBucket,
+        messagingSenderId: cfg.messagingSenderId,
+        appId: cfg.appId,
+        firestoreDatabaseId: cfg.firestoreDatabaseId,
+      });
+    }
     return res.status(404).json({ error: "Geen runtime Firebase configuratie gevonden." });
   });
 
@@ -279,6 +288,183 @@ async function startServer() {
   const getAuthStore = (): AuthStore => readJsonFile<AuthStore>(AUTH_FILE, { claimed: false });
   const getEnvAdminPasscode = () => (process.env.WERKPAY_ADMIN_PASSCODE || "").trim();
 
+  const decodeFsValue = (val: any): any => {
+    if (!val || typeof val !== "object") return undefined;
+    if ("stringValue" in val) return String(val.stringValue);
+    if ("booleanValue" in val) return Boolean(val.booleanValue);
+    if ("integerValue" in val) return Number(val.integerValue);
+    if ("doubleValue" in val) return Number(val.doubleValue);
+    if ("nullValue" in val) return null;
+    if ("arrayValue" in val) {
+      const arr = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+      return arr.map(decodeFsValue);
+    }
+    if ("mapValue" in val) {
+      const fields = val.mapValue?.fields || {};
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = decodeFsValue(v);
+      }
+      return out;
+    }
+    return undefined;
+  };
+
+  const decodeFsDocument = (doc: any): Record<string, any> => {
+    const fields = doc?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFsValue(v);
+    }
+    return out;
+  };
+
+  const verifyPbkdf2Sha256Hex = (plain: string, hashHex?: string, saltHex?: string): boolean => {
+    if (!plain || !hashHex || !saltHex) return false;
+    const cleanSalt = String(saltHex).replace(/[^0-9a-f]/gi, "");
+    const cleanHash = String(hashHex).trim().toLowerCase();
+    if (!cleanSalt || !cleanHash) return false;
+    try {
+      const derived = crypto
+        .pbkdf2Sync(Buffer.from(plain, "utf-8"), Buffer.from(cleanSalt, "hex"), 100_000, 32, "sha256")
+        .toString("hex");
+      if (timingSafeHexEqual(derived, cleanHash)) return true;
+      const trimmed = plain.trim();
+      if (trimmed && trimmed !== plain) {
+        const derivedTrim = crypto
+          .pbkdf2Sync(Buffer.from(trimmed, "utf-8"), Buffer.from(cleanSalt, "hex"), 100_000, 32, "sha256")
+          .toString("hex");
+        if (timingSafeHexEqual(derivedTrim, cleanHash)) return true;
+      }
+    } catch {}
+    return false;
+  };
+
+  const verifyFirebaseAdminIdToken = async (idToken: string): Promise<{ email: string; uid: string } | null> => {
+    const cleanToken = String(idToken || "").trim();
+    if (!cleanToken) return null;
+    const cfg = readFirebaseRuntimeConfig();
+    const apiKey = String(cfg?.apiKey || "").trim();
+    if (!apiKey) return null;
+    try {
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ idToken: cleanToken }),
+        }
+      );
+      if (!resp.ok) return null;
+      const data = (await resp.json().catch(() => null)) as any;
+      const user = Array.isArray(data?.users) ? data.users[0] : null;
+      const email = String(user?.email || "").trim().toLowerCase();
+      if (user?.emailVerified === true && email === "joas@thorig.eu") {
+        return { email, uid: String(user.localId || "joas") };
+      }
+    } catch {}
+    return null;
+  };
+
+  const sanitizeFsDocId = (raw: string): string => {
+    const cleaned = String(raw || "")
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, "_");
+    return (cleaned || "doc").slice(0, 120);
+  };
+
+  const verifyFirestorePosOrBankAdmin = async (
+    username: string,
+    secret: string,
+    posUserId?: string | number
+  ): Promise<{ username: string } | null> => {
+    const cleanU = String(username || "").trim().replace(/^@+/, "").toLowerCase();
+    const cleanSecret = String(secret || "");
+    if (!cleanU || !cleanSecret) return null;
+    const cfg = readFirebaseRuntimeConfig();
+    const projectId = String(cfg?.projectId || "").trim();
+    const dbId = String(cfg?.firestoreDatabaseId || "(default)").trim();
+    const apiKey = String(cfg?.apiKey || "").trim();
+    if (!projectId) return null;
+
+    const keyQuery = apiKey ? `?key=${encodeURIComponent(apiKey)}` : "";
+    const baseDocs = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents`;
+
+    const fetchDoc = async (col: "pos_users" | "bank_accounts", docId: string): Promise<Record<string, any> | null> => {
+      try {
+        const url = `${baseDocs}/${col}/${encodeURIComponent(docId)}${keyQuery}`;
+        const resp = await fetch(url);
+        if (!resp.ok) return null;
+        const data = (await resp.json().catch(() => null)) as any;
+        return data?.fields ? decodeFsDocument(data) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const fetchCollection = async (col: "pos_users" | "bank_accounts"): Promise<Record<string, any>[]> => {
+      try {
+        const sep = keyQuery ? "&" : "?";
+        const url = `${baseDocs}/${col}${keyQuery}${sep}pageSize=200`;
+        const resp = await fetch(url);
+        if (!resp.ok) return [];
+        const data = (await resp.json().catch(() => null)) as any;
+        const docs = Array.isArray(data?.documents) ? data.documents : [];
+        return docs.map(decodeFsDocument);
+      } catch {
+        return [];
+      }
+    };
+
+    const isEligibleAdmin = (rec: Record<string, any>): boolean => {
+      if (rec.is_banned || rec.is_suspended) return false;
+      const recUser = String(rec.username || "").trim().replace(/^@+/, "").toLowerCase();
+      if (recUser !== cleanU) return false;
+      const perms = Array.isArray(rec.perms) ? rec.perms.map((p) => String(p).toLowerCase()) : [];
+      return Boolean(rec.is_admin || recUser === "joas" || perms.includes("manager"));
+    };
+
+    const matchesRecordSecret = (rec: Record<string, any>): boolean => {
+      if (verifyPbkdf2Sha256Hex(cleanSecret, rec.password_hash, rec.password_salt)) return true;
+      if (verifyPbkdf2Sha256Hex(cleanSecret, rec.pin_hash, rec.pin_salt)) return true;
+      if (!rec.password_hash && typeof rec.password === "string" && rec.password && timingSafeStrEqual(cleanSecret.trim(), rec.password.trim())) {
+        return true;
+      }
+      if (!rec.pin_hash && typeof rec.pin_code === "string" && rec.pin_code && timingSafeStrEqual(cleanSecret.trim(), rec.pin_code.trim())) {
+        return true;
+      }
+      return false;
+    };
+
+    // 1. Direct doc lookup (works even when collection list is restricted in Firestore rules)
+    const directCandidates: Array<Promise<Record<string, any> | null>> = [
+      fetchDoc("bank_accounts", `acc_${sanitizeFsDocId(cleanU)}`),
+    ];
+    if (posUserId !== undefined && posUserId !== null && String(posUserId).trim()) {
+      directCandidates.push(fetchDoc("pos_users", `usr_${sanitizeFsDocId(String(posUserId))}`));
+    }
+    const directDocs = await Promise.all(directCandidates);
+    for (const rec of directDocs) {
+      if (rec && isEligibleAdmin(rec) && matchesRecordSecret(rec)) {
+        return { username: cleanU };
+      }
+    }
+
+    // 2. Fallback collection scan if allowed by rules
+    const [posRows, bankRows] = await Promise.all([
+      fetchCollection("pos_users"),
+      fetchCollection("bank_accounts"),
+    ]);
+
+    const matchedPos = posRows.find((r) => isEligibleAdmin(r) && matchesRecordSecret(r));
+    if (matchedPos) return { username: cleanU };
+
+    const matchedBank = bankRows.find((r) => isEligibleAdmin(r) && matchesRecordSecret(r));
+    if (matchedBank) return { username: cleanU };
+
+    return null;
+  };
+
   const requireAdminSession = (
     req: express.Request,
     res: express.Response,
@@ -286,7 +472,7 @@ async function startServer() {
   ) => {
     const token = extractBearer(req);
     const verified = verifySessionToken(token);
-    if (!verified) {
+    if (!verified || verified.role !== "admin") {
       return res.status(401).json({ ok: false, error: "Beheerder-sessie vereist." });
     }
     (req as any).sessionUser = verified;
@@ -338,17 +524,26 @@ async function startServer() {
     return res.json({ ok: true, username, token });
   });
 
-  app.post("/api/auth/session", (req, res) => {
+  app.post("/api/auth/session", async (req, res) => {
     const store = getAuthStore();
     const envPass = getEnvAdminPasscode();
-    const username = String(req.body?.username || "").trim().toLowerCase();
-    const secret = String(req.body?.secret || "");
+    const username = String(req.body?.username || "").trim().replace(/^@+/, "").toLowerCase();
+    const secret = String(req.body?.secret ?? req.body?.password ?? req.body?.passcode ?? "");
+    const firebaseIdToken = String(req.body?.firebaseIdToken || "").trim();
+
+    if (firebaseIdToken) {
+      const fbAdmin = await verifyFirebaseAdminIdToken(firebaseIdToken);
+      if (fbAdmin) {
+        const token = signSessionToken(username || fbAdmin.email, "admin");
+        return res.json({ ok: true, token, role: "admin" });
+      }
+    }
 
     if (!secret) {
       return res.status(400).json({ ok: false, error: "Wachtwoord of pincode ontbreekt." });
     }
 
-    // 1. Environment override always wins
+    // 1. Environment override
     if (envPass && timingSafeStrEqual(secret, envPass)) {
       const token = signSessionToken(username || store.adminUsername || "admin", "admin");
       return res.json({ ok: true, token, role: "admin" });
@@ -371,30 +566,65 @@ async function startServer() {
       }
     }
 
+    // 3. Firestore POS / WerkPay admin credential verification (PBKDF2-SHA256)
+    if (username) {
+      const verifiedAccount = await verifyFirestorePosOrBankAdmin(username, secret);
+      if (verifiedAccount) {
+        const token = signSessionToken(verifiedAccount.username, "admin");
+        return res.json({ ok: true, token, role: "admin" });
+      }
+    }
+
     return res.status(401).json({ ok: false, error: "Ongeldige server-inloggegevens." });
   });
 
-  app.post("/api/auth/staff-bridge", (req, res) => {
-    // Allows a logged-in POS admin/staff session on the same origin to obtain a short-lived
-    // API session token when no separate server passcode is configured.
+  app.post("/api/auth/staff-bridge", async (req, res) => {
     const store = getAuthStore();
     const envPass = getEnvAdminPasscode();
     const username = sanitizeSafeId(req.body?.username || "", 48).toLowerCase();
-    const isAdmin = Boolean(req.body?.isAdmin);
+    const isAdmin = Boolean(req.body?.isAdmin || req.body?.role === "admin");
+    const firebaseIdToken = String(req.body?.firebaseIdToken || "").trim();
+    const providedSecret = String(req.body?.secret ?? req.body?.passcode ?? "");
+
+    // 1. Verified Firebase Google Admin (joas@thorig.eu) always earns an admin session
+    if (firebaseIdToken) {
+      const fbAdmin = await verifyFirebaseAdminIdToken(firebaseIdToken);
+      if (fbAdmin) {
+        const token = signSessionToken(username || fbAdmin.email, "admin");
+        return res.json({ ok: true, token, role: "admin" });
+      }
+    }
+
     if (!username) {
       return res.status(400).json({ ok: false, error: "Gebruikersnaam vereist." });
     }
-    // If server admin passcode is explicitly configured via env, require secret instead
+
+    // 2. If server admin passcode is explicitly configured via env, verify secret or Firestore admin credentials
     if (envPass) {
-      const provided = String(req.body?.secret || "");
-      if (!timingSafeStrEqual(provided, envPass)) {
-        return res.status(401).json({ ok: false, error: "Server admin-code vereist." });
+      if (providedSecret && timingSafeStrEqual(providedSecret, envPass)) {
+        const token = signSessionToken(username, isAdmin ? "admin" : "staff");
+        return res.json({ ok: true, token, role: isAdmin ? "admin" : "staff" });
       }
-    } else if (store.claimed && store.adminUsername === username && store.passwordHash) {
-      // Allow same-origin POS UI when user already unlocked via POS password/2FA
+      if (providedSecret && isAdmin) {
+        const verifiedAccount = await verifyFirestorePosOrBankAdmin(username, providedSecret);
+        if (verifiedAccount) {
+          const token = signSessionToken(verifiedAccount.username, "admin");
+          return res.json({ ok: true, token, role: "admin" });
+        }
+      }
+      return res.status(401).json({
+        ok: false,
+        requiresAuth: true,
+        error: "Beheerder-verificatie vereist (voer je Joas wachtwoord/pincode of Google-login in).",
+      });
+    }
+
+    // 3. No env passcode: allow same-origin POS UI bridge
+    if (store.claimed && store.adminUsername === username && store.passwordHash) {
+      // Allow claimed admin when already unlocked in same-origin POS UI
     }
     const token = signSessionToken(username, isAdmin ? "admin" : "staff");
-    return res.json({ ok: true, token });
+    return res.json({ ok: true, token, role: isAdmin ? "admin" : "staff" });
   });
 
   // =========================================================================

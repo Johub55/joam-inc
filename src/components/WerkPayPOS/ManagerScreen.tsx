@@ -29,6 +29,7 @@ import { TwoFactorChallengeModal } from '../TwoFactorChallengeModal';
 import { generateTotpCode, verifyTotpCode } from '../../services/totp';
 import { showToast } from '../../services/appToast';
 import { AudioFX } from '../../services/audio';
+import { ensureAdminServerSession } from '../../services/firebase';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { 
   getLoyaltyCustomers, 
@@ -435,6 +436,12 @@ export const ManagerScreen: React.FC = () => {
 
       // 2. Only allow user's own account password fallback IF the user does NOT have 2FA enabled!
       if (!userHas2FA && currentPosUser && (await verifyPosUserSecretAsync(currentPosUser, clean))) {
+        ensureAdminServerSession({
+          username: currentPosUser.username,
+          secret: clean,
+          isAdmin: Boolean(currentPosUser.is_admin || currentPosUser.username?.toLowerCase() === 'joas'),
+          forceRefresh: true,
+        }).catch(() => {});
         markManagerUnlocked('PASSWORD');
         showToast('🔓 Account Wachtwoord Geverifieerd! Manager Menu Ontgrendeld.', 'success');
         logAuditAction('MANAGER_PASS_UNLOCK', `Manager menu ontgrendeld met wachtwoord door @${currentPosUser.username}`);

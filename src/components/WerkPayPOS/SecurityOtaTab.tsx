@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   authorizedServerFetch,
+  ensureAdminServerSession,
   fsSetDoc,
-  getServerSessionToken,
   setServerSessionToken,
 } from '../../services/firebase';
 import { showToast } from '../../services/appToast';
@@ -59,6 +59,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 export const SecurityOtaTab: React.FC = () => {
   const {
     currentPosUser,
+    canAccess,
     googleCloudUser,
     connectGoogleCloudAuth,
     disconnectGoogleCloudAuth,
@@ -67,8 +68,18 @@ export const SecurityOtaTab: React.FC = () => {
     bankAccounts,
   } = useApp();
 
+  const isPosAdmin = Boolean(
+    currentPosUser &&
+      (currentPosUser.is_admin ||
+        currentPosUser.username?.trim().toLowerCase() === 'joas' ||
+        canAccess('manager'))
+  );
+
   const [cloudBusy, setCloudBusy] = useState(false);
   const [migrating, setMigrating] = useState(false);
+  const [showServerAuthBar, setShowServerAuthBar] = useState(false);
+  const [serverAuthInput, setServerAuthInput] = useState('');
+  const [serverAuthBusy, setServerAuthBusy] = useState(false);
 
   // Paired terminals state
   const [terminals, setTerminals] = useState<PairedTerminalSummary[]>([]);
@@ -90,33 +101,42 @@ export const SecurityOtaTab: React.FC = () => {
   const legacyUsersCount = posUsers.filter((u) => u.password && u.password.trim() && !u.password_hash).length;
   const legacyBanksCount = bankAccounts.filter((a) => (a.password && !a.password_hash) || (a.pin_code && !a.pin_hash)).length;
 
-  const ensureServerAuth = useCallback(async (): Promise<boolean> => {
-    if (getServerSessionToken()) return true;
-    if (!currentPosUser) return false;
-    try {
-      const resp = await fetch('/api/auth/staff-bridge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: currentPosUser.username,
-          isAdmin: Boolean(currentPosUser.is_admin),
-        }),
-      });
-      if (!resp.ok) return false;
-      const data = await resp.json().catch(() => null);
-      if (data?.token) {
-        setServerSessionToken(data.token);
-        return true;
-      }
-    } catch {}
+  const ensureServerAuth = useCallback(async (forceRefresh = false, secret?: string): Promise<boolean> => {
+    const res = await ensureAdminServerSession({
+      username: currentPosUser?.username,
+      isAdmin: isPosAdmin,
+      secret,
+      forceRefresh,
+    });
+    if (res.ok) {
+      setShowServerAuthBar(false);
+      return true;
+    }
+    if (res.requiresAuth) {
+      setShowServerAuthBar(true);
+    }
     return false;
-  }, [currentPosUser]);
+  }, [currentPosUser, isPosAdmin]);
+
+  const authorizedFetchWithRetry = useCallback(async (url: string, init: RequestInit = {}): Promise<Response> => {
+    await ensureServerAuth(false);
+    let resp = await authorizedServerFetch(url, init);
+    if (resp.status === 401) {
+      setServerSessionToken('');
+      const refreshed = await ensureServerAuth(true);
+      if (refreshed) {
+        resp = await authorizedServerFetch(url, init);
+      } else {
+        setShowServerAuthBar(true);
+      }
+    }
+    return resp;
+  }, [ensureServerAuth]);
 
   const loadTerminals = useCallback(async () => {
     setLoadingTerminals(true);
     try {
-      await ensureServerAuth();
-      const resp = await authorizedServerFetch('/api/terminal/list');
+      const resp = await authorizedFetchWithRetry('/api/terminal/list');
       if (resp.ok) {
         const data = await resp.json().catch(() => null);
         if (Array.isArray(data?.terminals)) {
@@ -126,7 +146,7 @@ export const SecurityOtaTab: React.FC = () => {
     } finally {
       setLoadingTerminals(false);
     }
-  }, [ensureServerAuth]);
+  }, [authorizedFetchWithRetry]);
 
   const loadReleases = useCallback(async () => {
     setLoadingOta(true);
@@ -171,8 +191,7 @@ export const SecurityOtaTab: React.FC = () => {
       return;
     }
     try {
-      await ensureServerAuth();
-      const resp = await authorizedServerFetch('/api/terminal/pair', {
+      const resp = await authorizedFetchWithRetry('/api/terminal/pair', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ terminalId: tid, hwType: newTerminalHw }),
@@ -192,8 +211,7 @@ export const SecurityOtaTab: React.FC = () => {
 
   const handleRevokeTerminal = async (terminalId: string) => {
     try {
-      await ensureServerAuth();
-      const resp = await authorizedServerFetch('/api/terminal/revoke', {
+      const resp = await authorizedFetchWithRetry('/api/terminal/revoke', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ terminalId }),
@@ -221,10 +239,9 @@ export const SecurityOtaTab: React.FC = () => {
     }
     setPublishingOta(true);
     try {
-      await ensureServerAuth();
       const buf = await otaFile.arrayBuffer();
       const binaryBase64 = arrayBufferToBase64(buf);
-      const resp = await authorizedServerFetch('/api/ota/publish', {
+      const resp = await authorizedFetchWithRetry('/api/ota/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -258,8 +275,7 @@ export const SecurityOtaTab: React.FC = () => {
 
   const handleDeleteOta = async (rel: OtaReleaseItem) => {
     try {
-      await ensureServerAuth();
-      const resp = await authorizedServerFetch(
+      const resp = await authorizedFetchWithRetry(
         `/api/ota/releases/${encodeURIComponent(rel.hwType)}/${encodeURIComponent(rel.version)}`,
         { method: 'DELETE' }
       );
@@ -271,6 +287,24 @@ export const SecurityOtaTab: React.FC = () => {
       await loadReleases();
     } catch {
       showToast('Fout bij verwijderen van release.', 'error');
+    }
+  };
+
+  const handleServerAuthUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serverAuthInput.trim()) return;
+    setServerAuthBusy(true);
+    try {
+      const ok = await ensureServerAuth(true, serverAuthInput.trim());
+      if (ok) {
+        setServerAuthInput('');
+        showToast('Server-beheersessie ontgrendeld!', 'success');
+        await loadTerminals();
+      } else {
+        showToast('Ongeldig wachtwoord, pincode of admin-code.', 'error');
+      }
+    } finally {
+      setServerAuthBusy(false);
     }
   };
 
@@ -290,6 +324,38 @@ export const SecurityOtaTab: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {showServerAuthBar && (
+        <form
+          onSubmit={handleServerAuthUnlock}
+          className="bg-amber-950/30 border border-amber-500/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="space-y-0.5">
+            <div className="font-black text-amber-300">
+              Beheerder-verificatie voor @{currentPosUser?.username || 'joas'} vereist voor server-acties
+            </div>
+            <div className="text-slate-300 text-[11px]">
+              Vul eenmalig je Joas wachtwoord/pincode (of server admin-code) in, of log in met Google hieronder.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              value={serverAuthInput}
+              onChange={(e) => setServerAuthInput(e.target.value)}
+              placeholder="Wachtwoord, pincode of admin-code..."
+              className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+            <button
+              type="submit"
+              disabled={serverAuthBusy}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-xs transition"
+            >
+              {serverAuthBusy ? 'Controleren...' : 'Ontgrendel'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Row 1: Google Cloud Auth + Legacy Hash Migration */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

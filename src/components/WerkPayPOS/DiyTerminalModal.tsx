@@ -21,9 +21,9 @@ import { accountMatchesUid } from '../../services/store';
 import { getAllBankAccountsFromFirestore } from '../../services/firestoreSync';
 import {
   authorizedServerFetch,
+  ensureAdminServerSession,
   getActiveHardwareTerminalId,
   getHardwareTerminalEffectiveConfig,
-  getServerSessionToken,
   getTimedMessageRemainingSec,
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalKeyAction,
@@ -64,7 +64,13 @@ interface DiyTerminalModalProps {
 }
 
 export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onSimulateCardScan }) => {
-  const { bankAccounts, isBellStaffAvailable, currentPosUser } = useApp();
+  const { bankAccounts, isBellStaffAvailable, currentPosUser, canAccess, connectGoogleCloudAuth, googleCloudUser } = useApp();
+  const isPosAdmin = Boolean(
+    currentPosUser &&
+      (currentPosUser.is_admin ||
+        currentPosUser.username?.trim().toLowerCase() === 'joas' ||
+        canAccess('manager'))
+  );
   const [selectedBoard, setSelectedBoard] = useState<'pico_w' | 'esp32_cyd' | 'arduino'>('pico_w');
   const [nfcMode, setNfcMode] = useState<'i2c' | 'spi'>('i2c');
   const [isConnected, setIsConnected] = useState<boolean>(terminalManager.getIsConnected());
@@ -83,6 +89,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   // Flash-Once Pairing & 4-slot Wi-Fi/Hotspot generator state
   const [pairedDeviceToken, setPairedDeviceToken] = useState<string>('');
   const [pairingBusy, setPairingBusy] = useState<boolean>(false);
+  const [showServerAuthPrompt, setShowServerAuthPrompt] = useState<boolean>(false);
+  const [serverAuthSecret, setServerAuthSecret] = useState<string>('');
   const [serverOriginUrl, setServerOriginUrl] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.origin : ''
   );
@@ -385,41 +393,114 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const secretsHeaderCode = buildTerminalSecretsHeader(secretsInput);
   const secretsJsonCode = buildTerminalSecretsJson(secretsInput);
 
-  const handlePairTerminalToken = async () => {
+  const handlePairTerminalToken = async (overrideSecret?: string) => {
     const tid = (activeTerminalId || 'pin01').trim();
     const hwType = selectedBoard === 'esp32_cyd' ? 'v2_esp32_cyd' : 'v1_picow';
     setPairingBusy(true);
     try {
-      if (!getServerSessionToken() && currentPosUser) {
-        const bRes = await fetch('/api/auth/staff-bridge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            username: currentPosUser.username,
-            isAdmin: Boolean(currentPosUser.is_admin),
-          }),
-        }).catch(() => null);
-        if (bRes && bRes.ok) {
-          const bData = await bRes.json().catch(() => null);
-          if (bData?.token) setServerSessionToken(bData.token);
+      const authRes = await ensureAdminServerSession({
+        username: currentPosUser?.username,
+        isAdmin: isPosAdmin,
+        secret: overrideSecret,
+        forceRefresh: Boolean(overrideSecret),
+      });
+      if (!authRes.ok) {
+        if (authRes.notSupported) {
+          showToast(authRes.error || 'Geen WerkPay-server bereikbaar op dit adres.', 'error');
+          return;
         }
+        if (authRes.requiresAuth) {
+          setShowServerAuthPrompt(true);
+          if (overrideSecret) {
+            showToast(authRes.error || 'Ongeldige gegevens. Controleer je wachtwoord of pincode.', 'error');
+          } else {
+            showToast('Bevestig eenmalig je Joas-wachtwoord of Google-login om het device token aan te maken.', 'info');
+          }
+          return;
+        }
+        showToast(authRes.error || 'Kon geen beheerder-sessie starten.', 'error');
+        return;
       }
 
-      const resp = await authorizedServerFetch('/api/terminal/pair', {
+      let resp = await authorizedServerFetch('/api/terminal/pair', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ terminalId: tid, hwType }),
       });
+
+      // Als de server tussentijds is herstart was het in-memory token verouderd: eenmalig verversen
+      if (resp.status === 401) {
+        setServerSessionToken('');
+        const retryAuth = await ensureAdminServerSession({
+          username: currentPosUser?.username,
+          isAdmin: isPosAdmin,
+          secret: overrideSecret,
+          forceRefresh: true,
+        });
+        if (retryAuth.ok) {
+          resp = await authorizedServerFetch('/api/terminal/pair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ terminalId: tid, hwType }),
+          });
+        } else if (retryAuth.requiresAuth) {
+          setShowServerAuthPrompt(true);
+          showToast('Bevestig even je Joas-wachtwoord of Google-login om opnieuw te koppelen.', 'info');
+          return;
+        } else if (retryAuth.error) {
+          showToast(retryAuth.error, 'error');
+          return;
+        }
+      }
+
+      const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        showToast(
+          'Geen WerkPay-server bereikbaar op dit adres. Open WerkPay via de AI Studio server-URL (niet GitHub Pages).',
+          'error'
+        );
+        return;
+      }
+
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.deviceToken) {
+        if (resp.status === 401) {
+          setShowServerAuthPrompt(true);
+        }
         showToast(data?.error || 'Koppelen mislukt. Log eerst in als beheerder.', 'error');
         return;
       }
+
       setPairedDeviceToken(data.deviceToken);
+      setShowServerAuthPrompt(false);
+      setServerAuthSecret('');
       await saveHardwareTerminalConfig(tid, { hwType }).catch(() => {});
       showToast(`Device token voor "${tid}" aangemaakt en klaar in secrets.h!`, 'success');
     } catch {
-      showToast('Kon geen device token aanmaken.', 'error');
+      showToast('Kon geen device token aanmaken. Controleer de serververbinding.', 'error');
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleSubmitServerAuthAndPair = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serverAuthSecret.trim()) {
+      showToast('Vul je wachtwoord, pincode of server admin-code in.', 'warning');
+      return;
+    }
+    await handlePairTerminalToken(serverAuthSecret.trim());
+  };
+
+  const handleGoogleVerifyAndPair = async () => {
+    setPairingBusy(true);
+    try {
+      const res = await connectGoogleCloudAuth();
+      if (!res.success) {
+        showToast(res.message, 'error');
+        return;
+      }
+      await handlePairTerminalToken();
     } finally {
       setPairingBusy(false);
     }
@@ -1465,7 +1546,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={handlePairTerminalToken}
+                        onClick={() => handlePairTerminalToken()}
                         disabled={pairingBusy}
                         className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-black bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 transition shadow"
                       >
@@ -1506,6 +1587,56 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                       </button>
                     </div>
                   </div>
+
+                  {showServerAuthPrompt && (
+                    <form
+                      onSubmit={handleSubmitServerAuthAndPair}
+                      className="p-3 rounded-xl bg-slate-900/95 border border-amber-500/50 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-amber-300">
+                          Beheerder-verificatie voor @{currentPosUser?.username || 'joas'} (server-koppeling)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowServerAuthPrompt(false)}
+                          className="text-slate-400 hover:text-white text-xs px-1.5"
+                        >
+                          Sluiten
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        Bevestig met je {currentPosUser?.username || 'Joas'} wachtwoord/pincode (of server admin-code), of koppel met je Google-beheerderaccount.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="password"
+                          autoFocus
+                          value={serverAuthSecret}
+                          onChange={(e) => setServerAuthSecret(e.target.value)}
+                          placeholder="Wachtwoord, pincode of admin-code..."
+                          className="flex-1 min-w-[180px] rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="submit"
+                          disabled={pairingBusy}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-[11px] transition"
+                        >
+                          {pairingBusy ? 'Bezig...' : 'Bevestigen & Koppelen'}
+                        </button>
+                        {!googleCloudUser && (
+                          <button
+                            type="button"
+                            disabled={pairingBusy}
+                            onClick={handleGoogleVerifyAndPair}
+                            className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-[11px] transition"
+                          >
+                            Koppel via Google
+                          </button>
+                        )}
+                      </div>
+                    </form>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>

@@ -98,7 +98,8 @@ import {
   signInWithGoogle,
   signOutFirebase,
   subscribeFirebaseAuthState,
-  setServerSessionToken
+  setServerSessionToken,
+  ensureAdminServerSession
 } from '../services/firebase';
 import {
   constantTimeEqual,
@@ -508,6 +509,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           email: fbUser.email,
           displayName: fbUser.displayName,
         });
+        const posU = currentPosUserRef.current;
+        if (posU && (posU.is_admin || posU.username?.toLowerCase() === 'joas' || posU.perms?.includes('manager'))) {
+          ensureAdminServerSession({ username: posU.username, isAdmin: true }).catch(() => {});
+        }
       } else {
         setGoogleCloudUser(null);
       }
@@ -535,6 +540,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const fbUser = await signInWithGoogle();
       logAuditAction('GOOGLE_CLOUD_LOGIN', `Google Cloud ingelogd als ${fbUser.email || fbUser.uid}`);
+      await ensureAdminServerSession({
+        username: currentPosUserRef.current?.username || fbUser.email || 'joas',
+        isAdmin: true,
+        forceRefresh: true,
+      }).catch(() => {});
       return { success: true, message: `Ingelogd met Google (${fbUser.email || fbUser.displayName || 'Account'})` };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Google-inloggen geannuleerd of mislukt.' };
@@ -5821,27 +5831,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
   const syncServerSessionSilently = async (username: string, secret: string, isAdmin: boolean) => {
     try {
-      const res = await fetch('/api/auth/session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password: secret }),
+      await ensureAdminServerSession({
+        username,
+        secret: secret || undefined,
+        isAdmin: Boolean(isAdmin || username.trim().toLowerCase() === 'joas'),
+        forceRefresh: Boolean(secret),
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.token) setServerSessionToken(data.token);
-        return;
-      }
-      if (isAdmin && secret) {
-        const bridge = await fetch('/api/auth/staff-bridge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, role: 'admin', passcode: secret }),
-        });
-        if (bridge.ok) {
-          const bData = await bridge.json();
-          if (bData?.token) setServerSessionToken(bData.token);
-        }
-      }
     } catch {}
   };
 
@@ -5896,7 +5891,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
         }
         if (await verifyPosUserSecretAsync(parsedDbUser, pass)) {
-          syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(parsedDbUser.is_admin));
+          const hasAdminRights = Boolean(
+            parsedDbUser.is_admin || matchedCleanU === 'joas' || parsedDbUser.perms?.includes('manager')
+          );
+          syncServerSessionSilently(matchedCleanU, cleanPass, hasAdminRights);
           if (matchedCleanU === 'rpi') {
             setCurrentPosUser(parsedDbUser);
             setAppMode('pos');
@@ -5928,7 +5926,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
         }
         if (await verifyBankAccountSecretAsync(bankData, pass, 'both')) {
-          syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(bankData.is_admin));
+          const hasAdminRights = Boolean(
+            bankData.is_admin || matchedCleanU === 'joas' || matchingPosRecord?.is_admin || matchingPosRecord?.perms?.includes('manager')
+          );
+          syncServerSessionSilently(matchedCleanU, cleanPass, hasAdminRights);
           const bankUser: PosUser = {
             id: typeof bankData.id === 'number' ? bankData.id : Date.now(),
             name: bankData.account_holder,
@@ -5963,7 +5964,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd account @${matchedCleanU} probeerde in te loggen.`);
         return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
       }
-      syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(localUser.is_admin));
+      const hasAdminRights = Boolean(
+        localUser.is_admin || matchedCleanU === 'joas' || localUser.perms?.includes('manager')
+      );
+      syncServerSessionSilently(matchedCleanU, cleanPass, hasAdminRights);
       if (matchedCleanU === 'rpi') {
         setCurrentPosUser(localUser);
         setAppMode('pos');
@@ -5978,7 +5982,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     if (bankAcc && (await verifyBankAccountSecretAsync(bankAcc, pass, 'both'))) {
       const matchedCleanU = String(bankAcc.username || '').trim().replace(/^@+/, '').toLowerCase();
       const matchingPosRecord = posUsersRef.current.find(u => u.username.toLowerCase() === matchedCleanU);
-      syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(bankAcc.is_admin));
+      const hasAdminRights = Boolean(
+        bankAcc.is_admin || matchedCleanU === 'joas' || matchingPosRecord?.is_admin || matchingPosRecord?.perms?.includes('manager')
+      );
+      syncServerSessionSilently(matchedCleanU, cleanPass, hasAdminRights);
       const bankUser: PosUser = {
         id: typeof bankAcc.id === 'number' ? bankAcc.id : Date.now(),
         name: bankAcc.account_holder,
@@ -6058,6 +6065,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd POS account @${cleanU} probeerde via NFC pas in te loggen.`);
         return { success: false, message: 'Dit POS account is geblokkeerd.' };
       }
+      const hasAdminRights = Boolean(
+        matchedPosUser.is_admin || cleanU === 'joas' || matchedPosUser.perms?.includes('manager')
+      );
+      if (hasAdminRights) {
+        syncServerSessionSilently(cleanU, (pin || '').trim(), true);
+      }
       logAuditAction('POS_PAS_LOGIN', `@${cleanU} ingelogd op kassa via NFC pas (${normUid}).`);
       return await finalizeOrChallengePosLogin(matchedPosUser);
     }
@@ -6080,6 +6093,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       totp_secret: matchedAcc.totp_secret,
       backup_codes: matchedAcc.backup_codes
     };
+    if (matchedAcc.is_admin || cleanU === 'joas') {
+      syncServerSessionSilently(cleanU, (pin || '').trim(), true);
+    }
     logAuditAction('POS_PAS_LOGIN', `@${cleanU} ingelogd op kassa via NFC pas (${normUid}).`);
     return await finalizeOrChallengePosLogin(bankUser);
   };
