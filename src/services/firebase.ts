@@ -43,6 +43,7 @@ export const auth = getAuth(app);
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const FIREBASE_WEB_API_KEY = String(firebaseConfig.apiKey || '');
 export const FIREBASE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
 
 export async function signInWithGoogle(): Promise<FirebaseUser> {

@@ -14,6 +14,8 @@ export interface TerminalSecretsGeneratorInput {
   serverUrl: string;
   deviceToken: string;
   wifiNetworks?: Array<{ ssid: string; password: string }>;
+  firestoreDocBase?: string;
+  firebaseApiKey?: string;
 }
 
 function escapeCString(raw: string): string {
@@ -28,6 +30,8 @@ export function buildTerminalSecretsHeader(input: TerminalSecretsGeneratorInput)
   while (nets.length < 4) {
     nets.push({ ssid: '', password: '' });
   }
+  const fsBase = String(input.firestoreDocBase || '').trim().replace(/\/+$/, '');
+  const fsKey = String(input.firebaseApiKey || '').trim();
 
   return `#pragma once
 // WerkPay Hardware Terminal Secrets (niet in openbare GitHub repo plaatsen!)
@@ -45,9 +49,9 @@ export function buildTerminalSecretsHeader(input: TerminalSecretsGeneratorInput)
 #define SECRET_WIFI_4_SSID "${escapeCString(nets[3].ssid.trim())}"
 #define SECRET_WIFI_4_PASS "${escapeCString(nets[3].password)}"
 
-// Optioneel (alleen nodig voor losse statische GitHub Pages zonder WerkPay server)
-#define SECRET_FIRESTORE_DOC_BASE ""
-#define SECRET_FIRESTORE_API_KEY ""
+// Optioneel (voor statische GitHub Pages zonder WerkPay server -> direct via Firestore)
+#define SECRET_FIRESTORE_DOC_BASE "${escapeCString(fsBase)}"
+#define SECRET_FIRESTORE_API_KEY "${escapeCString(fsKey)}"
 `;
 }
 
@@ -56,6 +60,8 @@ export function buildTerminalSecretsJson(input: TerminalSecretsGeneratorInput): 
     .filter((w) => w.ssid.trim().length > 0)
     .slice(0, 4)
     .map((w) => ({ ssid: w.ssid.trim(), password: w.password }));
+  const fsBase = String(input.firestoreDocBase || '').trim().replace(/\/+$/, '');
+  const fsKey = String(input.firebaseApiKey || '').trim();
 
   return JSON.stringify(
     {
@@ -65,8 +71,8 @@ export function buildTerminalSecretsJson(input: TerminalSecretsGeneratorInput): 
       ssid: nets[0]?.ssid || '',
       password: nets[0]?.password || '',
       wifiList: nets,
-      firestoreDocBase: '',
-      firebaseApiKey: '',
+      firestoreDocBase: fsBase,
+      firebaseApiKey: fsKey,
     },
     null,
     2
@@ -2096,6 +2102,12 @@ export const ESP32_CYD_V2_SKETCH_CODE = `/*
 #ifndef SECRET_WIFI_4_PASS
   #define SECRET_WIFI_4_PASS ""
 #endif
+#ifndef SECRET_FIRESTORE_DOC_BASE
+  #define SECRET_FIRESTORE_DOC_BASE ""
+#endif
+#ifndef SECRET_FIRESTORE_API_KEY
+  #define SECRET_FIRESTORE_API_KEY ""
+#endif
 
 #define FIRMWARE_VERSION "4.0.0"
 #define HW_TYPE "v2_esp32_cyd"
@@ -2127,6 +2139,8 @@ String activeSsid = "";
 String activeTerminalId = "";
 String activeServerUrl = "";
 String activeDeviceToken = "";
+String activeFirestoreDocBase = "";
+String activeFirestoreApiKey = "";
 bool apPortalActive = false;
 bool webServerStarted = false;
 String serialRxBuffer = "";
@@ -2252,6 +2266,18 @@ bool uiPulseOn = false;
 void drawPosScreen();
 void performOtaUpdate(const String& relUrl, const String& targetVer);
 void pollServerRelay();
+void pollFirestore();
+
+bool isServerRelayMode() {
+  return (activeServerUrl.length() > 8 && activeTerminalId.length() > 0 && activeDeviceToken.length() > 8);
+}
+
+String getFirestoreDocUrl() {
+  if (activeTerminalId.length() == 0 || activeFirestoreDocBase.length() == 0) return String("");
+  String base = activeFirestoreDocBase;
+  if (!base.endsWith("/")) base += "/";
+  return base + activeTerminalId + (activeFirestoreApiKey.length() > 0 ? ("?key=" + activeFirestoreApiKey) : String(""));
+}
 
 uint16_t resolveThemeColor565(const String& name) {
   if (name == "emerald") return 0x15F0;
@@ -2314,9 +2340,18 @@ void loadNvsSecrets() {
   activeTerminalId = sanitizeTerminalId(prefs.getString("termId", String(SECRET_TERMINAL_ID)));
   activeServerUrl = prefs.getString("srvUrl", String(SECRET_SERVER_URL));
   activeDeviceToken = prefs.getString("devTok", String(SECRET_DEVICE_TOKEN));
+  activeFirestoreDocBase = prefs.getString("fsBase", String(SECRET_FIRESTORE_DOC_BASE));
+  activeFirestoreApiKey = prefs.getString("fsKey", String(SECRET_FIRESTORE_API_KEY));
   activeServerUrl.trim();
   while (activeServerUrl.endsWith("/")) activeServerUrl.remove(activeServerUrl.length() - 1);
   activeDeviceToken.trim();
+  activeFirestoreDocBase.trim();
+  while (activeFirestoreDocBase.endsWith("/")) activeFirestoreDocBase.remove(activeFirestoreDocBase.length() - 1);
+  activeFirestoreApiKey.trim();
+
+  // Compile-time secrets voorrang geven als een nieuw secrets.h is geflasht
+  if (String(SECRET_FIRESTORE_DOC_BASE).length() > 0 && activeFirestoreDocBase.length() == 0) activeFirestoreDocBase = String(SECRET_FIRESTORE_DOC_BASE);
+  if (String(SECRET_FIRESTORE_API_KEY).length() > 0 && activeFirestoreApiKey.length() == 0) activeFirestoreApiKey = String(SECRET_FIRESTORE_API_KEY);
 
   const char* compSsids[4] = { SECRET_WIFI_1_SSID, SECRET_WIFI_2_SSID, SECRET_WIFI_3_SSID, SECRET_WIFI_4_SSID };
   const char* compPass[4]  = { SECRET_WIFI_1_PASS, SECRET_WIFI_2_PASS, SECRET_WIFI_3_PASS, SECRET_WIFI_4_PASS };
@@ -2333,11 +2368,16 @@ void saveNvsSecrets() {
   activeServerUrl.trim();
   while (activeServerUrl.endsWith("/")) activeServerUrl.remove(activeServerUrl.length() - 1);
   activeDeviceToken.trim();
+  activeFirestoreDocBase.trim();
+  while (activeFirestoreDocBase.endsWith("/")) activeFirestoreDocBase.remove(activeFirestoreDocBase.length() - 1);
+  activeFirestoreApiKey.trim();
 
   prefs.begin("werkpay", false);
   prefs.putString("termId", activeTerminalId);
   prefs.putString("srvUrl", activeServerUrl);
   prefs.putString("devTok", activeDeviceToken);
+  prefs.putString("fsBase", activeFirestoreDocBase);
+  prefs.putString("fsKey", activeFirestoreApiKey);
   for (int i = 0; i < MAX_WIFI_SLOTS; i++) {
     prefs.putString(("ws" + String(i)).c_str(), wifiList[i].ssid);
     prefs.putString(("wp" + String(i)).c_str(), wifiList[i].pass);
@@ -2758,7 +2798,7 @@ char scanKeypad() {
   return 0;
 }
 
-bool httpRequestEx(const String& method, const String& url, const String& body, int& outCode, String& outPayload, unsigned long timeoutMs) {
+bool httpRequestEx(const String& method, const String& url, const String& body, bool attachRelayHeaders, int& outCode, String& outPayload, unsigned long timeoutMs) {
   if (WiFi.status() != WL_CONNECTED) { outCode = -99; return false; }
   secureClient.stop(); yield();
   HTTPClient http;
@@ -2767,9 +2807,11 @@ bool httpRequestEx(const String& method, const String& url, const String& body, 
   http.setReuse(false); http.setTimeout(timeoutMs);
   bool begun = url.startsWith("https://") ? http.begin(secureClient, url) : http.begin(url);
   if (!begun) { outCode = -100; return false; }
-  http.addHeader("X-Terminal-Id", activeTerminalId);
-  http.addHeader("X-Terminal-Token", activeDeviceToken);
-  if (method == "POST") http.addHeader("Content-Type", "application/json");
+  if (attachRelayHeaders) {
+    http.addHeader("X-Terminal-Id", activeTerminalId);
+    http.addHeader("X-Terminal-Token", activeDeviceToken);
+  }
+  if (method == "POST" || method == "PATCH") http.addHeader("Content-Type", "application/json");
   http.addHeader("Connection", "close");
   outCode = (method == "GET") ? http.GET() : http.sendRequest(method.c_str(), body);
   if (outCode > 0) outPayload = http.getString();
@@ -2777,8 +2819,27 @@ bool httpRequestEx(const String& method, const String& url, const String& body, 
   return (outCode > 0);
 }
 
+bool patchFirestoreFallback(const String& statusStr, const String& uid, const String& pin, const String& reason) {
+  String url = getFirestoreDocUrl();
+  if (url.length() == 0) return false;
+  String mask = "&updateMask.fieldPaths=status&updateMask.fieldPaths=scannedUid&updateMask.fieldPaths=enteredPin&updateMask.fieldPaths=reason&updateMask.fieldPaths=updatedAt";
+  url += (url.indexOf('?') >= 0 ? mask : ("?" + mask.substring(1)));
+  JsonDocument doc;
+  JsonObject f = doc["fields"].to<JsonObject>();
+  f["status"]["stringValue"] = statusStr.length() ? statusStr : String("IDLE");
+  f["scannedUid"]["stringValue"] = uid;
+  f["enteredPin"]["stringValue"] = pin;
+  f["reason"]["stringValue"] = reason;
+  f["updatedAt"]["stringValue"] = String("cyd-") + String(millis());
+  String body; serializeJson(doc, body);
+  int code = 0; String resp;
+  return httpRequestEx("PATCH", url, body, false, code, resp, 2400) && code >= 200 && code < 300;
+}
+
 bool sendTerminalEvent(const String& evType, const String& statusStr, const String& uid, const String& pin, const String& reason, bool bellActive, const String& otaStatus) {
-  if (activeServerUrl.length() < 8 || activeTerminalId.length() == 0 || activeDeviceToken.length() < 8) return false;
+  if (!isServerRelayMode()) {
+    return patchFirestoreFallback(statusStr.length() ? statusStr : evType, uid, pin, reason);
+  }
   JsonDocument doc;
   if (evType.length()) doc["type"] = evType;
   if (statusStr.length()) doc["status"] = statusStr;
@@ -2789,7 +2850,7 @@ bool sendTerminalEvent(const String& evType, const String& statusStr, const Stri
   if (otaStatus.length()) doc["otaStatus"] = otaStatus;
   String body; serializeJson(doc, body);
   int code = 0; String resp;
-  return httpRequestEx("POST", activeServerUrl + "/api/terminal/event", body, code, resp, 2400) && code >= 200 && code < 300;
+  return httpRequestEx("POST", activeServerUrl + "/api/terminal/event", body, true, code, resp, 2400) && code >= 200 && code < 300;
 }
 
 void performOtaUpdate(const String& relUrl, const String& targetVer) {
@@ -2823,12 +2884,50 @@ void performOtaUpdate(const String& relUrl, const String& targetVer) {
   }
 }
 
+void handleIncomingTerminalState(const String& status, const String& username, double amt, const String& ordNo, const String& reason) {
+  if (status == "CHECK_RESULT" && (currentState == STATE_IDLE || currentState == STATE_CHECK_CARD || currentState == STATE_WAITING_RESULT)) {
+    beep(2400, 80); beep(3000, 140);
+    resultTitle = username.length() ? username : String("WerkPay");
+    resultSubtitle = "Saldo: EUR " + String(amt, 2) + " | " + ordNo + " Coins";
+    resultColor565 = COL_EMERALD;
+    sendTerminalEvent("IDLE", "IDLE", "", "", "Klaar", false, "");
+    currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 4500; drawPosScreen(); return;
+  }
+
+  if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || currentState == STATE_CHECK_CARD) {
+    if (status == "LINK") {
+      activeUsername = username; isLoginSession = (username.indexOf("login") >= 0 || username.indexOf("inlog") >= 0);
+      currentState = STATE_LINKING; nfcPhase = NFC_IDLE; stateTimer = millis(); beep(2400, 90); drawPosScreen(); return;
+    } else if (status == "PAY") {
+      pendingAmount = String(amt, 2); pendingOrderNo = ordNo; activeUsername = username; isLoginSession = (amt <= 0.001);
+      currentState = STATE_WAITING_CARD; nfcPhase = NFC_IDLE; stateTimer = millis(); beep(2400, 90); drawPosScreen(); return;
+    }
+  } else if (currentState == STATE_WAITING_RESULT) {
+    if (status == "APPROVED" || status == "LINKED") {
+      beep(2000, 90); beep(2600, 100); beep(3100, 180);
+      lastReceiptAmount = pendingAmount; betalingGeslaagd = true;
+      resultTitle = (status == "LINKED") ? "PAS GEKOPPELD!" : "BETAALD! BEDANKT";
+      resultSubtitle = (status == "LINKED") ? activeUsername : ("EUR " + pendingAmount + " geaccepteerd");
+      resultColor565 = COL_EMERALD;
+      sendTerminalEvent("IDLE", "IDLE", "", "", "Klaar", false, "");
+      currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 2600; drawPosScreen(); return;
+    } else if (status == "DECLINED") {
+      betalingGeslaagd = false; beep(600, 220); beep(460, 300);
+      resultTitle = "GEWEIGERD"; resultSubtitle = reason.length() ? reason : String("Transactie afgewezen"); resultColor565 = COL_ROSE;
+      sendTerminalEvent("IDLE", "IDLE", "", "", "Klaar", false, "");
+      currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 2600; drawPosScreen(); return;
+    } else if (status == "IDLE") {
+      currentState = STATE_IDLE; drawPosScreen(); return;
+    }
+  }
+}
+
 void pollServerRelay() {
-  if (activeServerUrl.length() < 8 || activeTerminalId.length() == 0 || activeDeviceToken.length() < 8) return;
+  if (!isServerRelayMode()) return;
   String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("offline");
   String url = activeServerUrl + "/api/terminal/poll?hw=" + String(HW_TYPE) + "&fw=" + String(FIRMWARE_VERSION) + "&ip=" + ipStr + "&nfc=" + String(nfcReady ? "1" : "0");
   int code = 0; String payload;
-  if (!httpRequestEx("GET", url, "", code, payload, 1800)) { lastCloudHttpCode = code; lastCloudNote = "Netwerkfout"; return; }
+  if (!httpRequestEx("GET", url, "", true, code, payload, 1800)) { lastCloudHttpCode = code; lastCloudNote = "Netwerkfout"; return; }
   lastCloudHttpCode = code;
   if (code != 200) { lastCloudNote = "HTTP " + String(code); return; }
   lastCloudNote = "Online (v2 CYD)";
@@ -2885,43 +2984,38 @@ void pollServerRelay() {
   String ordNo = String((long)(st["orderNo"] | 0));
   String reason = st["reason"] | "";
 
-  if (status == "CHECK_RESULT" && (currentState == STATE_IDLE || currentState == STATE_CHECK_CARD || currentState == STATE_WAITING_RESULT)) {
-    beep(2400, 80); beep(3000, 140);
-    resultTitle = username.length() ? username : String("WerkPay");
-    resultSubtitle = "Saldo: EUR " + String(amt, 2) + " | " + ordNo + " Coins";
-    resultColor565 = COL_EMERALD;
-    sendTerminalEvent("IDLE", "IDLE", "", "", "Klaar", false, "");
-    currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 4500; drawPosScreen(); return;
-  }
+  TerminalState prevState = currentState;
+  handleIncomingTerminalState(status, username, amt, ordNo, reason);
+  if (needRedraw && currentState == prevState) drawPosScreen();
+}
 
-  if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT || currentState == STATE_CHECK_CARD) {
-    if (status == "LINK") {
-      activeUsername = username; isLoginSession = (username.indexOf("login") >= 0 || username.indexOf("inlog") >= 0);
-      currentState = STATE_LINKING; nfcPhase = NFC_IDLE; stateTimer = millis(); beep(2400, 90); drawPosScreen(); return;
-    } else if (status == "PAY") {
-      pendingAmount = String(amt, 2); pendingOrderNo = ordNo; activeUsername = username; isLoginSession = (amt <= 0.001);
-      currentState = STATE_WAITING_CARD; nfcPhase = NFC_IDLE; stateTimer = millis(); beep(2400, 90); drawPosScreen(); return;
-    }
-  } else if (currentState == STATE_WAITING_RESULT) {
-    if (status == "APPROVED" || status == "LINKED") {
-      beep(2000, 90); beep(2600, 100); beep(3100, 180);
-      lastReceiptAmount = pendingAmount; betalingGeslaagd = true;
-      resultTitle = (status == "LINKED") ? "PAS GEKOPPELD!" : "BETAALD! BEDANKT";
-      resultSubtitle = (status == "LINKED") ? activeUsername : ("EUR " + pendingAmount + " geaccepteerd");
-      resultColor565 = COL_EMERALD;
-      sendTerminalEvent("IDLE", "IDLE", "", "", "Klaar", false, "");
-      currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 2600; drawPosScreen(); return;
-    } else if (status == "DECLINED") {
-      betalingGeslaagd = false; beep(600, 220); beep(460, 300);
-      resultTitle = "GEWEIGERD"; resultSubtitle = reason.length() ? reason : String("Transactie afgewezen"); resultColor565 = COL_ROSE;
-      sendTerminalEvent("IDLE", "IDLE", "", "", "Klaar", false, "");
-      currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 2600; drawPosScreen(); return;
-    } else if (status == "IDLE") {
-      currentState = STATE_IDLE; drawPosScreen(); return;
-    }
-  }
+void pollFirestore() {
+  String url = getFirestoreDocUrl();
+  if (url.length() == 0) return;
+  int code = 0; String payload;
+  if (!httpRequestEx("GET", url, "", false, code, payload, 1800)) { lastCloudHttpCode = code; lastCloudNote = "Netwerkfout"; return; }
+  lastCloudHttpCode = code;
+  if (code != 200) { lastCloudNote = "HTTP " + String(code); return; }
+  lastCloudNote = "Online (Firestore)";
 
-  if (needRedraw) drawPosScreen();
+  JsonDocument doc;
+  if (deserializeJson(doc, payload)) return;
+  JsonObject fields = doc["fields"];
+  String nextTheme = fields["themeColor"]["stringValue"] | "cyan";
+  bool needRedraw = false;
+  if (nextTheme != cfgThemeColor) { cfgThemeColor = nextTheme; accentColor565 = resolveThemeColor565(cfgThemeColor); needRedraw = true; }
+  String nc1 = fields["customLine1"]["stringValue"] | "";
+  String nc2 = fields["customLine2"]["stringValue"] | "";
+  if (nc1 != cfgCustomLine1 || nc2 != cfgCustomLine2) { cfgCustomLine1 = nc1; cfgCustomLine2 = nc2; if (currentState == STATE_IDLE) needRedraw = true; }
+
+  String status = fields["status"]["stringValue"] | "IDLE";
+  String username = fields["username"]["stringValue"] | "";
+  double amt = fields["amount"]["doubleValue"].is<double>() ? fields["amount"]["doubleValue"].as<double>() : atof(fields["amount"]["integerValue"] | "0");
+  String ordNo = fields["orderNo"]["integerValue"] | (fields["orderNo"]["stringValue"] | "0");
+  String reason = fields["reason"]["stringValue"] | "";
+  TerminalState prevState = currentState;
+  handleIncomingTerminalState(status, username, amt, ordNo, reason);
+  if (needRedraw && currentState == prevState) drawPosScreen();
 }
 
 // --- CAPTIVE PORTAL WEB DASHBOARD ---
@@ -3132,7 +3226,8 @@ void loop() {
   unsigned long interval = (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) ? 850 : 1700;
   if (WiFi.status() == WL_CONNECTED && (now - lastKeyActivityMs > 300) && (now - lastPollMs >= interval)) {
     lastPollMs = now;
-    pollServerRelay();
+    if (isServerRelayMode()) pollServerRelay();
+    else if (activeFirestoreDocBase.length() > 0) pollFirestore();
   }
 }
 `;

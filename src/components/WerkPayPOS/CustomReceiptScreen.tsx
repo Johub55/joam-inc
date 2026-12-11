@@ -54,56 +54,117 @@ interface BuiltinPreset {
   payload: Omit<CustomReceiptPayload, 'id' | 'createdAt'>;
 }
 
+interface TeLaatFields {
+  naamLeerling: string;
+  leerlingnummer: string;
+  klas: string;
+  lesuur: string;
+  statusText: string;
+  aantalKeer: string;
+  includeEmptyStudentFields: boolean;
+  timestampMs: number;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+function formatDutchLongDate(ms: number): string {
+  const d = new Date(ms);
+  return new Intl.DateTimeFormat('nl-NL', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(d);
+}
+
+function formatTeLaatTimestamp(ms: number): string {
+  const d = new Date(ms);
+  return `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()} ${pad2(
+    d.getHours()
+  )}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+function getDefaultTeLaatFields(timestampMs = Date.now()): TeLaatFields {
+  return {
+    naamLeerling: '',
+    leerlingnummer: '',
+    klas: '',
+    lesuur: '1',
+    statusText: 'Ongeldig te laat',
+    aantalKeer: '1',
+    includeEmptyStudentFields: false,
+    timestampMs,
+  };
+}
+
+function buildTeLaatPayload(
+  fields: TeLaatFields
+): Omit<CustomReceiptPayload, 'id' | 'createdAt'> {
+  const detailLines: string[] = [];
+  const naam = fields.naamLeerling.trim();
+  const nummer = fields.leerlingnummer.trim();
+  const klas = fields.klas.trim();
+  const lesuur = fields.lesuur.trim();
+  const status = fields.statusText.trim() || 'Ongeldig te laat';
+  const aantal = fields.aantalKeer.trim();
+
+  if (naam || fields.includeEmptyStudentFields) {
+    detailLines.push(`Naam leerling: ${naam}`.trimEnd());
+  }
+  if (nummer || fields.includeEmptyStudentFields) {
+    detailLines.push(`Leerlingnummer: ${nummer}`.trimEnd());
+  }
+  if (klas || fields.includeEmptyStudentFields) {
+    detailLines.push(`Klas: ${klas}`.trimEnd());
+  }
+
+  const dateLine = lesuur
+    ? `${formatDutchLongDate(fields.timestampMs)} Lesuur: ${lesuur}`
+    : formatDutchLongDate(fields.timestampMs);
+  detailLines.push(dateLine);
+  detailLines.push(status);
+  if (aantal || fields.includeEmptyStudentFields) {
+    detailLines.push(`Aantal x te laat: ${aantal}`.trimEnd());
+  }
+  detailLines.push(`Datum: ${formatTeLaatTimestamp(fields.timestampMs)}`);
+
+  return {
+    title: 'Te laat briefje',
+    subtitle: '',
+    showTitle: false,
+    showTimestamp: false,
+    footerText: '',
+    showFooter: false,
+    cutPaper: true,
+    feedLines: 2,
+    openCashDrawer: false,
+    lines: [
+      {
+        id: 'p_laat_header',
+        type: 'text',
+        text: 'Te laat briefje',
+        align: 'left',
+        bold: true,
+        large: false,
+      },
+      { id: 'p_laat_gap', type: 'spacer' },
+      {
+        id: 'p_laat_body',
+        type: 'text',
+        text: detailLines.join('\n'),
+        align: 'left',
+        bold: false,
+        large: false,
+      },
+    ],
+  };
+}
+
 const BUILTIN_PRESETS: BuiltinPreset[] = [
   {
     id: 'telaat',
     label: 'Te Laat Briefje',
-    description: 'Direct printen zonder invulhaakjes',
-    payload: {
-      title: 'TE LAAT BRIEFJE',
-      subtitle: 'Melding van binnenkomst',
-      showTitle: true,
-      showTimestamp: true,
-      footerText: 'Goedgekeurd voor toegang tot de les',
-      showFooter: true,
-      cutPaper: true,
-      feedLines: 2,
-      openCashDrawer: false,
-      lines: [
-        {
-          id: 'p_laat_1',
-          type: 'text',
-          text: 'TOEGANG TOT DE LES',
-          align: 'center',
-          bold: true,
-          large: true,
-        },
-        { id: 'p_laat_2', type: 'separator' },
-        {
-          id: 'p_laat_3',
-          type: 'text',
-          text: 'Leerling heeft zich te laat gemeld en mag de les binnen.',
-          align: 'left',
-          bold: false,
-          large: false,
-        },
-        { id: 'p_laat_4', type: 'spacer' },
-        {
-          id: 'p_laat_5',
-          type: 'two_col',
-          text: 'Status:',
-          rightText: 'Gemeld',
-          bold: true,
-        },
-        {
-          id: 'p_laat_6',
-          type: 'two_col',
-          text: 'Afgegeven door:',
-          rightText: 'Balie',
-          bold: false,
-        },
-      ],
-    },
+    description: 'Schoolbriefje met leerling, lesuur & tijd',
+    payload: buildTeLaatPayload(getDefaultTeLaatFields()),
   },
   {
     id: 'memo',
@@ -368,17 +429,22 @@ export const CustomReceiptScreen: React.FC = () => {
 
   // Custom Receipt Editor State
   const defaultSize = (receiptPrinterConfig.receiptSize || '80mm') as ReceiptSizeId;
-  const [title, setTitle] = useState<string>(BUILTIN_PRESETS[0].payload.title);
-  const [subtitle, setSubtitle] = useState<string>('');
-  const [showTitle, setShowTitle] = useState<boolean>(true);
-  const [showTimestamp, setShowTimestamp] = useState<boolean>(true);
-  const [footerText, setFooterText] = useState<string>('WerkPay Kassa Systeem');
-  const [showFooter, setShowFooter] = useState<boolean>(false);
+  const [activePresetId, setActivePresetId] = useState<string>('telaat');
+  const [teLaatFields, setTeLaatFields] = useState<TeLaatFields>(() => getDefaultTeLaatFields());
+  const initialTeLaatPayload = useMemo(() => buildTeLaatPayload(getDefaultTeLaatFields()), []);
+  const [title, setTitle] = useState<string>(initialTeLaatPayload.title);
+  const [subtitle, setSubtitle] = useState<string>(initialTeLaatPayload.subtitle || '');
+  const [showTitle, setShowTitle] = useState<boolean>(Boolean(initialTeLaatPayload.showTitle));
+  const [showTimestamp, setShowTimestamp] = useState<boolean>(
+    Boolean(initialTeLaatPayload.showTimestamp)
+  );
+  const [footerText, setFooterText] = useState<string>(initialTeLaatPayload.footerText || '');
+  const [showFooter, setShowFooter] = useState<boolean>(Boolean(initialTeLaatPayload.showFooter));
   const [receiptSize, setReceiptSize] = useState<ReceiptSizeId>(defaultSize);
   const [cutPaper, setCutPaper] = useState<boolean>(receiptPrinterConfig.cutPaper !== false);
   const [openCashDrawer, setOpenCashDrawer] = useState<boolean>(false);
   const [lines, setLines] = useState<CustomReceiptLine[]>(() =>
-    cloneLines(BUILTIN_PRESETS[0].payload.lines)
+    cloneLines(initialTeLaatPayload.lines)
   );
 
   // Saved templates & history
@@ -434,8 +500,10 @@ export const CustomReceiptScreen: React.FC = () => {
   );
 
   const applyPayloadToEditor = (
-    src: Omit<CustomReceiptPayload, 'id' | 'createdAt'> & { receiptSize?: ReceiptSizeId }
+    src: Omit<CustomReceiptPayload, 'id' | 'createdAt'> & { receiptSize?: ReceiptSizeId },
+    presetId = ''
   ) => {
+    setActivePresetId(presetId);
     setTitle(src.title || '');
     setSubtitle(src.subtitle || '');
     setShowTitle(src.showTitle !== false);
@@ -448,6 +516,31 @@ export const CustomReceiptScreen: React.FC = () => {
     setCutPaper(src.cutPaper !== undefined ? Boolean(src.cutPaper) : true);
     setOpenCashDrawer(Boolean(src.openCashDrawer));
     setLines(cloneLines(src.lines && src.lines.length > 0 ? src.lines : []));
+  };
+
+  const updateTeLaatFields = (patch: Partial<TeLaatFields>) => {
+    setTeLaatFields((prev) => {
+      const next: TeLaatFields = { ...prev, ...patch };
+      const built = buildTeLaatPayload(next);
+      setTitle(built.title);
+      setSubtitle(built.subtitle || '');
+      setShowTitle(Boolean(built.showTitle));
+      setShowTimestamp(Boolean(built.showTimestamp));
+      setFooterText(built.footerText || '');
+      setShowFooter(Boolean(built.showFooter));
+      setLines(cloneLines(built.lines));
+      return next;
+    });
+  };
+
+  const selectBuiltinPreset = (presetItem: BuiltinPreset) => {
+    if (presetItem.id === 'telaat') {
+      const freshFields = { ...teLaatFields, timestampMs: Date.now() };
+      setTeLaatFields(freshFields);
+      applyPayloadToEditor(buildTeLaatPayload(freshFields), 'telaat');
+      return;
+    }
+    applyPayloadToEditor(presetItem.payload, presetItem.id);
   };
 
   const addLine = (type: CustomReceiptLine['type']) => {
@@ -775,21 +868,154 @@ export const CustomReceiptScreen: React.FC = () => {
                 <span className="text-[11px] text-slate-400">Klik om direct in te vullen</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {BUILTIN_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => applyPayloadToEditor(p.payload)}
-                    className="p-2.5 rounded-lg bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/50 text-left transition"
-                  >
-                    <div className="text-xs font-bold text-slate-100 truncate">{p.label}</div>
-                    <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                      {p.description}
-                    </div>
-                  </button>
-                ))}
+                {BUILTIN_PRESETS.map((p) => {
+                  const isActive = activePresetId === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => selectBuiltinPreset(p)}
+                      className={`p-2.5 rounded-lg border text-left transition ${
+                        isActive
+                          ? 'bg-cyan-500/15 border-cyan-400/70'
+                          : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800 hover:border-cyan-500/50'
+                      }`}
+                    >
+                      <div className={`text-xs font-bold truncate ${isActive ? 'text-cyan-300' : 'text-slate-100'}`}>
+                        {p.label}
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        {p.description}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
+
+            {activePresetId === 'telaat' && (
+              <div className="bg-slate-900 border border-cyan-500/35 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h2 className="text-sm font-bold text-cyan-200">
+                      Te Laat Briefje Snel Invullen
+                    </h2>
+                    <p className="text-[11px] text-slate-400">
+                      Vult direct het schoolbriefje-formaat in (lege leerlingvelden worden weggelaten).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateTeLaatFields({ timestampMs: Date.now() })}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Tijd nu vernieuwen</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Naam leerling
+                    </label>
+                    <input
+                      type="text"
+                      value={teLaatFields.naamLeerling}
+                      onChange={(e) => updateTeLaatFields({ naamLeerling: e.target.value })}
+                      placeholder="Optioneel..."
+                      className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Leerlingnummer
+                    </label>
+                    <input
+                      type="text"
+                      value={teLaatFields.leerlingnummer}
+                      onChange={(e) => updateTeLaatFields({ leerlingnummer: e.target.value })}
+                      placeholder="Optioneel..."
+                      className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-1.5 text-xs text-white font-mono outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Klas
+                    </label>
+                    <input
+                      type="text"
+                      value={teLaatFields.klas}
+                      onChange={(e) => updateTeLaatFields({ klas: e.target.value })}
+                      placeholder="Bijv. an2a"
+                      className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Lesuur
+                    </label>
+                    <input
+                      type="text"
+                      value={teLaatFields.lesuur}
+                      onChange={(e) => updateTeLaatFields({ lesuur: e.target.value })}
+                      placeholder="Bijv. 2"
+                      className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-1.5 text-xs text-white font-mono outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Aantal x te laat
+                    </label>
+                    <input
+                      type="text"
+                      value={teLaatFields.aantalKeer}
+                      onChange={(e) => updateTeLaatFields({ aantalKeer: e.target.value })}
+                      placeholder="Bijv. 1"
+                      className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-lg px-3 py-1.5 text-xs text-white font-mono outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-300 block">
+                      Status melding
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      {(['Ongeldig te laat', 'Geldig te laat'] as const).map((stOpt) => (
+                        <button
+                          key={stOpt}
+                          type="button"
+                          onClick={() => updateTeLaatFields({ statusText: stOpt })}
+                          className={`flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold border transition whitespace-nowrap ${
+                            teLaatFields.statusText === stOpt
+                              ? stOpt === 'Ongeldig te laat'
+                                ? 'bg-rose-500/20 border-rose-400/60 text-rose-200'
+                                : 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {stOpt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer pt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={teLaatFields.includeEmptyStudentFields}
+                    onChange={(e) =>
+                      updateTeLaatFields({ includeEmptyStudentFields: e.target.checked })
+                    }
+                    className="rounded border-slate-700 bg-slate-950 text-cyan-500"
+                  />
+                  <span>Lege leerling-regels ook printen (om met pen op papier in te vullen)</span>
+                </label>
+              </div>
+            )}
 
             {/* Header & Paper Options */}
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">

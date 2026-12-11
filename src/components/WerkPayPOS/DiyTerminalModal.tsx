@@ -22,6 +22,8 @@ import { getAllBankAccountsFromFirestore } from '../../services/firestoreSync';
 import {
   authorizedServerFetch,
   ensureAdminServerSession,
+  FIREBASE_REST_BASE,
+  FIREBASE_WEB_API_KEY,
   getActiveHardwareTerminalId,
   getHardwareTerminalEffectiveConfig,
   getTimedMessageRemainingSec,
@@ -87,6 +89,11 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [liveTerminalState, setLiveTerminalState] = useState<HardwareTerminalState | null>(null);
 
   // Flash-Once Pairing & 4-slot Wi-Fi/Hotspot generator state
+  const [secretsConnectionMode, setSecretsConnectionMode] = useState<'github_firestore' | 'server_relay'>(() =>
+    typeof window !== 'undefined' && window.location.hostname.toLowerCase().includes('github.io')
+      ? 'github_firestore'
+      : 'server_relay'
+  );
   const [pairedDeviceToken, setPairedDeviceToken] = useState<string>('');
   const [pairingBusy, setPairingBusy] = useState<boolean>(false);
   const [showServerAuthPrompt, setShowServerAuthPrompt] = useState<boolean>(false);
@@ -384,11 +391,14 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     setTimeout(() => setDownloaded(false), 2000);
   };
 
+  const isGithubFirestoreMode = secretsConnectionMode === 'github_firestore';
   const secretsInput = {
     terminalId: activeTerminalId || 'pin01',
-    serverUrl: serverOriginUrl,
-    deviceToken: pairedDeviceToken || 'KOPPEL_EERST_VIA_KNOP',
+    serverUrl: isGithubFirestoreMode ? '' : serverOriginUrl,
+    deviceToken: isGithubFirestoreMode ? '' : pairedDeviceToken || 'KOPPEL_EERST_VIA_KNOP',
     wifiNetworks: wifiSlots,
+    firestoreDocBase: isGithubFirestoreMode ? `${FIREBASE_REST_BASE}/hardware_terminals` : '',
+    firebaseApiKey: isGithubFirestoreMode ? FIREBASE_WEB_API_KEY : '',
   };
   const secretsHeaderCode = buildTerminalSecretsHeader(secretsInput);
   const secretsJsonCode = buildTerminalSecretsJson(secretsInput);
@@ -1638,29 +1648,64 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                     </form>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Server URL (WerkPay Backend)</label>
-                      <input
-                        type="text"
-                        value={serverOriginUrl}
-                        onChange={(e) => setServerOriginUrl(e.target.value)}
-                        className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-slate-400 block mb-1">
-                        Device Token (Terminal: <span className="text-cyan-300 font-mono">{activeTerminalId || 'pin01'}</span>)
-                      </label>
-                      <input
-                        type="text"
-                        value={pairedDeviceToken}
-                        onChange={(e) => setPairedDeviceToken(e.target.value)}
-                        placeholder="Klik op 'Koppel Terminal & Genereer Token'"
-                        className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-emerald-300"
-                      />
-                    </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-[11px] font-bold text-slate-300">WerkPay Versie:</span>
+                    <button
+                      type="button"
+                      onClick={() => setSecretsConnectionMode('github_firestore')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        isGithubFirestoreMode
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-black'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      GitHub Pages (Standaard / Direct Firestore)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSecretsConnectionMode('server_relay')}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition ${
+                        !isGithubFirestoreMode
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-black'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
+                      }`}
+                    >
+                      WerkPay Server Relay (+ Draadloze OTA)
+                    </button>
                   </div>
+
+                  {isGithubFirestoreMode ? (
+                    <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/35 text-[11px] text-emerald-100 leading-relaxed">
+                      <strong>GitHub Pages modus (Standaard):</strong> <code className="text-emerald-300">SECRET_SERVER_URL</code> en{' '}
+                      <code className="text-emerald-300">SECRET_DEVICE_TOKEN</code> blijven bewust leeg (<code className="text-emerald-300">&quot;&quot;</code>).{' '}
+                      <code className="text-emerald-300">SECRET_FIRESTORE_DOC_BASE</code> &amp; <code className="text-emerald-300">SECRET_FIRESTORE_API_KEY</code> worden automatisch ingevuld in jouw lokale{' '}
+                      <code className="text-emerald-300">secrets.h</code> (terminal: <span className="font-mono font-bold">{activeTerminalId || 'pin01'}</span>).
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-400 block mb-1">Server URL (WerkPay Backend)</label>
+                        <input
+                          type="text"
+                          value={serverOriginUrl}
+                          onChange={(e) => setServerOriginUrl(e.target.value)}
+                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-400 block mb-1">
+                          Device Token (Terminal: <span className="text-cyan-300 font-mono">{activeTerminalId || 'pin01'}</span>)
+                        </label>
+                        <input
+                          type="text"
+                          value={pairedDeviceToken}
+                          onChange={(e) => setPairedDeviceToken(e.target.value)}
+                          placeholder="Klik op 'Koppel Terminal & Genereer Token'"
+                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-emerald-300"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
