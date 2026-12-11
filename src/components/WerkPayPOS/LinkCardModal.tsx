@@ -21,8 +21,7 @@ import {
   isVirtualCardNumber,
   parseLinkedUids,
 } from '../../services/store';
-import { getWebNfcSupportInfo, startWebNfcScan, writeWerkPayNdefTag } from '../../services/webNfc';
-import { CheckCircle2, Radio, Loader2, Tag, AlertTriangle, Plus, Smartphone } from 'lucide-react';
+import { CheckCircle2, Radio, Loader2, Tag, AlertTriangle, Plus } from 'lucide-react';
 
 interface LinkCardModalProps {
   onClose: () => void;
@@ -49,11 +48,6 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
   const [manualUid, setManualUid] = useState<string>('');
   const [showManual, setShowManual] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
-  const [phoneScanning, setPhoneScanning] = useState<boolean>(false);
-  const [phoneNdefWriting, setPhoneNdefWriting] = useState<boolean>(false);
-  const [phoneNfcMsg, setPhoneNfcMsg] = useState<string>('');
-  const phoneAbortRef = useRef<AbortController | null>(null);
-  const webNfcInfo = getWebNfcSupportInfo();
 
   const terminalIdRef = useRef(terminalId);
   terminalIdRef.current = terminalId;
@@ -70,65 +64,6 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
   linkModeRef.current = linkMode;
   const tagLabelRef = useRef(tagLabel);
   tagLabelRef.current = tagLabel;
-
-  const stopPhoneScan = () => {
-    if (phoneAbortRef.current) {
-      phoneAbortRef.current.abort();
-      phoneAbortRef.current = null;
-    }
-    setPhoneScanning(false);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (phoneAbortRef.current) phoneAbortRef.current.abort();
-    };
-  }, []);
-
-  const handleStartPhoneNfcLink = async () => {
-    if (phoneScanning) {
-      stopPhoneScan();
-      return;
-    }
-    setSaveError(null);
-    setPhoneNfcMsg('Houd de WerkPay-pas of NFC-tag tegen de achterkant van de telefoon...');
-    const ctrl = new AbortController();
-    phoneAbortRef.current = ctrl;
-    setPhoneScanning(true);
-    try {
-      await startWebNfcScan({
-        signal: ctrl.signal,
-        onReading: async (res) => {
-          stopPhoneScan();
-          handledRef.current = true;
-          setPhoneNfcMsg(`Pas gelezen (${res.uid})`);
-          await commitScannedUid(res.uid, false);
-        },
-        onError: (msg) => {
-          setPhoneNfcMsg(msg);
-          setSaveError(msg);
-          stopPhoneScan();
-        },
-      });
-    } catch (err: any) {
-      stopPhoneScan();
-      if (err?.name !== 'AbortError') {
-        const msg = err?.message || 'Telefoon-NFC kon niet starten.';
-        setPhoneNfcMsg(msg);
-        setSaveError(msg);
-      }
-    }
-  };
-
-  const handleFormatWerkPayNdef = async (uidToWrite: string) => {
-    stopPhoneScan();
-    setPhoneNdefWriting(true);
-    setPhoneNfcMsg('Houd de NFC-tag 2 seconden tegen je telefoon om WerkPay-NDEF te schrijven...');
-    const res = await writeWerkPayNdefTag(uidToWrite);
-    setPhoneNdefWriting(false);
-    setPhoneNfcMsg(res.message);
-    showToast(res.message, res.success ? 'success' : 'error');
-  };
 
   const commitScannedUid = async (rawUid: string, fromPico: boolean) => {
     const uid = normalizeCardUid(rawUid);
@@ -364,7 +299,6 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
   };
 
   const handleClose = () => {
-    stopPhoneScan();
     if (lockAcquiredRef.current) {
       lockAcquiredRef.current = false;
       releaseHardwareTerminalIfOwned(claimTokenRef.current, terminalIdRef.current).catch(() => {});
@@ -514,53 +448,6 @@ export const LinkCardModal: React.FC<LinkCardModalProps> = ({
             >
               Forceer Vrijgeven &amp; Opnieuw Scannen
             </button>
-          )}
-        </div>
-
-        {/* Telefoon-NFC Scan & WerkPay NDEF Formatteren */}
-        <div className="space-y-2">
-          {webNfcInfo.supported ? (
-            <div className="space-y-2">
-              {!linkedUid && (
-                <button
-                  type="button"
-                  disabled={saving || phoneNdefWriting}
-                  onClick={handleStartPhoneNfcLink}
-                  className={`w-full min-h-[48px] px-4 py-2.5 rounded-xl border font-black text-xs flex items-center justify-center gap-2 transition ${
-                    phoneScanning
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 animate-pulse'
-                      : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200'
-                  }`}
-                >
-                  <Smartphone className="w-4 h-4" />
-                  <span>{phoneScanning ? 'Scannen actief... Tik om te stoppen' : 'Scan via Telefoon-NFC (Android)'}</span>
-                </button>
-              )}
-
-              {(linkedUid || (targetAcc && normalizeCardUid(targetAcc.card_uid) && !isVirtualCardNumber(targetAcc.card_uid))) && (
-                <button
-                  type="button"
-                  disabled={saving || phoneNdefWriting}
-                  onClick={() => handleFormatWerkPayNdef(linkedUid || targetAcc?.card_uid || '')}
-                  className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/30 text-cyan-200 font-bold text-xs flex items-center justify-center gap-2 transition"
-                >
-                  <Smartphone className="w-4 h-4" />
-                  <span>
-                    {phoneNdefWriting
-                      ? 'Houd NFC-tag bij telefoon...'
-                      : 'Pas formatteren voor Telefoon-NFC (NDEF)'}
-                  </span>
-                </button>
-              )}
-
-              {phoneNfcMsg && (
-                <p className="text-[11px] text-cyan-300 text-center">{phoneNfcMsg}</p>
-              )}
-            </div>
-          ) : (
-            <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400">
-              <strong className="text-slate-300">{webNfcInfo.headline}:</strong> {webNfcInfo.detail}
-            </div>
           )}
         </div>
 
