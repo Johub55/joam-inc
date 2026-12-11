@@ -15,12 +15,14 @@ import type {
   Order,
   SavedCustomReceiptTemplate,
 } from '../../types';
+import { BarcodeGraphic } from './BarcodeGraphic';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
   ArrowDown,
   ArrowUp,
+  Barcode,
   Cable,
   Check,
   Copy,
@@ -53,6 +55,56 @@ interface BuiltinPreset {
 }
 
 const BUILTIN_PRESETS: BuiltinPreset[] = [
+  {
+    id: 'telaat',
+    label: 'Te Laat Briefje',
+    description: 'Direct printen zonder invulhaakjes',
+    payload: {
+      title: 'TE LAAT BRIEFJE',
+      subtitle: 'Melding van binnenkomst',
+      showTitle: true,
+      showTimestamp: true,
+      footerText: 'Goedgekeurd voor toegang tot de les',
+      showFooter: true,
+      cutPaper: true,
+      feedLines: 2,
+      openCashDrawer: false,
+      lines: [
+        {
+          id: 'p_laat_1',
+          type: 'text',
+          text: 'TOEGANG TOT DE LES',
+          align: 'center',
+          bold: true,
+          large: true,
+        },
+        { id: 'p_laat_2', type: 'separator' },
+        {
+          id: 'p_laat_3',
+          type: 'text',
+          text: 'Leerling heeft zich te laat gemeld en mag de les binnen.',
+          align: 'left',
+          bold: false,
+          large: false,
+        },
+        { id: 'p_laat_4', type: 'spacer' },
+        {
+          id: 'p_laat_5',
+          type: 'two_col',
+          text: 'Status:',
+          rightText: 'Gemeld',
+          bold: true,
+        },
+        {
+          id: 'p_laat_6',
+          type: 'two_col',
+          text: 'Afgegeven door:',
+          rightText: 'Balie',
+          bold: false,
+        },
+      ],
+    },
+  },
   {
     id: 'memo',
     label: 'Notitie / Memo',
@@ -299,6 +351,7 @@ export const CustomReceiptScreen: React.FC = () => {
     orders,
     activeReceiptOrder,
     setActiveReceiptOrder,
+    activeCustomReceipt,
     receiptPrinterConfig,
     printerConnectionInfo,
     activePrinterHost,
@@ -403,6 +456,8 @@ export const CustomReceiptScreen: React.FC = () => {
         ? { id: makeLineId(), type: 'text', text: '', align: 'left', bold: false, large: false }
         : type === 'two_col'
         ? { id: makeLineId(), type: 'two_col', text: '', rightText: '', bold: false }
+        : type === 'barcode'
+        ? { id: makeLineId(), type: 'barcode', text: 'GC-1234-5678', align: 'center' }
         : { id: makeLineId(), type };
     setLines((prev) => [...prev, base]);
   };
@@ -593,7 +648,7 @@ export const CustomReceiptScreen: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col h-[calc(100vh-108px)] overflow-y-auto bg-slate-950 p-4 sm:p-6 space-y-5">
-      {!activeReceiptOrder && (
+      {!activeReceiptOrder && !activeCustomReceipt && (
         <style>{`@page { size: ${preset.pageCssSize}; margin: ${isA4 ? '12mm' : '1mm'}; }`}</style>
       )}
 
@@ -854,6 +909,14 @@ export const CustomReceiptScreen: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => addLine('barcode')}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Barcode className="w-3.5 h-3.5" />
+                    <span>Barcode</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => addLine('separator')}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
                   >
@@ -889,6 +952,8 @@ export const CustomReceiptScreen: React.FC = () => {
                             ? 'Vrije tekstblok'
                             : line.type === 'two_col'
                             ? '2 Kolommen (Links + Rechts)'
+                            : line.type === 'barcode'
+                            ? 'Scanbare Barcode (Code 128)'
                             : line.type === 'separator'
                             ? 'Scheidingslijn (---)'
                             : 'Witregel'}
@@ -1033,6 +1098,16 @@ export const CustomReceiptScreen: React.FC = () => {
                         </div>
                       )}
 
+                      {line.type === 'barcode' && (
+                        <input
+                          type="text"
+                          value={line.text || ''}
+                          onChange={(e) => updateLine(line.id, { text: e.target.value })}
+                          placeholder="Scan of typ barcode code (bijv. GC-8932-XXXX)..."
+                          className="w-full bg-slate-900 border border-slate-800 focus:border-amber-400 rounded-lg px-3 py-2 text-xs font-mono text-amber-300 outline-none"
+                        />
+                      )}
+
                       {line.type === 'separator' && (
                         <div className="border-b border-dashed border-slate-600 my-1" />
                       )}
@@ -1143,7 +1218,7 @@ export const CustomReceiptScreen: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => applyPayloadToEditor(BUILTIN_PRESETS[5].payload)}
+                  onClick={() => applyPayloadToEditor(BUILTIN_PRESETS[BUILTIN_PRESETS.length - 1].payload)}
                   className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -1161,7 +1236,7 @@ export const CustomReceiptScreen: React.FC = () => {
                     } as React.CSSProperties
                   }
                   className={`${
-                    !activeReceiptOrder ? 'printable-receipt-sheet' : ''
+                    !activeReceiptOrder && !activeCustomReceipt ? 'printable-receipt-sheet' : ''
                   } w-full bg-white text-slate-950 font-mono shadow-xl rounded-lg ${
                     receiptSize === '44mm'
                       ? 'p-2.5 text-[10px] leading-tight'
@@ -1207,6 +1282,15 @@ export const CustomReceiptScreen: React.FC = () => {
                       }
                       if (line.type === 'spacer') {
                         return <div key={line.id} className="h-3" />;
+                      }
+                      if (line.type === 'barcode') {
+                        return (
+                          <BarcodeGraphic
+                            key={line.id}
+                            code={line.text || ''}
+                            compact={isCompactRoll}
+                          />
+                        );
                       }
                       if (line.type === 'two_col') {
                         return (

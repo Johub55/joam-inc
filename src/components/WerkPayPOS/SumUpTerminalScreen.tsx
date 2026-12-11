@@ -31,6 +31,7 @@ import { generateGiftCardCode } from '../../services/discountService';
 import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 import { AudioFX } from '../../services/audio';
 import { getProductImagePresentation } from '../../services/productImages';
+import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { Order } from '../../types';
 import {
   CreditCard,
@@ -73,7 +74,9 @@ import {
   Megaphone,
   Star,
   Clock,
-  ChefHat
+  ChefHat,
+  Barcode,
+  Printer
 } from 'lucide-react';
 
 interface SumUpTerminalScreenProps {
@@ -123,6 +126,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     giftCards,
     createGiftCard,
     topUpGiftCard,
+    printGiftCardReceipt,
     brandConfig,
     customBranding,
     isOnline
@@ -970,6 +974,28 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     if (!clean) return null;
     return giftCards.find(g => g.code.toUpperCase() === clean) || null;
   }, [giftCards, giftSearch]);
+
+  useBarcodeScanner({
+    enabled: activeTab === 'kassa_tools' || showGiftSection,
+    onScan: (rawScanned) => {
+      const clean = rawScanned.trim().toUpperCase();
+      if (!clean) return;
+      const match = giftCards.find((g) => g.code.toUpperCase() === clean);
+      if (match || clean.startsWith('GC-') || clean.startsWith('PRV') || clean.startsWith('WD')) {
+        setShowGiftSection(true);
+        setGiftSearch(clean);
+        try {
+          if (match) AudioFX.success();
+          else AudioFX.beep();
+        } catch {}
+        if (match) {
+          showToast(`🎁 Cadeaubon ${match.code} gescand — Saldo: ${euro(match.current_balance)}`, 'success');
+        } else {
+          showToast(`Code "${clean}" gescand — geen cadeaukaart gevonden.`, 'warning');
+        }
+      }
+    },
+  });
 
   const handleQuickAddProduct = (prodName: string, price: number, emoji?: string) => {
     setAccumulatedTotal(prev => Math.round((prev + price) * 100) / 100);
@@ -2171,13 +2197,32 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                 {showGiftSection && (
                   <div className="space-y-3 pt-2 border-t border-slate-800">
                     <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        value={giftSearch}
-                        onChange={e => setGiftSearch(e.target.value)}
-                        placeholder="Voer cadeaukaart code in (bijv. GIFT-...)..."
-                        className="flex-1 min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-mono uppercase focus:outline-none focus:border-purple-500"
-                      />
+                      <div className="relative flex-1">
+                        <input
+                          type="text"
+                          value={giftSearch}
+                          onChange={e => setGiftSearch(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' && giftSearch.trim()) {
+                              e.preventDefault();
+                              const clean = giftSearch.trim().toUpperCase();
+                              const match = giftCards.find(g => g.code.toUpperCase() === clean);
+                              if (match) {
+                                try { AudioFX.success(); } catch {}
+                                showToast(`🎁 ${match.code} — Saldo: ${euro(match.current_balance)}`, 'success');
+                              } else {
+                                showToast(`Geen cadeaukaart gevonden voor "${clean}".`, 'warning');
+                              }
+                            }
+                          }}
+                          placeholder="Scan barcode of typ code (GC-...)..."
+                          className="w-full min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl pl-3 pr-20 py-2 text-xs text-white font-mono uppercase focus:outline-none focus:border-purple-500"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-cyan-300 flex items-center gap-1 pointer-events-none">
+                          <Barcode className="w-3.5 h-3.5" />
+                          <span>USB</span>
+                        </span>
+                      </div>
                       <div className="flex items-center gap-1.5">
                         <input
                           type="number"
@@ -2204,23 +2249,33 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                     </div>
 
                     {foundGiftCard && (
-                      <div className="bg-slate-950 border border-purple-500/40 rounded-xl p-3 flex items-center justify-between gap-2">
+                      <div className="bg-slate-950 border border-purple-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="font-mono font-black text-xs text-purple-300">{foundGiftCard.code}</div>
                           <div className="text-xs text-slate-300">
                             Saldo: <strong className="text-emerald-400 font-mono tabular-nums">{euro(foundGiftCard.current_balance)}</strong>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            topUpGiftCard(foundGiftCard.id, 10);
-                            showToast(`+€ 10,00 bijgeboekt op ${foundGiftCard.code}`, 'success');
-                          }}
-                          className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-black"
-                        >
-                          +€10 Opwaarderen
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => printGiftCardReceipt(foundGiftCard)}
+                            className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 transition"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Print Cadeaubon</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              topUpGiftCard(foundGiftCard.id, 10);
+                              showToast(`+€ 10,00 bijgeboekt op ${foundGiftCard.code}`, 'success');
+                            }}
+                            className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-black"
+                          >
+                            +€10 Opwaarderen
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

@@ -1,10 +1,12 @@
 import type {
   CustomReceiptPayload,
+  GiftCard,
   Order,
   PosUser,
   ReceiptPrinterConfig,
   ReceiptStyleType,
 } from '../types';
+import { sanitizeBarcodeText } from './barcode';
 
 export type ReceiptSizeId = '44mm' | '58mm' | '76mm' | '80mm' | 'a4';
 
@@ -499,6 +501,38 @@ class EscPosBuilder {
     return this;
   }
 
+  public barcode(rawCode: string, cols: number): this {
+    const clean = sanitizeBarcodeText(rawCode, cols <= 32 ? 20 : 32);
+    if (!clean) return this;
+
+    // Select safe narrow bar width so Code 128 fits inside 44mm/58mm printable dots
+    const moduleWidth = cols <= 24 || (cols <= 32 && clean.length > 13) ? 1 : 2;
+    const heightDots = cols <= 32 ? 54 : 68;
+
+    this.align('center')
+      .bold(false)
+      .size(false, false)
+      .raw(0x1d, 0x48, 0x02) // GS H 2: HRI human-readable text below barcode
+      .raw(0x1d, 0x66, 0x01) // GS f 1: HRI Font B (compact)
+      .raw(0x1d, 0x68, heightDots) // GS h: barcode height
+      .raw(0x1d, 0x77, moduleWidth); // GS w: bar module width
+
+    // GS k 73 n { B <data> (Code 128 Subset B)
+    const dataBytes: number[] = [0x7b, 0x42];
+    for (let i = 0; i < clean.length; i++) {
+      const code = clean.charCodeAt(i);
+      if (code >= 0x20 && code <= 0x7e) {
+        dataBytes.push(code);
+      }
+    }
+    if (dataBytes.length > 2) {
+      this.raw(0x1d, 0x6b, 73, dataBytes.length, ...dataBytes);
+      this.bytes.push(0x0a);
+    }
+    this.align('left');
+    return this;
+  }
+
   public openCashDrawer(): this {
     return this.raw(0x1b, 0x70, 0x00, 0x19, 0xfa);
   }
@@ -839,6 +873,10 @@ export function buildCustomEscPosReceiptBytes(
       b.align('left').bold(false).size(false, false).line('');
       continue;
     }
+    if (item.type === 'barcode') {
+      b.barcode(item.text || '', cols);
+      continue;
+    }
     if (item.type === 'two_col') {
       const useBold = Boolean(item.bold);
       const colLimit = useBold ? boldCols : cols;
@@ -884,6 +922,103 @@ export function buildCustomEscPosReceiptBytes(
 
   b.align('left').feedAndCut(feedLines, cutPaper);
   return b.toUint8Array();
+}
+
+export function buildGiftCardReceiptPayload(
+  card: Pick<GiftCard, 'code' | 'current_balance'> & {
+    initial_balance?: number;
+    recipient_name?: string;
+    sender_name?: string;
+    message?: string;
+    notes?: string;
+  },
+  size?: ReceiptSizeId
+): CustomReceiptPayload {
+  const cleanCode = String(card.code || '').trim().toUpperCase();
+  const balance = Number.isFinite(Number(card.current_balance))
+    ? Number(card.current_balance)
+    : Number(card.initial_balance || 0);
+  const formattedAmt = `€ ${balance.toFixed(2).replace('.', ',')}`;
+
+  const lines: CustomReceiptPayload['lines'] = [
+    {
+      id: `gc_amt_${Date.now()}`,
+      type: 'text',
+      text: formattedAmt,
+      align: 'center',
+      bold: true,
+      large: true,
+    },
+    { id: `gc_sep1_${Date.now()}`, type: 'separator' },
+    {
+      id: `gc_bar_${Date.now()}`,
+      type: 'barcode',
+      text: cleanCode,
+      align: 'center',
+    },
+    { id: `gc_sep2_${Date.now()}`, type: 'separator' },
+    {
+      id: `gc_code_${Date.now()}`,
+      type: 'two_col',
+      text: 'Code:',
+      rightText: cleanCode,
+      bold: true,
+    },
+  ];
+
+  if (card.recipient_name?.trim()) {
+    lines.push({
+      id: `gc_rec_${Date.now()}`,
+      type: 'two_col',
+      text: 'Voor:',
+      rightText: card.recipient_name.trim(),
+      bold: false,
+    });
+  }
+  if (card.sender_name?.trim()) {
+    lines.push({
+      id: `gc_snd_${Date.now()}`,
+      type: 'two_col',
+      text: 'Van:',
+      rightText: card.sender_name.trim(),
+      bold: false,
+    });
+  }
+  if (card.message?.trim()) {
+    lines.push({
+      id: `gc_msg_${Date.now()}`,
+      type: 'text',
+      text: `"${card.message.trim()}"`,
+      align: 'center',
+      bold: false,
+      large: false,
+    });
+  }
+
+  lines.push({
+    id: `gc_info_${Date.now()}`,
+    type: 'text',
+    text: 'Inwisselbaar aan de kassa & terminal',
+    align: 'center',
+    bold: false,
+    large: false,
+  });
+
+  return {
+    id: `giftcard_${cleanCode}_${Date.now()}`,
+    title: 'WERKDONALDS CADEAUBON',
+    subtitle: 'Waardebon / Gift Card',
+    showTitle: true,
+    showTimestamp: true,
+    footerText: 'Scan barcode bij afrekenen',
+    showFooter: true,
+    receiptSize: size,
+    cutPaper: true,
+    feedLines: 2,
+    openCashDrawer: false,
+    lines,
+    createdAt: Date.now(),
+  };
 }
 
 export type ThermalTransportType = 'serial' | 'usb' | 'ble' | 'network' | null;

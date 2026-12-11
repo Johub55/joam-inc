@@ -2,13 +2,16 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { showToast } from '../../services/appToast';
-import { RECEIPT_SIZE_PRESETS, receiptPrinter } from '../../services/receiptPrinter';
+import { RECEIPT_SIZE_PRESETS, ReceiptSizeId, receiptPrinter } from '../../services/receiptPrinter';
+import { BarcodeGraphic } from './BarcodeGraphic';
 import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock, Wifi } from 'lucide-react';
 
 export const ReceiptModal: React.FC = () => {
   const {
     activeReceiptOrder,
     setActiveReceiptOrder,
+    activeCustomReceipt,
+    setActiveCustomReceipt,
     setTrackedOrderNo,
     receiptPrinterConfig,
     currentPosUser,
@@ -16,6 +19,7 @@ export const ReceiptModal: React.FC = () => {
     activePrinterHost,
     canAccountPrint,
     printOrderSmart,
+    printCustomReceiptSmart,
     scanAndSyncPrinterHost,
     deviceId
   } = useApp();
@@ -74,6 +78,171 @@ export const ReceiptModal: React.FC = () => {
     printOrderSmart,
     isA4
   ]);
+
+  if (!activeReceiptOrder && !activeCustomReceipt) return null;
+
+  if (!activeReceiptOrder && activeCustomReceipt) {
+    const customSize = (activeCustomReceipt.receiptSize || receiptSize || '80mm') as ReceiptSizeId;
+    const customPreset = RECEIPT_SIZE_PRESETS[customSize] || RECEIPT_SIZE_PRESETS['80mm'];
+    const customCompact = customSize === '44mm' || customSize === '58mm';
+    const customA4 = customSize === 'a4';
+
+    const handleThermalCustomPrint = async () => {
+      setPrinterBusy(true);
+      try {
+        const res = await printCustomReceiptSmart(activeCustomReceipt);
+        showToast(res.message, res.success ? 'success' : 'info');
+      } catch (e: any) {
+        showToast(e?.message || 'Printen mislukt.', 'error');
+      } finally {
+        setPrinterBusy(false);
+      }
+    };
+
+    return (
+      <div className="fixed inset-0 z-[10050] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+        <style>{`@page { size: ${customPreset.pageCssSize}; margin: ${customA4 ? '12mm' : '1mm'}; }`}</style>
+        <div
+          className={`bg-slate-900 border border-slate-700 rounded-3xl w-full ${
+            customA4 ? 'max-w-2xl' : 'max-w-md'
+          } max-h-[94vh] overflow-hidden shadow-2xl flex flex-col`}
+        >
+          <div className="no-print px-4 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-300 font-bold text-xs">
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>{activeCustomReceipt.title || 'Bon Printen'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveCustomReceipt(null)}
+              className="w-7 h-7 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 flex items-center justify-center text-xs"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto bg-slate-800/40 p-3 sm:p-4 flex justify-center">
+            <div
+              style={
+                {
+                  maxWidth: `${customPreset.previewMaxWidthPx}px`,
+                  '--wd-receipt-print-width': `${customPreset.printableWidthMm}mm`,
+                } as React.CSSProperties
+              }
+              className={`printable-receipt-sheet w-full bg-white text-slate-950 font-mono shadow-xl select-text rounded-lg ${
+                customSize === '44mm'
+                  ? 'p-2.5 text-[10px] leading-tight'
+                  : customCompact
+                  ? 'p-3 text-[11px] leading-snug'
+                  : customA4
+                  ? 'p-7 text-sm leading-relaxed'
+                  : 'p-4 text-xs leading-snug'
+              }`}
+            >
+              {(activeCustomReceipt.showTitle || activeCustomReceipt.showTimestamp) && (
+                <div className="text-center pb-2 mb-2 border-b border-dashed border-slate-300 space-y-0.5">
+                  {activeCustomReceipt.showTitle && activeCustomReceipt.title && (
+                    <h2 className={`font-black uppercase break-words ${customA4 ? 'text-lg' : customCompact ? 'text-xs' : 'text-sm'}`}>
+                      {activeCustomReceipt.title}
+                    </h2>
+                  )}
+                  {activeCustomReceipt.showTitle && activeCustomReceipt.subtitle && (
+                    <p className="text-[10px] text-slate-600">{activeCustomReceipt.subtitle}</p>
+                  )}
+                  {activeCustomReceipt.showTimestamp && (
+                    <p className="text-[10px] text-slate-500 tabular-nums">
+                      {new Date(activeCustomReceipt.createdAt || Date.now()).toLocaleDateString('nl-NL')}{' '}
+                      {new Date(activeCustomReceipt.createdAt || Date.now()).toLocaleTimeString('nl-NL', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                {activeCustomReceipt.lines.map((line) => {
+                  if (line.type === 'separator') {
+                    return <div key={line.id} className="border-b border-dashed border-slate-400 my-1.5" />;
+                  }
+                  if (line.type === 'spacer') {
+                    return <div key={line.id} className="h-3" />;
+                  }
+                  if (line.type === 'barcode') {
+                    return (
+                      <BarcodeGraphic
+                        key={line.id}
+                        code={line.text || ''}
+                        compact={customCompact}
+                      />
+                    );
+                  }
+                  if (line.type === 'two_col') {
+                    return (
+                      <div key={line.id} className={`flex justify-between gap-2 ${line.bold ? 'font-black' : ''}`}>
+                        <span className="break-words min-w-0">{line.text || '\u00A0'}</span>
+                        <span className="shrink-0 text-right tabular-nums">{line.rightText || ''}</span>
+                      </div>
+                    );
+                  }
+                  const alignCls =
+                    line.align === 'center' ? 'text-center' : line.align === 'right' ? 'text-right' : 'text-left';
+                  return (
+                    <div
+                      key={line.id}
+                      className={`${alignCls} ${line.bold || line.large ? 'font-black' : ''} ${
+                        line.large ? (customCompact ? 'text-sm' : 'text-base') : ''
+                      } whitespace-pre-wrap break-words`}
+                    >
+                      {line.text || '\u00A0'}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {activeCustomReceipt.showFooter && activeCustomReceipt.footerText && (
+                <div className="text-center pt-2 mt-2 border-t border-dashed border-slate-300 text-[10px] text-slate-600">
+                  {activeCustomReceipt.footerText}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="no-print p-3.5 sm:p-4 bg-slate-950 border-t border-slate-800 space-y-2.5 text-xs">
+            <div className="flex gap-2">
+              {activePrinterHost && !customA4 && (
+                <button
+                  type="button"
+                  disabled={printerBusy}
+                  onClick={handleThermalCustomPrint}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center gap-1.5 transition"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>Direct Printen op Bonprinter</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 flex items-center justify-center gap-1.5 transition"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Printen / PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveCustomReceipt(null)}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+              >
+                Sluiten
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!activeReceiptOrder) return null;
 

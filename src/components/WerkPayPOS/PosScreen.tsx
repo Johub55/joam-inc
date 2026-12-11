@@ -4,6 +4,7 @@ import { euro } from '../../services/store';
 import { Product, CartItem } from '../../types';
 import { LoyaltyQuickPopup } from './LoyaltyQuickPopup';
 import { GiftCardModal } from './GiftCardModal';
+import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { 
   ALL_SAUCES, 
   ALL_MENU_DRINKS, 
@@ -153,6 +154,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     applyCouponCode,
     removeCoupon,
     coupons,
+    giftCards,
     currentPosUser,
     verifyMasterPin
   } = useApp();
@@ -180,10 +182,11 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
 
   const [showLoyaltyPopup, setShowLoyaltyPopup] = useState<boolean>(false);
   const [showGiftCardModal, setShowGiftCardModal] = useState<boolean>(false);
+  const [scannedGiftCardCode, setScannedGiftCardCode] = useState<string | null>(null);
   const [selectedCat, setSelectedCat] = useState<string>('Alles');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [managerBypass, setManagerBypass] = useState<boolean>(false);
-  
+
   // Custom item (Handmatig bedrag) modal
   const [showCustomItemModal, setShowCustomItemModal] = useState<boolean>(false);
   const [customItemName, setCustomItemName] = useState<string>('Toeslag / Extra item');
@@ -191,6 +194,36 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
 
   // Kiosk Modal State
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  useBarcodeScanner({
+    enabled: !showLoyaltyPopup && !showGiftCardModal && !showCustomItemModal && !selectedProduct,
+    onScan: (rawScanned) => {
+      const clean = rawScanned.trim().toUpperCase();
+      if (!clean) return;
+      const matchedGift = giftCards.find((g) => g.code.toUpperCase() === clean);
+      if (matchedGift || clean.startsWith('GC-') || clean.startsWith('PRV') || clean.startsWith('WD')) {
+        setScannedGiftCardCode(clean);
+        setShowGiftCardModal(true);
+        return;
+      }
+      const exactProd = displayProducts.find(
+        (p) => String(p.id) === clean || p.name.toUpperCase() === clean
+      );
+      if (exactProd && exactProd.inStock) {
+        if (!exactProd.options?.length && !exactProd.hasCustomization) {
+          addToCart({
+            productId: exactProd.id,
+            name: exactProd.name,
+            price: exactProd.onSale && exactProd.salePrice > 0 ? exactProd.salePrice : exactProd.price,
+            qty: 1,
+          });
+          showToast(`+ 1x ${exactProd.name} gescand`, 'success');
+          return;
+        }
+      }
+      setSearchQuery(rawScanned.trim());
+    },
+  });
   const [kioskMenuSize, setKioskMenuSize] = useState<'single' | 'medium' | 'large'>('single');
   const [kioskSide, setKioskSide] = useState<SideOption>(ALL_MENU_SIDES[0]);
   const [kioskDrink, setKioskDrink] = useState<DrinkOption>(ALL_MENU_DRINKS[0]);
@@ -2511,7 +2544,11 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       {/* MODAL 4: Gift Card Modal */}
       <GiftCardModal
         isOpen={showGiftCardModal}
-        onClose={() => setShowGiftCardModal(false)}
+        initialSearchCode={scannedGiftCardCode}
+        onClose={() => {
+          setShowGiftCardModal(false);
+          setScannedGiftCardCode(null);
+        }}
       />
 
     </div>

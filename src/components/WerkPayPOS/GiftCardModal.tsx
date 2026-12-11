@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { AudioFX } from '../../services/audio';
 import { generateGiftCardCode } from '../../services/discountService';
 import { showToast } from '../../services/appToast';
+import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
+import { BarcodeGraphic } from './BarcodeGraphic';
 import { 
   Gift, 
   X, 
@@ -17,16 +19,19 @@ import {
   Plus, 
   HeartHandshake,
   Search,
-  Receipt
+  Receipt,
+  Printer,
+  Barcode
 } from 'lucide-react';
 
 interface GiftCardModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialSearchCode?: string | null;
 }
 
-export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose }) => {
-  const { giftCards, createGiftCard, topUpGiftCard, currentBankAccount, user, posUsers } = useApp();
+export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, initialSearchCode }) => {
+  const { giftCards, createGiftCard, topUpGiftCard, printGiftCardReceipt, currentBankAccount, user, posUsers } = useApp();
 
   const [activeTab, setActiveTab] = useState<'order' | 'check' | 'all'>('order');
   const [selectedAmount, setSelectedAmount] = useState<number>(25);
@@ -47,6 +52,37 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose })
 
   const [searchCode, setSearchCode] = useState<string>('');
   const [copied, setCopied] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isOpen && initialSearchCode) {
+      setActiveTab('check');
+      setCreatedCard(null);
+      setSearchCode(initialSearchCode.trim().toUpperCase());
+    }
+  }, [isOpen, initialSearchCode]);
+
+  const handleBarcodeLookup = (rawScanned: string) => {
+    const clean = rawScanned.trim().toUpperCase();
+    if (!clean) return;
+    setActiveTab('check');
+    setCreatedCard(null);
+    setSearchCode(clean);
+    const match = giftCards.find((g) => g.code.toUpperCase() === clean);
+    try {
+      if (match) AudioFX.success();
+      else AudioFX.beep();
+    } catch {}
+    if (match) {
+      showToast(`🎁 Cadeaubon ${match.code} gescand — Saldo: ${euro(match.current_balance)}`, 'success');
+    } else {
+      showToast(`Code "${clean}" gescand — geen cadeaukaart gevonden.`, 'warning');
+    }
+  };
+
+  useBarcodeScanner({
+    enabled: isOpen,
+    onScan: handleBarcodeLookup,
+  });
 
   if (!isOpen) return null;
 
@@ -276,11 +312,14 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose })
                 </p>
               </div>
 
-              <div className="p-3.5 bg-slate-950 text-white rounded-2xl border-2 border-slate-900 font-mono text-center space-y-1">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Jouw Cadeaukaart Code</span>
-                <span className="text-xl font-black text-amber-300 tracking-wider">
+              <div className="p-3.5 bg-slate-950 text-white rounded-2xl border-2 border-slate-900 font-mono text-center space-y-2">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">Jouw Cadeaukaart Code &amp; Barcode</span>
+                <span className="text-xl font-black text-amber-300 tracking-wider block">
                   {createdCard.code}
                 </span>
+                <div className="rounded-xl overflow-hidden bg-white p-1.5">
+                  <BarcodeGraphic code={createdCard.code} compact showText={false} />
+                </div>
               </div>
 
               <p className="text-xs text-slate-900 italic">
@@ -288,14 +327,31 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose })
               </p>
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  printGiftCardReceipt({
+                    code: createdCard.code,
+                    current_balance: createdCard.amount,
+                    initial_balance: createdCard.amount,
+                    recipient_name: createdCard.recipient,
+                    sender_name: createdCard.sender,
+                    message: createdCard.message,
+                  })
+                }
+                className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-500/20"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Cadeaubon</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleCopy(createdCard.code)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
+                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
               >
                 {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? 'Gekopieerd!' : 'Code Kopiëren'}</span>
+                <span>{copied ? 'Gekopieerd!' : 'Kopieer'}</span>
               </button>
               <button
                 type="button"
@@ -312,15 +368,26 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose })
         {activeTab === 'check' && (
           <div className="space-y-4">
             <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-300 block">
-                Voer Cadeaukaart Code in:
+              <label className="text-xs font-bold text-slate-300 flex items-center justify-between gap-2">
+                <span>Scan Barcode of Voer Cadeaukaart Code in:</span>
+                <span className="text-[10px] font-semibold text-cyan-300 flex items-center gap-1">
+                  <Barcode className="w-3.5 h-3.5" />
+                  <span>USB-scanner actief</span>
+                </span>
               </label>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Bijv. GC-8932-XXXX"
+                  autoFocus
+                  placeholder="Scan barcode of typ code (bijv. GC-8932-XXXX)..."
                   value={searchCode}
                   onChange={e => setSearchCode(e.target.value.toUpperCase())}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && searchCode.trim()) {
+                      e.preventDefault();
+                      handleBarcodeLookup(searchCode);
+                    }
+                  }}
                   className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
@@ -344,19 +411,30 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose })
                   </span>
                 </div>
 
-                <div className="text-[11px] text-slate-400 border-t border-slate-800 pt-2 flex justify-between">
-                  <span>Oorspronkelijk bedrag: {euro(foundCard.initial_balance)}</span>
-                  <span>Status: {foundCard.is_active ? 'Geldig' : 'Inactief'}</span>
+                <div className="rounded-xl overflow-hidden bg-white p-1.5">
+                  <BarcodeGraphic code={foundCard.code} compact />
+                </div>
+
+                <div className="text-[11px] text-slate-400 border-t border-slate-800 pt-2 flex justify-between items-center gap-2">
+                  <span>Oorspronkelijk: {euro(foundCard.initial_balance)} · {foundCard.is_active ? 'Geldig' : 'Inactief'}</span>
+                  <button
+                    type="button"
+                    onClick={() => printGiftCardReceipt(foundCard)}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 transition"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print Cadeaubon</span>
+                  </button>
                 </div>
               </div>
             ) : searchCode.trim() ? (
               <div className="p-4 rounded-2xl bg-slate-950 border border-rose-500/30 text-center text-xs text-slate-400 space-y-1">
                 <p className="text-rose-400 font-bold">Geen actieve cadeaukaart gevonden met deze code.</p>
-                <p className="text-[11px] text-slate-500">Controleer de code op typefouten.</p>
+                <p className="text-[11px] text-slate-500">Controleer de code of scan de barcode opnieuw.</p>
               </div>
             ) : (
               <div className="p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 text-center text-xs text-slate-400 space-y-1">
-                <p>Vul de code van de cadeaukaart in om het actuele saldo te controleren.</p>
+                <p>Scan met je USB barcode scanner of vul de code van de cadeaukaart in.</p>
               </div>
             )}
           </div>
@@ -406,7 +484,16 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose })
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => printGiftCardReceipt(card)}
+                          className="px-2.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/30 font-bold text-xs inline-flex items-center gap-1 transition"
+                          title="Cadeaubon printen op bonprinter"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Print</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => topUpGiftCard(card.id, 10)}

@@ -5,6 +5,8 @@ import { CashApprovalModal } from './CashApprovalModal';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { terminalManager } from '../../services/terminalService';
 import { AudioFX } from '../../services/audio';
+import { showToast } from '../../services/appToast';
+import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { TerminalSelector } from './TerminalSelector';
 import {
   claimHardwareTerminalPayMode,
@@ -60,7 +62,8 @@ import {
   Search,
   UserPlus,
   Receipt,
-  RotateCcw
+  RotateCcw,
+  Barcode
 } from 'lucide-react';
 
 interface PaymentModalProps {
@@ -81,6 +84,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     createCashRequest,
     rejectCashRequest,
     coupons,
+    giftCards,
     applyCouponCode,
     removeCoupon,
     posUsers,
@@ -119,6 +123,43 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
 
   // Gift Card Mode
   const [giftCardCode, setGiftCardCode] = useState<string>('');
+
+  useBarcodeScanner({
+    enabled: true,
+    onScan: (rawScanned) => {
+      const clean = rawScanned.trim().toUpperCase();
+      if (!clean) return;
+      const matchedGift = giftCards.find((g) => g.code.toUpperCase() === clean);
+      if (matchedGift) {
+        setPaymentMethod('giftcard');
+        setGiftCardCode(matchedGift.code);
+        setErrorMessage('');
+        try { AudioFX.beep(); } catch {}
+        showToast(
+          `🎁 Cadeaubon ${matchedGift.code} gescand (Saldo: ${euro(matchedGift.current_balance)})`,
+          matchedGift.is_active ? 'success' : 'warning'
+        );
+        return;
+      }
+
+      const couponRes = applyCouponCode(clean);
+      if (couponRes.success) {
+        setErrorMessage('');
+        try { AudioFX.beep(); } catch {}
+        showToast(`🏷️ Code ${clean} toegepast!`, 'success');
+        return;
+      }
+
+      if (paymentMethod === 'giftcard' || clean.startsWith('GC-') || clean.startsWith('WD') || clean.startsWith('PRV')) {
+        setPaymentMethod('giftcard');
+        setGiftCardCode(clean);
+        showToast(`Code "${clean}" ingevuld bij Cadeaubon.`, 'info');
+      } else {
+        setTempCouponCode(clean);
+        setErrorMessage(couponRes.message);
+      }
+    },
+  });
 
   // Cash Mode & Approval
   const [cashReceived, setCashReceived] = useState<string>('');
@@ -1036,7 +1077,20 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                 type="text"
                 value={tempCouponCode}
                 onChange={e => setTempCouponCode(e.target.value.toUpperCase())}
-                placeholder="KORTINGSCODE INVOEREN..."
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && tempCouponCode.trim()) {
+                    e.preventDefault();
+                    const res = applyCouponCode(tempCouponCode);
+                    if (!res.success) {
+                      setErrorMessage(res.message);
+                    } else {
+                      setErrorMessage('');
+                      setTempCouponCode('');
+                      try { AudioFX.beep(); } catch {}
+                    }
+                  }
+                }}
+                placeholder="Scan barcode of typ kortingscode..."
                 className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-emerald-300 font-mono uppercase focus:outline-none focus:border-emerald-500 placeholder:text-slate-600"
               />
               <button
@@ -1959,24 +2013,62 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
           )}
 
           {/* METHOD 3: GIFT CARD DETAILS */}
-          {paymentMethod === 'giftcard' && (
-            <div className="bg-slate-950 border border-purple-500/30 rounded-2xl p-4 space-y-3">
-              <span className="text-xs font-bold text-purple-400 flex items-center gap-1.5">
-                <Gift className="w-4 h-4" />
-                Cadeaubon Inwisselen
-              </span>
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">Cadeaubon Code</label>
-                <input
-                  type="text"
-                  value={giftCardCode}
-                  onChange={e => setGiftCardCode(e.target.value.toUpperCase())}
-                  placeholder="Kortingscode invoeren..."
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm font-mono text-purple-300 focus:outline-none focus:border-purple-400 uppercase"
-                />
+          {paymentMethod === 'giftcard' && (() => {
+            const cleanGc = giftCardCode.trim().toUpperCase();
+            const scannedCard = cleanGc
+              ? giftCards.find((g) => g.code.toUpperCase() === cleanGc)
+              : undefined;
+            return (
+              <div className="bg-slate-950 border border-purple-500/30 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-purple-400 flex items-center gap-1.5">
+                    <Gift className="w-4 h-4" />
+                    Cadeaubon Inwisselen
+                  </span>
+                  <span className="text-[10px] font-semibold text-cyan-300 flex items-center gap-1">
+                    <Barcode className="w-3.5 h-3.5" />
+                    <span>USB-scanner actief</span>
+                  </span>
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Cadeaubon Code (scan of typ)</label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={giftCardCode}
+                    onChange={e => setGiftCardCode(e.target.value.toUpperCase())}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && giftCardCode.trim() && !isProcessing) {
+                        e.preventDefault();
+                        const matched = giftCards.find(
+                          (g) => g.code.toUpperCase() === giftCardCode.trim().toUpperCase() && g.is_active
+                        );
+                        if (matched && matched.current_balance >= finalTotal) {
+                          handleConfirmPayment();
+                        } else if (!matched) {
+                          setErrorMessage('Ongeldige of niet-gevonden cadeaubon.');
+                        } else {
+                          setErrorMessage(`Onvoldoende saldo op cadeaubon (${euro(matched.current_balance)}).`);
+                        }
+                      }
+                    }}
+                    placeholder="Scan barcode of typ code (bijv. GC-...)..."
+                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm font-mono text-purple-300 focus:outline-none focus:border-purple-400 uppercase"
+                  />
+                </div>
+                {scannedCard && (
+                  <div className={`p-2.5 rounded-xl border text-xs flex items-center justify-between ${
+                    scannedCard.is_active && scannedCard.current_balance >= finalTotal
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                      : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                  }`}>
+                    <span>Gevonden: <strong>{scannedCard.code}</strong></span>
+                    <span className="font-mono font-black">Saldo: {euro(scannedCard.current_balance)}</span>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Error Message */}
           {errorMessage && (

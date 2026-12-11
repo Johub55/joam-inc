@@ -354,7 +354,7 @@ export interface PrinterHostInfo {
 
 export interface CustomReceiptLine {
   id: string;
-  type: 'text' | 'two_col' | 'separator' | 'spacer';
+  type: 'text' | 'two_col' | 'separator' | 'spacer' | 'barcode';
   text?: string;
   rightText?: string;
   align?: 'left' | 'center' | 'right';

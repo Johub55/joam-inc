@@ -28,6 +28,8 @@ import { TwoFactorSetupModal } from '../TwoFactorSetupModal';
 import { TwoFactorChallengeModal } from '../TwoFactorChallengeModal';
 import { generateTotpCode, verifyTotpCode } from '../../services/totp';
 import { showToast } from '../../services/appToast';
+import { AudioFX } from '../../services/audio';
+import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { 
   getLoyaltyCustomers, 
   saveLoyaltyCustomers, 
@@ -87,7 +89,8 @@ import {
   Scissors,
   Copy,
   Terminal,
-  Globe
+  Globe,
+  Barcode
 } from 'lucide-react';
 
 const COMMON_POS_EMOJIS = ['🍔', '🍟', '🥤', '🍦', '🍩', '🧇', '🍕', '🌮', '🥩', '🍱', '☕', '🧁', '🍪', '🍎', '🥗', '🥘', '🥡', '🍴', '🍳', '🛑', '⚠️', '🚨', '🚫', '⛔', '🔧', '⚙️', '💻', '📢', '🔥', '✨', '💎', '👑', '✅', '❌'];
@@ -158,6 +161,7 @@ export const ManagerScreen: React.FC = () => {
     createGiftCard,
     topUpGiftCard,
     deleteGiftCard,
+    printGiftCardReceipt,
     coupons,
     createCoupon,
     toggleCouponActive,
@@ -547,6 +551,28 @@ export const ManagerScreen: React.FC = () => {
   const [giftCardSearch, setGiftCardSearch] = useState<string>('');
   const [giftCardFilter, setGiftCardFilter] = useState<'all' | 'private' | 'active'>('all');
 
+  useBarcodeScanner({
+    enabled: true,
+    onScan: (rawScanned) => {
+      const clean = rawScanned.trim().toUpperCase();
+      if (!clean) return;
+      const match = giftCards.find((g) => g.code.toUpperCase() === clean);
+      if (match || clean.startsWith('GC-') || clean.startsWith('PRV') || clean.startsWith('WD')) {
+        setGiftCardFilter('all');
+        setGiftCardSearch(clean);
+        try {
+          if (match) AudioFX.success();
+          else AudioFX.beep();
+        } catch {}
+        if (match) {
+          showToast(`🎁 Cadeaubon ${match.code} gescand — Saldo: ${euro(match.current_balance)}`, 'success');
+        } else {
+          showToast(`Barcode "${clean}" ingevuld bij Cadeaubonnen zoekveld.`, 'info');
+        }
+      }
+    },
+  });
+
   // WerkLoyalty Accounts Manager State
   const [loyaltyCustomers, setLoyaltyCustomers] = useState<LoyaltyCustomer[]>([]);
   const [loyaltySearch, setLoyaltySearch] = useState<string>('');
@@ -892,27 +918,35 @@ export const ManagerScreen: React.FC = () => {
     setEditingProduct(null);
   };
 
-  const handleCreateGiftCard = (e: React.FormEvent) => {
+  const handleCreateGiftCard = (e: React.FormEvent, alsoPrint = false) => {
     e.preventDefault();
     const amt = parseFloat(newGiftAmount);
-    if (!newGiftCode.trim() || isNaN(amt) || amt <= 0) {
+    const cleanCode = newGiftCode.trim().toUpperCase();
+    if (!cleanCode || isNaN(amt) || amt <= 0) {
       showToast('Vul een geldige code en bedrag in.', 'warning');
       return;
     }
-    createGiftCard(
-      newGiftCode.trim().toUpperCase(),
-      amt,
-      currentPosUser?.name || 'Manager Ops',
-      newGiftRecipient.trim() || undefined,
-      newGiftRecipientPhone.trim() || undefined,
-      newGiftIsPrivate ? '🔒 Privé Card / Personeelsvrijkaart' : undefined
-    );
+    const sender = currentPosUser?.name || 'Manager Ops';
+    const recipient = newGiftRecipient.trim() || undefined;
+    const phone = newGiftRecipientPhone.trim() || undefined;
+    const notes = newGiftIsPrivate ? '🔒 Privé Card / Personeelsvrijkaart' : undefined;
+    createGiftCard(cleanCode, amt, sender, recipient, phone, notes);
     setNewGiftCode('');
     setNewGiftAmount('');
     setNewGiftRecipient('');
     setNewGiftRecipientPhone('');
     setNewGiftIsPrivate(false);
-    showToast(`Cadeaubon ${newGiftCode.toUpperCase()} (${euro(amt)}) aangemaakt!`, 'success');
+    showToast(`Cadeaubon ${cleanCode} (${euro(amt)}) aangemaakt!`, 'success');
+    if (alsoPrint) {
+      printGiftCardReceipt({
+        code: cleanCode,
+        current_balance: amt,
+        initial_balance: amt,
+        recipient_name: recipient,
+        sender_name: sender,
+        notes,
+      });
+    }
   };
 
   const handleCreateLoyaltyCustomer = (e: React.FormEvent) => {
@@ -4133,13 +4167,32 @@ export const ManagerScreen: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* List / Search View */}
           <div className="lg:col-span-7 space-y-2.5">
-            <input
-              type="text"
-              value={giftCardSearch}
-              onChange={e => setGiftCardSearch(e.target.value)}
-              placeholder="🔍 Zoek code, ontvanger, afzender of opmerking..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-purple-500 outline-none"
-            />
+            <div className="relative">
+              <input
+                type="text"
+                value={giftCardSearch}
+                onChange={e => setGiftCardSearch(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && giftCardSearch.trim()) {
+                    e.preventDefault();
+                    const clean = giftCardSearch.trim().toUpperCase();
+                    const match = giftCards.find(g => g.code.toUpperCase() === clean);
+                    if (match) {
+                      try { AudioFX.success(); } catch {}
+                      showToast(`🎁 ${match.code} — Saldo: ${euro(match.current_balance)}`, 'success');
+                    } else {
+                      showToast(`Geen exacte cadeaubon voor "${clean}".`, 'info');
+                    }
+                  }
+                }}
+                placeholder="🔍 Scan barcode (USB) of zoek code, ontvanger, afzender..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-3 pr-28 py-2 text-xs text-white placeholder-slate-500 focus:border-purple-500 outline-none"
+              />
+              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-cyan-300 flex items-center gap-1 pointer-events-none">
+                <Barcode className="w-3.5 h-3.5" />
+                <span>USB-scan</span>
+              </span>
+            </div>
 
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {giftCards
@@ -4193,7 +4246,16 @@ export const ManagerScreen: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                        <button
+                          type="button"
+                          onClick={() => printGiftCardReceipt(card)}
+                          className="px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/30 font-bold text-[11px] inline-flex items-center gap-1"
+                          title="Cadeaubon printen op bonprinter"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>Print</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => topUpGiftCard(card.id, 5)}
@@ -4234,13 +4296,13 @@ export const ManagerScreen: React.FC = () => {
           </div>
 
           {/* Create Form */}
-          <form onSubmit={handleCreateGiftCard} className="lg:col-span-5 bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
+          <form onSubmit={(e) => handleCreateGiftCard(e, false)} className="lg:col-span-5 bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-200">+ Nieuwe Cadeaukaart / Vrijkaart</h3>
               <button
                 type="button"
                 onClick={() => {
-                  const rand = 'WD' + Math.floor(100000 + Math.random() * 900000);
+                  const rand = 'GC-' + Math.floor(1000 + Math.random() * 9000) + '-' + Math.floor(1000 + Math.random() * 9000);
                   setNewGiftCode(rand);
                 }}
                 className="text-[10px] text-purple-400 hover:underline font-bold"
@@ -4254,7 +4316,12 @@ export const ManagerScreen: React.FC = () => {
               required
               value={newGiftCode}
               onChange={e => setNewGiftCode(e.target.value.toUpperCase())}
-              placeholder="Cadeauboncode (bijv. CADEAU50 of PRV99)"
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !newGiftAmount.trim()) {
+                  e.preventDefault();
+                }
+              }}
+              placeholder="Scan barcode of typ code (bijv. GC-...)"
               className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white uppercase font-mono"
             />
 
@@ -4313,12 +4380,23 @@ export const ManagerScreen: React.FC = () => {
               <span className="font-bold">🔒 Markeer als Privé Card (Exclusief)</span>
             </label>
 
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-lg font-extrabold bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-600/20"
-            >
-              + Cadeaukaart Opslaan
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-lg font-extrabold bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-600/20"
+              >
+                + Cadeaukaart Opslaan
+              </button>
+              <button
+                type="button"
+                onClick={(e) => handleCreateGiftCard(e, true)}
+                className="px-3.5 py-2.5 rounded-lg font-extrabold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center gap-1.5 shadow-lg shadow-cyan-500/20"
+                title="Opslaan en direct afdrukken met barcode"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>&amp; Print</span>
+              </button>
+            </div>
           </form>
         </div>
       </div>

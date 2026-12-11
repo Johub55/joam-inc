@@ -74,6 +74,7 @@ import {
   setSavedReceiptSize,
   receiptPrinter,
   canAccountPrintWithConfig,
+  buildGiftCardReceiptPayload,
   ThermalPrinterConnectionInfo,
   LocalHardwareScanResult
 } from '../services/receiptPrinter';
@@ -309,7 +310,14 @@ interface AppContextType {
   addInventoryItem: (item: Omit<InventoryItem, 'id'>) => void;
 
   // Coupons & Gift Cards
-  createGiftCard: (code: string, amount: number) => void;
+  createGiftCard: (
+    code: string,
+    amount: number,
+    sender_name?: string,
+    recipient_name?: string,
+    recipient_phone?: string,
+    notes?: string
+  ) => void;
   topUpGiftCard: (id: number, amount: number) => void;
   deleteGiftCard: (id: number) => void;
   createCoupon: (coupon: Omit<Coupon, 'id'>) => void;
@@ -344,6 +352,8 @@ interface AppContextType {
   // Receipt Modal & Global Receipt Printer Config
   activeReceiptOrder: Order | null;
   setActiveReceiptOrder: (order: Order | null) => void;
+  activeCustomReceipt: CustomReceiptPayload | null;
+  setActiveCustomReceipt: (payload: CustomReceiptPayload | null) => void;
   receiptPrinterConfig: ReceiptPrinterConfig;
   updateReceiptPrinterConfig: (next: ReceiptPrinterConfig) => Promise<{ success: boolean; message: string }>;
   printerConnectionInfo: ThermalPrinterConnectionInfo;
@@ -355,6 +365,15 @@ interface AppContextType {
   scanAndSyncPrinterHost: (tryAutoConnect?: boolean) => Promise<void>;
   printOrderSmart: (order: Order) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
   printCustomReceiptSmart: (payload: CustomReceiptPayload) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
+  printGiftCardReceipt: (
+    card: Pick<GiftCard, 'code' | 'current_balance'> & {
+      initial_balance?: number;
+      recipient_name?: string;
+      sender_name?: string;
+      message?: string;
+      notes?: string;
+    }
+  ) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
 
   // Order Tracking & User Orders
   myOrderNumbers: number[];
@@ -1866,6 +1885,40 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, [deviceId, printerHosts]);
 
+  const printGiftCardReceipt = useCallback(async (
+    card: Pick<GiftCard, 'code' | 'current_balance'> & {
+      initial_balance?: number;
+      recipient_name?: string;
+      sender_name?: string;
+      message?: string;
+      notes?: string;
+    }
+  ): Promise<{
+    success: boolean;
+    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none';
+    message: string;
+    targetLabel?: string;
+  }> => {
+    const cfg = receiptPrinterConfigRef.current;
+    const payload = buildGiftCardReceiptPayload(card, cfg.receiptSize || '80mm');
+    try {
+      const res = await printCustomReceiptSmart(payload);
+      if (res.success) {
+        showToast(`🎁 Cadeaubon ${card.code} geprint (${res.targetLabel || 'bonprinter'})`, 'success');
+        return res;
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Direct printen mislukt — bonvoorbeeld geopend.', 'warning');
+    }
+    setActiveReceiptOrder(null);
+    setActiveCustomReceipt(payload);
+    return {
+      success: true,
+      mode: 'browser',
+      message: `Cadeaubon ${card.code} geopend voor bonprinter / browser print.`
+    };
+  }, [printCustomReceiptSmart]);
+
   const updateReceiptPrinterConfig = useCallback(async (next: ReceiptPrinterConfig): Promise<{ success: boolean; message: string }> => {
     const actorUsername = currentPosUserRef.current?.username?.trim().toLowerCase() || '';
     if (actorUsername !== 'joas') {
@@ -2007,6 +2060,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
 
   const [activeReceiptOrder, setActiveReceiptOrder] = useState<Order | null>(null);
+  const [activeCustomReceipt, setActiveCustomReceipt] = useState<CustomReceiptPayload | null>(null);
   const [trackedOrderNo, setTrackedOrderNoInternal] = useState<number | null>(null);
 
   const setTrackedOrderNo = useCallback((orderNo: number | null) => {
@@ -6680,6 +6734,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         quickMoneyAccount,
         activeReceiptOrder,
         setActiveReceiptOrder,
+        activeCustomReceipt,
+        setActiveCustomReceipt,
         receiptPrinterConfig,
         updateReceiptPrinterConfig,
         printerConnectionInfo,
@@ -6691,6 +6747,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         scanAndSyncPrinterHost,
         printOrderSmart,
         printCustomReceiptSmart,
+        printGiftCardReceipt,
         myOrderNumbers,
         addMyOrderNumber,
         isUserOrder,
