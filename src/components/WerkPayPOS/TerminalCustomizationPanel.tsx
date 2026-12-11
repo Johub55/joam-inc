@@ -456,12 +456,100 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
         </div>
       )}
 
-      {/* Live Status & 16x2 LCD Preview */}
+      {/* Hardware Model (v1 Pico W vs v2 ESP32 CYD) & v2 Theme */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-black uppercase tracking-wider text-slate-300">
+            Hardware Type &amp; Schermthema (Database-gestuurd)
+          </div>
+          <span className="text-[11px] font-mono text-slate-400">
+            OTA Model: {effective.hwType}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="flex gap-2">
+            {(
+              [
+                { id: 'v1_picow', label: 'v1 Pico W (16×2 LCD)' },
+                { id: 'v2_esp32_cyd', label: 'v2 ESP32-2432S024 (2.4" TFT)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={savingSection === 'hwType'}
+                onClick={async () => {
+                  setSavingSection('hwType');
+                  try {
+                    await saveHardwareTerminalConfig(terminalId, { hwType: opt.id });
+                    showNotice('ok', `Hardwaremodel gezet op ${opt.label}.`);
+                  } catch {
+                    showNotice('err', 'Opslaan van hardwaremodel mislukt.');
+                  } finally {
+                    setSavingSection(null);
+                  }
+                }}
+                className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                  effective.hwType === opt.id
+                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-400 mr-1">v2 Kleurthema:</span>
+            {[
+              { id: 'cyan', label: 'Cyan', cls: 'bg-cyan-500' },
+              { id: 'emerald', label: 'Groen', cls: 'bg-emerald-500' },
+              { id: 'amber', label: 'Goud', cls: 'bg-amber-500' },
+              { id: 'rose', label: 'Rood', cls: 'bg-rose-500' },
+              { id: 'violet', label: 'Paars', cls: 'bg-violet-500' },
+              { id: 'blue', label: 'Blauw', cls: 'bg-blue-500' },
+            ].map((theme) => (
+              <button
+                key={theme.id}
+                type="button"
+                disabled={savingSection === 'themeColor'}
+                onClick={async () => {
+                  setSavingSection('themeColor');
+                  try {
+                    await saveHardwareTerminalConfig(terminalId, { themeColor: theme.id });
+                    showNotice('ok', `Themakleur bijgewerkt naar ${theme.label}.`);
+                  } catch {
+                    showNotice('err', 'Themakleur opslaan mislukt.');
+                  } finally {
+                    setSavingSection(null);
+                  }
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                  effective.themeColor === theme.id
+                    ? 'border-white bg-slate-800 text-white'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+                }`}
+              >
+                <span className={`w-2.5 h-2.5 rounded-full ${theme.cls}`} />
+                <span>{theme.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Live Status & 16x2 LCD / CYD TFT Preview */}
       <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Monitor className="w-4 h-4 text-cyan-400" />
-            <span className="text-sm font-black text-white">Live 16×2 LCD Voorbeeld ({terminalId})</span>
+            <span className="text-sm font-black text-white">
+              {effective.hwType === 'v2_esp32_cyd'
+                ? `Live v2 CYD TFT (320×240) Voorbeeld (${terminalId})`
+                : `Live 16×2 LCD Voorbeeld (${terminalId})`}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-0.5 text-[11px] font-bold">
@@ -495,23 +583,58 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-          <div
-            className={`rounded-xl border-4 border-slate-800 px-4 py-3 font-mono text-lg sm:text-xl tracking-wider leading-snug select-all shadow-inner transition-colors relative ${
-              !lcdPowerOn
-                ? 'bg-black text-transparent'
-                : lcdBacklightLit
-                ? 'bg-blue-900 text-cyan-100 shadow-blue-950/80'
-                : 'bg-slate-900 text-slate-400'
-            }`}
-          >
-            <div className={`whitespace-pre font-bold ${!lcdTextVisible ? 'opacity-0' : ''}`}>{previewLine1}</div>
-            <div className={`whitespace-pre font-bold ${!lcdTextVisible ? 'opacity-0' : ''}`}>{previewLine2}</div>
-            {!lcdPowerOn && (
-              <div className="text-[10px] font-sans font-bold text-slate-500 mt-1 text-center">
-                Hele scherm staat UIT
+          {effective.hwType === 'v2_esp32_cyd' ? (
+            <div
+              className={`rounded-2xl border-4 border-slate-700 w-72 overflow-hidden shadow-inner transition-colors ${
+                !lcdPowerOn ? 'bg-black opacity-40' : 'bg-[#090D16]'
+              }`}
+            >
+              <div
+                className={`px-3 py-1.5 flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-slate-950 ${
+                  effective.themeColor === 'emerald'
+                    ? 'bg-emerald-400'
+                    : effective.themeColor === 'amber'
+                    ? 'bg-amber-400'
+                    : effective.themeColor === 'rose'
+                    ? 'bg-rose-400'
+                    : effective.themeColor === 'violet'
+                    ? 'bg-violet-400'
+                    : effective.themeColor === 'blue'
+                    ? 'bg-blue-400'
+                    : 'bg-cyan-400'
+                }`}
+              >
+                <span>WERKPAY v2 · {terminalId}</span>
+                <span>{conn.online ? 'ONLINE' : 'STANDBY'}</span>
               </div>
-            )}
-          </div>
+              <div className={`px-4 py-4 font-mono space-y-1.5 ${!lcdTextVisible ? 'opacity-0' : ''}`}>
+                <div className="text-sm font-black text-white truncate">{rawPreview1 || 'WerkPay Terminal'}</div>
+                <div className="text-xs font-bold text-slate-300 truncate">{rawPreview2 || 'Klaar voor pas'}</div>
+              </div>
+              <div className="px-3 py-1.5 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-[10px] font-mono text-slate-400">
+                <span>PN532 I2C</span>
+                <span>BL: {effective.backlightEnabled ? 'AAN' : 'UIT'}</span>
+              </div>
+            </div>
+          ) : (
+            <div
+              className={`rounded-xl border-4 border-slate-800 px-4 py-3 font-mono text-lg sm:text-xl tracking-wider leading-snug select-all shadow-inner transition-colors relative ${
+                !lcdPowerOn
+                  ? 'bg-black text-transparent'
+                  : lcdBacklightLit
+                  ? 'bg-blue-900 text-cyan-100 shadow-blue-950/80'
+                  : 'bg-slate-900 text-slate-400'
+              }`}
+            >
+              <div className={`whitespace-pre font-bold ${!lcdTextVisible ? 'opacity-0' : ''}`}>{previewLine1}</div>
+              <div className={`whitespace-pre font-bold ${!lcdTextVisible ? 'opacity-0' : ''}`}>{previewLine2}</div>
+              {!lcdPowerOn && (
+                <div className="text-[10px] font-sans font-bold text-slate-500 mt-1 text-center">
+                  Hele scherm staat UIT
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex-1 text-xs space-y-1.5 text-slate-400">
             <div className={hasTempActive || hasBellReplyActive ? 'text-amber-300 font-bold' : 'text-slate-300 font-medium'}>

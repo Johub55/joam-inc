@@ -28,6 +28,7 @@ import {
 } from './firebase';
 import { doc, writeBatch } from 'firebase/firestore';
 import { formatCardUid, isVirtualCardNumber, normalizeCardUid, parseLinkedUids } from './store';
+import { hashSecretPbkdf2 } from './security';
 
 // Document ID builders matching firestore.rules isValidId regex ^[a-zA-Z0-9_\-]+$
 export const productDocId = (id: number | string) => `prod_${sanitizeDocId(String(id))}`;
@@ -269,10 +270,22 @@ export function toFirestoreBankAccount(acc: BankAccount): Record<string, any> {
     updated_at: new Date().toISOString()
   };
 
-  if (acc.password !== undefined && acc.password !== '') docData.password = clampStr(acc.password, 128);
+  if (acc.password_hash && acc.password_salt) {
+    docData.password_hash = clampStr(acc.password_hash, 128);
+    docData.password_salt = clampStr(acc.password_salt, 64);
+    docData.hash_algo = 'pbkdf2-sha256';
+  } else if (acc.password !== undefined && acc.password !== '') {
+    docData.password = clampStr(acc.password, 128);
+  }
   if (cleanCard) docData.card_uid = clampStr(cleanCard, 64);
   if (cardUids && cardUids.length > 0) docData.card_uids = cardUids;
-  if (acc.pin_code !== undefined && acc.pin_code !== '') docData.pin_code = clampStr(String(acc.pin_code).trim(), 32);
+  if (acc.pin_hash && acc.pin_salt) {
+    docData.pin_hash = clampStr(acc.pin_hash, 128);
+    docData.pin_salt = clampStr(acc.pin_salt, 64);
+    docData.hash_algo = 'pbkdf2-sha256';
+  } else if (acc.pin_code !== undefined && acc.pin_code !== '') {
+    docData.pin_code = clampStr(String(acc.pin_code).trim(), 32);
+  }
   if (acc.totp_secret) docData.totp_secret = clampStr(acc.totp_secret, 128);
   if (Array.isArray(acc.backup_codes)) {
     docData.backup_codes = acc.backup_codes.slice(0, 20).map((c) => clampStr(c, 32));
@@ -290,11 +303,16 @@ export function fromFirestoreBankAccount(raw: any): BankAccount {
     id: raw.id ?? cleanUsername,
     username: cleanUsername,
     password: raw.password !== undefined && raw.password !== null ? String(raw.password) : undefined,
+    password_hash: raw.password_hash ? String(raw.password_hash) : undefined,
+    password_salt: raw.password_salt ? String(raw.password_salt) : undefined,
     account_holder: String(raw.account_holder || cleanUsername),
     card_uid: rawCard ? formatCardUid(rawCard) : '',
     linked_uids: parseLinkedUids(raw.linked_uids),
     card_uids: Array.isArray(raw.card_uids) ? raw.card_uids : undefined,
     pin_code: raw.pin_code !== undefined && raw.pin_code !== null ? String(raw.pin_code).trim() : undefined,
+    pin_hash: raw.pin_hash ? String(raw.pin_hash) : undefined,
+    pin_salt: raw.pin_salt ? String(raw.pin_salt) : undefined,
+    hash_algo: raw.hash_algo === 'pbkdf2-sha256' ? 'pbkdf2-sha256' : undefined,
     balance: Number.isFinite(numericBalance) ? numericBalance : 0,
     is_admin: Boolean(raw.is_admin),
     is_banned: Boolean(raw.is_banned),
@@ -307,10 +325,30 @@ export function fromFirestoreBankAccount(raw: any): BankAccount {
   };
 }
 
+export async function prepareHashedBankAccount(acc: BankAccount): Promise<BankAccount> {
+  const next: BankAccount = { ...acc };
+  if (next.password && next.password.trim()) {
+    const hashed = await hashSecretPbkdf2(next.password.trim());
+    next.password_hash = hashed.hash;
+    next.password_salt = hashed.salt;
+    next.hash_algo = 'pbkdf2-sha256';
+    delete next.password;
+  }
+  if (next.pin_code && next.pin_code.trim()) {
+    const hashedPin = await hashSecretPbkdf2(next.pin_code.trim());
+    next.pin_hash = hashedPin.hash;
+    next.pin_salt = hashedPin.salt;
+    next.hash_algo = 'pbkdf2-sha256';
+    delete next.pin_code;
+  }
+  return next;
+}
+
 export async function saveBankAccountToFirestore(acc: BankAccount): Promise<void> {
   const cleanUsername = String(acc.username || '').trim();
   if (!cleanUsername) throw new Error('Gebruikersnaam van WerkPay account ontbreekt.');
-  await fsSetDoc('bank_accounts', bankAccountDocId(cleanUsername), toFirestoreBankAccount(acc));
+  const secured = await prepareHashedBankAccount(acc);
+  await fsSetDoc('bank_accounts', bankAccountDocId(cleanUsername), toFirestoreBankAccount(secured));
 }
 
 export async function deleteBankAccountFromFirestore(username: string): Promise<void> {
@@ -394,7 +432,18 @@ export function toFirestorePosUser(u: PosUser, cleanPerms: string[]): Record<str
     updated_at: new Date().toISOString()
   };
 
-  if (u.password) docData.password = clampStr(u.password, 128);
+  if (u.password_hash && u.password_salt) {
+    docData.password_hash = clampStr(u.password_hash, 128);
+    docData.password_salt = clampStr(u.password_salt, 64);
+    docData.hash_algo = 'pbkdf2-sha256';
+  } else if (u.password) {
+    docData.password = clampStr(u.password, 128);
+  }
+  if (u.pin_hash && u.pin_salt) {
+    docData.pin_hash = clampStr(u.pin_hash, 128);
+    docData.pin_salt = clampStr(u.pin_salt, 64);
+    docData.hash_algo = 'pbkdf2-sha256';
+  }
   if (u.totp_secret) docData.totp_secret = clampStr(u.totp_secret, 128);
   if (Array.isArray(u.backup_codes)) {
     docData.backup_codes = u.backup_codes.slice(0, 20).map((c) => clampStr(c, 32));
@@ -406,8 +455,21 @@ export function toFirestorePosUser(u: PosUser, cleanPerms: string[]): Record<str
   return docData;
 }
 
+export async function prepareHashedPosUser(u: PosUser): Promise<PosUser> {
+  const next: PosUser = { ...u };
+  if (next.password && next.password.trim()) {
+    const hashed = await hashSecretPbkdf2(next.password.trim());
+    next.password_hash = hashed.hash;
+    next.password_salt = hashed.salt;
+    next.hash_algo = 'pbkdf2-sha256';
+    delete next.password;
+  }
+  return next;
+}
+
 export async function savePosUserToFirestore(u: PosUser, dbPerms: string[]): Promise<void> {
-  await fsSetDoc('pos_users', posUserDocId(u.id), toFirestorePosUser(u, dbPerms));
+  const secured = await prepareHashedPosUser(u);
+  await fsSetDoc('pos_users', posUserDocId(u.id), toFirestorePosUser(secured, dbPerms));
 }
 
 export async function deletePosUserFromFirestore(id: number | string): Promise<void> {

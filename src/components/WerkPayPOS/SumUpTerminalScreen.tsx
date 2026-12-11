@@ -31,6 +31,7 @@ import { generateGiftCardCode } from '../../services/discountService';
 import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 import { AudioFX } from '../../services/audio';
 import { getProductImagePresentation } from '../../services/productImages';
+import { getWebNfcSupportInfo, startWebNfcScan } from '../../services/webNfc';
 import { Order } from '../../types';
 import {
   CreditCard,
@@ -73,7 +74,8 @@ import {
   Megaphone,
   Star,
   Clock,
-  ChefHat
+  ChefHat,
+  Smartphone
 } from 'lucide-react';
 
 interface SumUpTerminalScreenProps {
@@ -148,6 +150,14 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   // Card / Login / Cash states
   const [cardUid, setCardUid] = useState<string>('');
   const [cardPin, setCardPin] = useState<string>('');
+  const [phoneNfcScanning, setPhoneNfcScanning] = useState<boolean>(false);
+  const [phoneNfcStatus, setPhoneNfcStatus] = useState<string>('');
+  const [phoneNfcHolder, setPhoneNfcHolder] = useState<string>('');
+  const [refundPhoneNfcScanning, setRefundPhoneNfcScanning] = useState<boolean>(false);
+  const [refundPhoneNfcStatus, setRefundPhoneNfcStatus] = useState<string>('');
+  const phoneNfcAbortRef = useRef<AbortController | null>(null);
+  const cardPinInputRef = useRef<HTMLInputElement | null>(null);
+  const webNfcInfo = useMemo(() => getWebNfcSupportInfo(), []);
   const [wpUser, setWpUser] = useState<string>('');
   const [wpPass, setWpPass] = useState<string>('');
   const [cashReceived, setCashReceived] = useState<string>('');
@@ -749,8 +759,116 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     }
   };
 
+  const stopAllPhoneNfc = () => {
+    if (phoneNfcAbortRef.current) {
+      phoneNfcAbortRef.current.abort();
+      phoneNfcAbortRef.current = null;
+    }
+    setPhoneNfcScanning(false);
+    setRefundPhoneNfcScanning(false);
+  };
+
+  useEffect(() => {
+    if (!showPaySheet && !showRefundSheet) {
+      stopAllPhoneNfc();
+    }
+  }, [showPaySheet, showRefundSheet]);
+
+  useEffect(() => {
+    return () => {
+      if (phoneNfcAbortRef.current) phoneNfcAbortRef.current.abort();
+    };
+  }, []);
+
+  const handleStartPhoneNfcPay = async () => {
+    if (phoneNfcScanning) {
+      stopAllPhoneNfc();
+      return;
+    }
+    stopAllPhoneNfc();
+    setPayError('');
+    setPhoneNfcHolder('');
+    setPhoneNfcStatus('Houd de WerkPay-pas tegen de achterkant van je telefoon...');
+    const ctrl = new AbortController();
+    phoneNfcAbortRef.current = ctrl;
+    setPhoneNfcScanning(true);
+    try {
+      await startWebNfcScan({
+        signal: ctrl.signal,
+        onReading: (res) => {
+          stopAllPhoneNfc();
+          setCardUid(res.uid);
+          const matched = bankAccounts.find((a) => accountMatchesUid(a, res.uid));
+          if (matched) {
+            setPhoneNfcHolder(`${matched.account_holder} (@${matched.username})`);
+            setPhoneNfcStatus(`WerkPay-pas herkend: ${matched.account_holder}`);
+          } else {
+            setPhoneNfcHolder('');
+            setPhoneNfcStatus(`Pas UID (${res.uid}) gescand — voer PIN in om af te rekenen.`);
+          }
+          AudioFX.playChimeMelody();
+          window.setTimeout(() => cardPinInputRef.current?.focus(), 80);
+        },
+        onError: (msg) => {
+          stopAllPhoneNfc();
+          setPhoneNfcStatus(msg);
+          setPayError(msg);
+        },
+      });
+    } catch (err: any) {
+      stopAllPhoneNfc();
+      if (err?.name !== 'AbortError') {
+        const msg = err?.message || 'Kon telefoon-NFC niet starten.';
+        setPhoneNfcStatus(msg);
+        setPayError(msg);
+      }
+    }
+  };
+
+  const handleStartPhoneNfcRefund = async () => {
+    if (refundPhoneNfcScanning) {
+      stopAllPhoneNfc();
+      return;
+    }
+    stopAllPhoneNfc();
+    setRefundError('');
+    setRefundPhoneNfcStatus('Houd de WerkPay-pas tegen de achterkant van je telefoon...');
+    const ctrl = new AbortController();
+    phoneNfcAbortRef.current = ctrl;
+    setRefundPhoneNfcScanning(true);
+    try {
+      await startWebNfcScan({
+        signal: ctrl.signal,
+        onReading: (res) => {
+          stopAllPhoneNfc();
+          setRefundUidInput(res.uid);
+          const matched = bankAccounts.find((a) => accountMatchesUid(a, res.uid));
+          setRefundPhoneNfcStatus(
+            matched
+              ? `Herkend: ${matched.account_holder} (@${matched.username}) — klik Terugboeken`
+              : `UID gelezen (${res.uid}) — controleer en klik Terugboeken`
+          );
+          AudioFX.playChimeMelody();
+        },
+        onError: (msg) => {
+          stopAllPhoneNfc();
+          setRefundPhoneNfcStatus(msg);
+          setRefundError(msg);
+        },
+      });
+    } catch (err: any) {
+      stopAllPhoneNfc();
+      if (err?.name !== 'AbortError') {
+        const msg = err?.message || 'Kon telefoon-NFC niet starten.';
+        setRefundPhoneNfcStatus(msg);
+        setRefundError(msg);
+      }
+    }
+  };
+
   const handleCardSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    stopAllPhoneNfc();
     await executeCharge('workpay', { mode: 'card', cardUid, pin: cardPin }, false);
   };
 
@@ -2709,9 +2827,43 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                 </div>
               )}
 
-              {/* 2. NFC Pas / UID + PIN */}
+              {/* 2. NFC Pas / UID + PIN (Telefoon-NFC of handmatige UID) */}
               {payMethod === 'card' && (
                 <form onSubmit={handleCardSubmit} className="space-y-3">
+                  {webNfcInfo.supported ? (
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={handleStartPhoneNfcPay}
+                        className={`w-full min-h-[54px] px-4 py-3 rounded-2xl border font-black text-sm flex items-center justify-center gap-2.5 transition ${
+                          phoneNfcScanning
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 animate-pulse shadow-lg shadow-emerald-500/20'
+                            : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/50 text-cyan-200'
+                        }`}
+                      >
+                        <Smartphone className="w-5 h-5 shrink-0" />
+                        <span>
+                          {phoneNfcScanning
+                            ? 'Scannen via telefoon... Houd WerkPay-pas achterop'
+                            : 'Scan WerkPay Pas via Telefoon'}
+                        </span>
+                      </button>
+                      {phoneNfcHolder && (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span>Kaarthouder: {phoneNfcHolder}</span>
+                        </div>
+                      )}
+                      {phoneNfcStatus && !phoneNfcHolder && (
+                        <p className="text-[11px] text-cyan-300 text-center">{phoneNfcStatus}</p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200/90">
+                      <strong>{webNfcInfo.headline}:</strong> {webNfcInfo.detail} (Alleen WerkPay-passen; geen school-/bankpassen.)
+                    </div>
+                  )}
+
                   <div>
                     <label className="text-xs font-bold text-slate-400 block mb-1">Pasnummer of NFC UID</label>
                     <input
@@ -2719,13 +2871,14 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                       required
                       value={cardUid}
                       onChange={e => setCardUid(e.target.value)}
-                      placeholder="Bijv. 04A1B2C3 of 4129 8831..."
+                      placeholder="Bijv. 04A1B2C3"
                       className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none focus:border-cyan-500"
                     />
                   </div>
                   <div>
                     <label className="text-xs font-bold text-slate-400 block mb-1">4-cijferige Pincode</label>
                     <input
+                      ref={cardPinInputRef}
                       type="password"
                       inputMode="numeric"
                       required
@@ -3079,10 +3232,34 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
+                    stopAllPhoneNfc();
                     await executeDirectRefund({ cardUid: refundUidInput }, false);
                   }}
                   className="space-y-3"
                 >
+                  {webNfcInfo.supported && (
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={handleStartPhoneNfcRefund}
+                        className={`w-full min-h-[48px] px-4 py-2.5 rounded-xl border font-black text-xs flex items-center justify-center gap-2 transition ${
+                          refundPhoneNfcScanning
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 animate-pulse'
+                            : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/50 text-amber-200'
+                        }`}
+                      >
+                        <Smartphone className="w-4 h-4 shrink-0" />
+                        <span>
+                          {refundPhoneNfcScanning
+                            ? 'Scannen actief... Houd pas bij telefoon'
+                            : 'Scan WerkPay Pas via Telefoon'}
+                        </span>
+                      </button>
+                      {refundPhoneNfcStatus && (
+                        <p className="text-[11px] text-amber-300 text-center">{refundPhoneNfcStatus}</p>
+                      )}
+                    </div>
+                  )}
                   <div>
                     <label className="text-xs font-bold text-slate-400 block mb-1">NFC Pas UID of pasnummer</label>
                     <input

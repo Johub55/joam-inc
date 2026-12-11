@@ -223,7 +223,6 @@ export const UidManagerPanel: React.FC<{ compact?: boolean }> = ({ compact = fal
         account_holder: editingIdentity.displayName,
         card_uid: cleanPrimary,
         linked_uids: nextExtras.filter((t) => t.uid !== normalizeCardUid(cleanPrimary)),
-        pin_code: '1234',
         balance: 0,
         is_admin: editingIdentity.isAdmin,
       });

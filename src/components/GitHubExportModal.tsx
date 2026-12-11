@@ -264,20 +264,20 @@ export const GitHubExportModal: React.FC<GitHubExportModalProps> = ({ isOpen, on
                   </span>
                 </div>
                 <div>
-                  <h3 className="font-extrabold text-sm text-white">Ingebouwde Cloud Sync</h3>
+                  <h3 className="font-extrabold text-sm text-white">GitHub-Veilige Cloud Sync</h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Geen handmatige SQL scripts of tabellen meer nodig. Alles synchroniseert automatisch in realtime via Firebase Cloud.
+                    Geen Firebase API-sleutels, Firestore-URL&apos;s of standaard wachtwoorden in je code. Configuratie wordt lokaal of via je eigen server geladen.
                   </p>
                 </div>
                 <div className="bg-slate-900 px-2.5 py-1.5 rounded-lg font-mono text-[11px] text-emerald-300 border border-slate-800 flex items-center gap-1.5">
                   <FileCode className="w-3.5 h-3.5 text-slate-400" />
-                  <span>firebase-applet-config.json</span>
+                  <span>/api/public-config &amp; Setup UI</span>
                 </div>
               </div>
 
               <div className="pt-4 mt-4 border-t border-slate-800/80 space-y-2">
                 <div className="w-full py-2 px-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold text-xs text-center">
-                  ⚡ Automatisch Actief (Zero-Setup)
+                  🛡️ Zero-Secret Klaar voor Public GitHub
                 </div>
               </div>
             </div>
@@ -306,12 +306,12 @@ export const GitHubExportModal: React.FC<GitHubExportModalProps> = ({ isOpen, on
 
               <div className="space-y-2 bg-slate-900/50 p-3.5 rounded-xl border border-slate-800/60">
                 <div className="font-bold text-emerald-300 flex items-center gap-1.5">
-                  <span>🗄️</span> Firebase Cloud Koppeling
+                  <span>🗄️</span> Eigen Firebase Configuratie (Zero-Secret)
                 </div>
                 <ol className="list-decimal pl-4 space-y-1 text-slate-300">
-                  <li>Zowel de GitHub Pages website als de losse <code className="text-emerald-300">werkpay.html</code> verbinden automatisch met dezelfde Firebase Firestore database.</li>
-                  <li>Alle betalingen, bestellingen, producten, keuzemenu&apos;s en saldo&apos;s worden direct live gesynchroniseerd.</li>
-                  <li>Je hoeft nergens meer handmatig URL&apos;s, API keys of SQL scripts uit te voeren.</li>
+                  <li>Bij openen haalt <code className="text-emerald-300">werkpay.html</code> automatisch de serverconfig op via <code className="text-cyan-300">/api/public-config</code> (indien gehost op WerkPay server).</li>
+                  <li>Op losse GitHub Pages verschijnt eenmalig een beveiligd instelveld waarin je jouw eigen Firebase project-gegevens lokaal opslaat — nooit in de broncode!</li>
+                  <li>Alle betalingen, bestellingen en saldo&apos;s blijven veilig gesynchroniseerd achter jouw Cloud-regels.</li>
                 </ol>
               </div>
             </div>

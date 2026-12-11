@@ -43,10 +43,10 @@
   #define SECRET_TERMINAL_ID ""
 #endif
 #ifndef SECRET_FIRESTORE_DOC_BASE
-  #define SECRET_FIRESTORE_DOC_BASE "https://firestore.googleapis.com/v1/projects/gen-lang-client-0031413083/databases/ai-studio-werkpayposwe-c139ebd2-3939-4781-ab60-f1b99421ae53/documents/hardware_terminals/"
+  #define SECRET_FIRESTORE_DOC_BASE ""
 #endif
 #ifndef SECRET_FIRESTORE_API_KEY
-  #define SECRET_FIRESTORE_API_KEY "AIzaSyD9k7jmxRN-Xs2vX598yaUKhUAijPPA9fg"
+  #define SECRET_FIRESTORE_API_KEY ""
 #endif
 
 const char* ssid = SECRET_WIFI_SSID;

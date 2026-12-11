@@ -18,6 +18,7 @@ import {
   requestAiProductImage
 } from '../../services/productImages';
 import { DiyTerminalModal } from './DiyTerminalModal';
+import { SecurityOtaTab } from './SecurityOtaTab';
 import { LinkCardModal } from './LinkCardModal';
 import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { UidManagerPanel } from './UidManagerPanel';
@@ -203,7 +204,8 @@ export const ManagerScreen: React.FC = () => {
     setPosScreen,
     brandProducts,
     setRealRestaurantMode,
-    clearRealRestaurantProducts
+    clearRealRestaurantProducts,
+    verifyPosUserSecretAsync
   } = useApp();
 
   const isJoas = currentPosUser?.username?.trim().toLowerCase() === 'joas';
@@ -428,7 +430,7 @@ export const ManagerScreen: React.FC = () => {
       }
 
       // 2. Only allow user's own account password fallback IF the user does NOT have 2FA enabled!
-      if (!userHas2FA && currentPosUser && currentPosUser.password && (clean === currentPosUser.password || clean.toLowerCase() === currentPosUser.password.toLowerCase())) {
+      if (!userHas2FA && currentPosUser && (await verifyPosUserSecretAsync(currentPosUser, clean))) {
         markManagerUnlocked('PASSWORD');
         showToast('🔓 Account Wachtwoord Geverifieerd! Manager Menu Ontgrendeld.', 'success');
         logAuditAction('MANAGER_PASS_UNLOCK', `Manager menu ontgrendeld met wachtwoord door @${currentPosUser.username}`);
@@ -501,8 +503,8 @@ export const ManagerScreen: React.FC = () => {
     { id: 'logs', label: 'Systeem Audit Info Tonen' }
   ];
 
-  // Active Manager Tab: 'dashboard' (General/Finance/Products/Coupons) | 'ops' (Manager Operations & Controls) | 'branding' (Customization)
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'ops' | 'branding'>('dashboard');
+  // Active Manager Tab: 'dashboard' | 'ops' | 'branding' | 'security'
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'ops' | 'branding' | 'security'>('dashboard');
 
   // Z-Report Modal
   const [showZReport, setShowZReport] = useState<boolean>(false);
@@ -1189,6 +1191,18 @@ export const ManagerScreen: React.FC = () => {
             >
               <Sparkles className="w-3.5 h-3.5 text-blue-300" />
               <span>Branding</span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('security')}
+              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition ${
+                activeTab === 'security'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Beveiliging &amp; OTA</span>
             </button>
           </div>
 
@@ -2346,6 +2360,8 @@ export const ManagerScreen: React.FC = () => {
             </div>
           </div>
         </div>
+      ) : activeTab === 'security' ? (
+        <SecurityOtaTab />
       ) : (
         /* Algemeen Dashboard Tab */
         <>

@@ -13,6 +13,7 @@ import { AppToast } from './components/AppToast';
 import { TwoFactorChallengeModal } from './components/TwoFactorChallengeModal';
 import { TwoFactorSetupModal } from './components/TwoFactorSetupModal';
 import { SystemLockScreen } from './components/WerkPayPOS/SystemLockScreen';
+import { FirstRunSetupModal } from './components/WerkPayPOS/FirstRunSetupModal';
 import { KitchenScreen } from './components/WerkPayPOS/KitchenScreen';
 import { PickupScreen } from './components/WerkPayPOS/PickupScreen';
 import { PickupControlScreen } from './components/WerkPayPOS/PickupControlScreen';
@@ -352,6 +353,7 @@ const MainLayout: React.FC = () => {
         />
       )}
       {!isEmbedMode && <SystemLockScreen />}
+      {!isEmbedMode && <FirstRunSetupModal />}
     </div>
   );
 };

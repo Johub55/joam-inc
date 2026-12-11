@@ -48,8 +48,8 @@ export const ManagerAccountsScreen: React.FC = () => {
   // New account form
   const [newUsername, setNewUsername] = useState<string>('');
   const [newHolder, setNewHolder] = useState<string>('');
-  const [newPassword, setNewPassword] = useState<string>('1234');
-  const [newPin, setNewPin] = useState<string>('1234');
+  const [newPassword, setNewPassword] = useState<string>('');
+  const [newPin, setNewPin] = useState<string>('');
   const [newBalance, setNewBalance] = useState<string>('25.00');
   const [newIsAdmin, setNewIsAdmin] = useState<boolean>(false);
 
@@ -256,7 +256,7 @@ export const ManagerAccountsScreen: React.FC = () => {
                   </td>
                   <td className="p-3.5 font-mono text-slate-400">
                     <div className="flex items-center gap-1.5">
-                      <span>{revealedPins[acc.id] ? (acc.pin_code || '1234') : '••••'}</span>
+                      <span>{revealedPins[acc.id] ? (acc.pin_code || 'Versleuteld (hash)') : '••••'}</span>
                       <button
                         type="button"
                         onClick={() => toggleRevealPin(acc.id)}

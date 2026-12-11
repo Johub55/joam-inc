@@ -54,11 +54,16 @@
         "id": { "type": "number" },
         "username": { "type": "string", "maxLength": 64 },
         "password": { "type": "string", "maxLength": 128 },
+        "password_hash": { "type": "string", "maxLength": 128 },
+        "password_salt": { "type": "string", "maxLength": 64 },
         "account_holder": { "type": "string", "maxLength": 120 },
         "card_uid": { "type": "string", "maxLength": 64 },
         "linked_uids": { "type": "array" },
         "card_uids": { "type": "array" },
         "pin_code": { "type": "string", "maxLength": 32 },
+        "pin_hash": { "type": "string", "maxLength": 128 },
+        "pin_salt": { "type": "string", "maxLength": 64 },
+        "hash_algo": { "type": "string", "maxLength": 32 },
         "balance": { "type": "number" },
         "is_admin": { "type": "boolean" },
         "is_banned": { "type": "boolean" },
@@ -98,6 +103,11 @@
         "username": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 120 },
         "password": { "type": "string", "maxLength": 128 },
+        "password_hash": { "type": "string", "maxLength": 128 },
+        "password_salt": { "type": "string", "maxLength": 64 },
+        "pin_hash": { "type": "string", "maxLength": 128 },
+        "pin_salt": { "type": "string", "maxLength": 64 },
+        "hash_algo": { "type": "string", "maxLength": 32 },
         "perms": { "type": "array" },
         "is_admin": { "type": "boolean" },
         "is_banned": { "type": "boolean" },
@@ -294,9 +304,28 @@
         "bellReplyId": { "type": "string", "maxLength": 64 },
         "bellReplyLine1": { "type": "string", "maxLength": 32 },
         "bellReplyLine2": { "type": "string", "maxLength": 32 },
-        "bellReplyDurationSec": { "type": "number" }
+        "bellReplyDurationSec": { "type": "number" },
+        "hwType": { "type": "string", "enum": ["v1_picow", "v2_esp32_cyd"], "maxLength": 32 },
+        "themeColor": { "type": "string", "maxLength": 24 },
+        "otaTargetVersion": { "type": "string", "maxLength": 32 },
+        "pairingTokenHash": { "type": "string", "maxLength": 128 }
       },
       "required": ["status", "updatedAt"]
+    },
+    "OtaRelease": {
+      "title": "OtaRelease",
+      "description": "Signed firmware OTA release metadata for v1 Pico W and v2 ESP32-2432S024 terminals",
+      "type": "object",
+      "properties": {
+        "hwType": { "type": "string", "enum": ["v1_picow", "v2_esp32_cyd"], "maxLength": 32 },
+        "version": { "type": "string", "maxLength": 32 },
+        "changelog": { "type": "string", "maxLength": 1000 },
+        "fileName": { "type": "string", "maxLength": 160 },
+        "sha256": { "type": "string", "maxLength": 128 },
+        "sizeBytes": { "type": "number" },
+        "publishedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["hwType", "version", "fileName", "sha256", "sizeBytes", "publishedAt"]
     }
   },
   "firestore": {
@@ -311,6 +340,7 @@
     "cash_requests/{requestId}": { "schema": "CashRequest", "description": "Collection of cash requests" },
     "loyalty_customers/{customerId}": { "schema": "LoyaltyCustomer", "description": "Collection of loyalty customers" },
     "hardware_terminals/{terminalId}": { "schema": "HardwareTerminal", "description": "Hardware pinpad terminal relay state documents" },
+    "ota_releases/{releaseId}": { "schema": "OtaRelease", "description": "Wireless OTA firmware release registry" },
     "pos_settings/{settingId}": { "description": "POS settings, order stop, branding, table freeze, global receipt printer config, and news ticker config" },
     "pos_sessions/{sessionId}": { "description": "Active device presence sessions" },
     "pos_audit_logs/{logId}": { "description": "Security & audit log entries" },

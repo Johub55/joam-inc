@@ -87,6 +87,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     managerOverride,
     authorizeCashStaffUser,
     verifyMasterPin,
+    verifyPosUserSecretAsync,
     isCashStaffAvailable
   } = useApp();
 
@@ -1144,40 +1145,57 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                             setCouponUnlockError('');
 
                             if (val.length >= 4) {
-                              const validUser = posUsers.find(u =>
-                                !u.is_banned &&
-                                !u.is_suspended &&
-                                !u.is_terminal_locked &&
-                                !['bestel_kassa', 'klant', 'rpi'].includes(u.username.toLowerCase()) &&
-                                (u.password === val || (u as any).pin_code === val) &&
-                                (u.is_admin || u.perms?.includes('coupons_giftcards'))
-                              );
-                              if (validUser || verifyMasterPin(val)) {
+                              if (verifyMasterPin(val)) {
                                 setIsCouponsUnlocked(true);
                                 setShowStaffCouponUnlock(false);
+                                return;
                               }
+                              Promise.all(
+                                posUsers
+                                  .filter(
+                                    (u) =>
+                                      !u.is_banned &&
+                                      !u.is_suspended &&
+                                      !u.is_terminal_locked &&
+                                      !['bestel_kassa', 'klant', 'rpi'].includes(u.username.toLowerCase()) &&
+                                      (u.is_admin || u.perms?.includes('coupons_giftcards'))
+                                  )
+                                  .map((u) => verifyPosUserSecretAsync(u, val))
+                              ).then((results) => {
+                                if (results.some(Boolean)) {
+                                  setIsCouponsUnlocked(true);
+                                  setShowStaffCouponUnlock(false);
+                                }
+                              });
                             }
                           }}
                           className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-center font-mono focus:outline-none focus:border-emerald-500 text-white placeholder:text-slate-700"
                         />
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
                             const val = couponUnlockPin.trim();
-                            const validUser = posUsers.find(u =>
-                              !u.is_banned &&
-                              !u.is_suspended &&
-                              !u.is_terminal_locked &&
-                              !['bestel_kassa', 'klant', 'rpi'].includes(u.username.toLowerCase()) &&
-                              (u.password === val || (u as any).pin_code === val) &&
-                              (u.is_admin || u.perms?.includes('coupons_giftcards'))
-                            );
-                            if (validUser || verifyMasterPin(val)) {
+                            if (verifyMasterPin(val)) {
                               setIsCouponsUnlocked(true);
                               setShowStaffCouponUnlock(false);
-                            } else {
-                              setCouponUnlockError('Ongeldige pincode!');
+                              return;
                             }
+                            const staff = posUsers.filter(
+                              (u) =>
+                                !u.is_banned &&
+                                !u.is_suspended &&
+                                !u.is_terminal_locked &&
+                                !['bestel_kassa', 'klant', 'rpi'].includes(u.username.toLowerCase()) &&
+                                (u.is_admin || u.perms?.includes('coupons_giftcards'))
+                            );
+                            for (const u of staff) {
+                              if (await verifyPosUserSecretAsync(u, val)) {
+                                setIsCouponsUnlocked(true);
+                                setShowStaffCouponUnlock(false);
+                                return;
+                              }
+                            }
+                            setCouponUnlockError('Ongeldige pincode!');
                           }}
                           className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-bold transition"
                         >

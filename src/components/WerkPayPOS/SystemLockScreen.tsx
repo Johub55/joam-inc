@@ -15,7 +15,9 @@ export const SystemLockScreen: React.FC = () => {
     verify2FACodeForUser,
     autoLockMinutes,
     setAutoLockMinutes,
-    unlockSystemWithCard
+    unlockSystemWithCard,
+    verifyPosUserSecretAsync,
+    verifyBankAccountSecretAsync
   } = useApp();
 
   const [passwordInput, setPasswordInput] = useState<string>('');
@@ -42,13 +44,10 @@ export const SystemLockScreen: React.FC = () => {
         (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === activeUserLower
       );
 
-      let isPassValid =
-        cleanPass === currentPosUser.password ||
-        cleanPass.toLowerCase() === currentPosUser.password?.toLowerCase() ||
-        (localBankMatch &&
-          (cleanPass === String(localBankMatch.pin_code ?? '').trim() ||
-            cleanPass === String(localBankMatch.password ?? '').trim())) ||
-        (activeUserLower === 'joas' && (cleanPass === '1234' || cleanPass === 'admin123' || cleanPass === '0000'));
+      let isPassValid = await verifyPosUserSecretAsync(currentPosUser, passwordInput);
+      if (!isPassValid && localBankMatch) {
+        isPassValid = await verifyBankAccountSecretAsync(localBankMatch, cleanPass, 'both');
+      }
 
       if (!isPassValid) {
         try {
@@ -56,11 +55,7 @@ export const SystemLockScreen: React.FC = () => {
           const remoteBankMatch = dbBanks.find(
             (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === activeUserLower
           );
-          if (
-            remoteBankMatch &&
-            (cleanPass === String(remoteBankMatch.pin_code ?? '').trim() ||
-              cleanPass === String(remoteBankMatch.password ?? '').trim())
-          ) {
+          if (remoteBankMatch && (await verifyBankAccountSecretAsync(remoteBankMatch, cleanPass, 'both'))) {
             isPassValid = true;
           }
         } catch {}

@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  onAuthStateChanged,
+  type User as FirebaseUser
+} from 'firebase/auth';
 import {
   getFirestore,
   doc,
@@ -16,15 +23,76 @@ import {
   SetOptions,
   Transaction
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import bundledFirebaseConfig from '../../firebase-applet-config.json';
+
+function resolveFirebaseConfig() {
+  try {
+    const envRaw = (import.meta as any)?.env?.VITE_FIREBASE_CONFIG;
+    if (typeof envRaw === 'string' && envRaw.trim().startsWith('{')) {
+      return { ...bundledFirebaseConfig, ...JSON.parse(envRaw) };
+    }
+  } catch {}
+  return bundledFirebaseConfig;
+}
+
+const firebaseConfig = resolveFirebaseConfig();
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth();
+export const auth = getAuth(app);
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 export const FIREBASE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+
+export async function signInWithGoogle(): Promise<FirebaseUser> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  return cred.user;
+}
+
+export async function signOutFirebase(): Promise<void> {
+  await signOut(auth);
+}
+
+export function subscribeFirebaseAuthState(cb: (user: FirebaseUser | null) => void): () => void {
+  return onAuthStateChanged(auth, cb);
+}
+
+// In-memory Server Session Bearer Token (nooit in localStorage opgeslagen)
+let inMemoryServerToken = '';
+
+export function setServerSessionToken(token: string) {
+  inMemoryServerToken = String(token || '').trim();
+}
+
+export function getServerSessionToken(): string {
+  return inMemoryServerToken;
+}
+
+export async function authorizedServerFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  if (inMemoryServerToken) {
+    headers.set('Authorization', `Bearer ${inMemoryServerToken}`);
+  }
+  return fetch(url, { ...init, headers });
+}
+
+export async function syncTerminalRelayWithServer(
+  terminalId: string,
+  statePatch: Record<string, unknown>
+): Promise<void> {
+  const safeId = terminalId.trim();
+  if (!safeId || !inMemoryServerToken) return;
+  try {
+    await authorizedServerFetch('/api/terminal/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ terminalId: safeId, state: statePatch }),
+    });
+  } catch {}
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -431,6 +499,10 @@ export const DEFAULT_STATUS_KEY_ACTIONS: {
 };
 
 export interface HardwareTerminalConfig {
+  hwType?: 'v1_picow' | 'v2_esp32_cyd';
+  themeColor?: string;
+  otaTargetVersion?: string;
+  pairingTokenHash?: string;
   customLine1?: string;
   customLine2?: string;
   tempLine1?: string;
@@ -456,6 +528,9 @@ export interface HardwareTerminalConfig {
 }
 
 export interface HardwareTerminalEffectiveConfig {
+  hwType: 'v1_picow' | 'v2_esp32_cyd';
+  themeColor: string;
+  otaTargetVersion: string;
   customLine1: string;
   customLine2: string;
   tempLine1: string;
@@ -554,6 +629,9 @@ export function getHardwareTerminalEffectiveConfig(
   const idle2 = readLine('idle', 'line2', rawIdle2) || rawIdle2;
 
   return {
+    hwType: state?.hwType === 'v2_esp32_cyd' ? 'v2_esp32_cyd' : 'v1_picow',
+    themeColor: typeof state?.themeColor === 'string' && state.themeColor.trim() ? state.themeColor.trim().slice(0, 24) : 'cyan',
+    otaTargetVersion: typeof state?.otaTargetVersion === 'string' ? state.otaTargetVersion.trim().slice(0, 32) : '',
     customLine1: idle1,
     customLine2: idle2,
     tempLine1: typeof state?.tempLine1 === 'string' ? state.tempLine1.slice(0, 32) : '',
@@ -1054,6 +1132,10 @@ export async function setHardwareTerminalState(
       },
       { merge: true }
     );
+    syncTerminalRelayWithServer(safeId, {
+      ...payload,
+      updatedAt: payload.updatedAt || new Date().toISOString(),
+    }).catch(() => {});
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1146,6 +1228,16 @@ export async function claimHardwareTerminalPayMode(
 
   if (attempt.acquired) {
     registerInTabClaimToken(safeToken);
+    syncTerminalRelayWithServer(safeId, {
+      status: 'PAY',
+      username: (usernameLabel || '').trim().slice(0, 100),
+      amount: safeAmount,
+      orderNo: safeOrderNo,
+      scannedUid: '',
+      enteredPin: '',
+      reason: `LOCK:${safeToken}`.slice(0, 128),
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
   }
 
   return {
@@ -1236,6 +1328,16 @@ export async function claimHardwareTerminalLinkMode(
 
   if (attempt.acquired) {
     registerInTabClaimToken(safeToken);
+    syncTerminalRelayWithServer(safeId, {
+      status: 'LINK',
+      username: username.trim().slice(0, 100),
+      amount: 0,
+      orderNo: 0,
+      scannedUid: '',
+      enteredPin: '',
+      reason: `LOCK:${safeToken}`.slice(0, 128),
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
   }
 
   return {
@@ -1257,9 +1359,9 @@ export async function releaseHardwareTerminalIfOwned(
   const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);
   const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
 
-  await fsRunTransaction(async (tx) => {
+  const released = await fsRunTransaction(async (tx) => {
     const snap = await tx.get(docRef);
-    if (!snap.exists()) return;
+    if (!snap.exists()) return false;
     const current = snap.data() as HardwareTerminalState;
     const owner = extractTerminalLockOwner(current.reason);
     // Reset alleen naar IDLE als deze sessie de lock nog bezit
@@ -1283,8 +1385,22 @@ export async function releaseHardwareTerminalIfOwned(
         }),
         { merge: true }
       );
+      return true;
     }
+    return false;
   }, path);
+  if (released) {
+    syncTerminalRelayWithServer(safeId, {
+      status: 'IDLE',
+      username: '',
+      amount: 0,
+      orderNo: 0,
+      scannedUid: '',
+      enteredPin: '',
+      reason: '',
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+  }
 }
 
 export async function saveHardwareTerminalConfig(
@@ -1297,6 +1413,10 @@ export async function saveHardwareTerminalConfig(
   const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
 
   const cleanPayload: Record<string, unknown> = {};
+  if (partial.hwType !== undefined) cleanPayload.hwType = partial.hwType === 'v2_esp32_cyd' ? 'v2_esp32_cyd' : 'v1_picow';
+  if (partial.themeColor !== undefined) cleanPayload.themeColor = String(partial.themeColor).slice(0, 24);
+  if (partial.otaTargetVersion !== undefined) cleanPayload.otaTargetVersion = String(partial.otaTargetVersion).slice(0, 32);
+  if (partial.pairingTokenHash !== undefined) cleanPayload.pairingTokenHash = String(partial.pairingTokenHash).slice(0, 128);
   if (partial.customLine1 !== undefined) cleanPayload.customLine1 = String(partial.customLine1).slice(0, 32);
   if (partial.customLine2 !== undefined) cleanPayload.customLine2 = String(partial.customLine2).slice(0, 32);
   if (partial.tempLine1 !== undefined) cleanPayload.tempLine1 = String(partial.tempLine1).slice(0, 32);
@@ -1327,7 +1447,7 @@ export async function saveHardwareTerminalConfig(
 
   if (Object.keys(cleanPayload).length === 0 && !partial.statusKeyActions && !partial.statusTexts) return;
 
-  await fsRunTransaction(async (tx) => {
+  const syncedPayload = await fsRunTransaction(async (tx) => {
     const snap = await tx.get(docRef);
     const existing = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
     const prevEff = getHardwareTerminalEffectiveConfig(existing);
@@ -1388,7 +1508,9 @@ export async function saveHardwareTerminalConfig(
     } else {
       tx.set(docRef, sanitizeForFirestore(txPayload), { merge: true });
     }
+    return txPayload;
   }, path);
+  syncTerminalRelayWithServer(safeId, syncedPayload).catch(() => {});
 }
 
 export async function triggerHardwareTerminalBell(
@@ -1415,6 +1537,12 @@ export async function triggerHardwareTerminalBell(
       tx.set(docRef, payload, { merge: true });
     }
   }, path);
+  syncTerminalRelayWithServer(safeId, {
+    bellActive: true,
+    bellId,
+    bellAt: nowIso,
+    updatedAt: nowIso,
+  }).catch(() => {});
   return bellId;
 }
 
@@ -1450,6 +1578,14 @@ export async function replyToHardwareTerminalBell(
       tx.set(docRef, payload, { merge: true });
     }
   }, path);
+  syncTerminalRelayWithServer(safeId, {
+    bellActive: false,
+    bellReplyId: replyId,
+    bellReplyLine1: String(line1 || '').slice(0, 32),
+    bellReplyLine2: String(line2 || '').slice(0, 32),
+    bellReplyDurationSec: cleanDur,
+    updatedAt: nowIso,
+  }).catch(() => {});
   return replyId;
 }
 
@@ -1470,6 +1606,10 @@ export async function dismissHardwareTerminalBell(terminalId: string): Promise<v
       { merge: true }
     );
   }, path);
+  syncTerminalRelayWithServer(safeId, {
+    bellActive: false,
+    updatedAt: new Date().toISOString(),
+  }).catch(() => {});
 }
 
 export async function sendTemporaryTerminalMessage(
@@ -1649,14 +1789,23 @@ export function subscribeHardwareTerminal(
     return () => {};
   }
   const path = `${HARDWARE_TERMINAL_COLLECTION}/${safeId}`;
-  return onSnapshot(
+  let disposed = false;
+  let lastSyncedTelemetryAt = 0;
+  let pushedInitialConfig = false;
+
+  const unsub = onSnapshot(
     doc(db, HARDWARE_TERMINAL_COLLECTION, safeId),
     (snap) => {
       if (!snap.exists()) {
         onData(null);
         return;
       }
-      onData(snap.data() as HardwareTerminalState);
+      const data = snap.data() as HardwareTerminalState;
+      if (!pushedInitialConfig && getServerSessionToken()) {
+        pushedInitialConfig = true;
+        syncTerminalRelayWithServer(safeId, data as unknown as Record<string, unknown>).catch(() => {});
+      }
+      onData(data);
     },
     (error) => {
       if (onError) {
@@ -1666,4 +1815,75 @@ export function subscribeHardwareTerminal(
       }
     }
   );
+
+  // Relay-bridge voor terminals die uitsluitend via /api/terminal/poll + /event praten (geen API key op hardware)
+  const relayTimer = typeof window !== 'undefined'
+    ? window.setInterval(async () => {
+        if (disposed || !getServerSessionToken()) return;
+        try {
+          const resp = await authorizedServerFetch('/api/terminal/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ terminalId: safeId, drainEvents: true }),
+          });
+          if (!resp.ok) return;
+          const payload = await resp.json();
+          const events: Array<{
+            type?: string;
+            scannedUid?: string;
+            enteredPin?: string;
+            reason?: string;
+            bellActive?: boolean;
+            at?: string;
+          }> = Array.isArray(payload?.events) ? payload.events : [];
+          const tel = payload?.telemetry || {};
+          const nowMs = Date.now();
+          const hasTelemetry = Boolean(tel?.lastSeen) && nowMs - lastSyncedTelemetryAt >= 12000;
+
+          if (events.length === 0 && !hasTelemetry) return;
+
+          const patch: Record<string, unknown> = {};
+          if (tel?.lastSeen) {
+            lastSyncedTelemetryAt = nowMs;
+            patch.picoLastSeen = String(tel.lastSeen);
+            if (tel.fw) patch.picoFw = String(tel.fw).slice(0, 32);
+            if (tel.ip) patch.picoIp = String(tel.ip).slice(0, 64);
+            if (typeof tel.nfcReady === 'boolean') patch.picoNfcReady = tel.nfcReady;
+          }
+
+          const latestEv = events[events.length - 1];
+          if (latestEv) {
+            const evType = String(latestEv.type || '').toUpperCase();
+            if (evType === 'BELL') {
+              patch.bellActive = latestEv.bellActive !== false;
+              patch.bellId = `bell_${Date.now()}`;
+              patch.bellAt = latestEv.at || new Date().toISOString();
+            } else if (
+              evType === 'SUBMITTED' ||
+              evType === 'CARD_SCANNED' ||
+              evType === 'CHECK_CARD' ||
+              evType === 'IDLE'
+            ) {
+              patch.status = evType;
+              if (latestEv.scannedUid !== undefined) patch.scannedUid = String(latestEv.scannedUid).slice(0, 64);
+              if (latestEv.enteredPin !== undefined) patch.enteredPin = String(latestEv.enteredPin).slice(0, 16);
+              if (latestEv.reason !== undefined) patch.reason = String(latestEv.reason).slice(0, 128);
+            }
+            patch.updatedAt = latestEv.at || new Date().toISOString();
+          }
+
+          if (Object.keys(patch).length > 0) {
+            await setDoc(doc(db, HARDWARE_TERMINAL_COLLECTION, safeId), sanitizeForFirestore(patch), {
+              merge: true,
+            });
+          }
+        } catch {}
+      }, 1200)
+    : 0;
+
+  return () => {
+    disposed = true;
+    if (relayTimer) window.clearInterval(relayTimer);
+    unsub();
+  };
 }

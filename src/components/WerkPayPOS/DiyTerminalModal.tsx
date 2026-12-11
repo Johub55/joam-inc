@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  terminalManager, 
-  ARDUINO_SKETCH_CODE, 
+import {
+  terminalManager,
+  ARDUINO_SKETCH_CODE,
   PICO_W_SKETCH_CODE,
-  PICO_W_I2C_NFC_SKETCH_CODE
+  PICO_W_I2C_NFC_SKETCH_CODE,
+  PICO_W_V4_SKETCH_CODE,
+  ESP32_CYD_V2_SKETCH_CODE,
+  buildTerminalSecretsHeader,
+  buildTerminalSecretsJson,
 } from '../../services/terminalService';
 import { showToast } from '../../services/appToast';
 import { AudioFX } from '../../services/audio';
@@ -16,41 +20,42 @@ import {
 import { accountMatchesUid } from '../../services/store';
 import { getAllBankAccountsFromFirestore } from '../../services/firestoreSync';
 import {
-  FIREBASE_REST_BASE,
+  authorizedServerFetch,
   getActiveHardwareTerminalId,
   getHardwareTerminalEffectiveConfig,
+  getServerSessionToken,
   getTimedMessageRemainingSec,
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalKeyAction,
   HardwareTerminalState,
   replyToHardwareTerminalBell,
+  saveHardwareTerminalConfig,
   setHardwareTerminalIdle,
   setHardwareTerminalState,
+  setServerSessionToken,
   subscribeHardwareTerminal,
   TERMINAL_KEY_ACTION_OPTIONS,
   triggerHardwareTerminalBell,
 } from '../../services/firebase';
 import { TerminalSelector } from './TerminalSelector';
 import { TerminalCustomizationPanel } from './TerminalCustomizationPanel';
-import firebaseConfig from '../../../firebase-applet-config.json';
-import { 
-  Cpu, 
-  Usb, 
-  Download, 
-  Copy, 
-  Check, 
-  X, 
-  Radio, 
-  Key, 
-  Sparkles, 
-  AlertCircle, 
-  Play, 
+import {
+  Cpu,
+  Usb,
+  Download,
+  Copy,
+  Check,
+  X,
+  Radio,
+  Key,
+  Sparkles,
   Layers,
   HelpCircle,
   Smartphone,
-  Info,
   ShieldAlert,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Wifi,
+  RefreshCw,
 } from 'lucide-react';
 
 interface DiyTerminalModalProps {
@@ -59,8 +64,8 @@ interface DiyTerminalModalProps {
 }
 
 export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onSimulateCardScan }) => {
-  const { bankAccounts, isBellStaffAvailable } = useApp();
-  const [selectedBoard, setSelectedBoard] = useState<'pico_w' | 'arduino'>('pico_w');
+  const { bankAccounts, isBellStaffAvailable, currentPosUser } = useApp();
+  const [selectedBoard, setSelectedBoard] = useState<'pico_w' | 'esp32_cyd' | 'arduino'>('pico_w');
   const [nfcMode, setNfcMode] = useState<'i2c' | 'spi'>('i2c');
   const [isConnected, setIsConnected] = useState<boolean>(terminalManager.getIsConnected());
   const [terminalStatus, setTerminalStatus] = useState<string>('idle');
@@ -69,14 +74,29 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [downloaded, setDownloaded] = useState<boolean>(false);
   const [secretsCopied, setSecretsCopied] = useState<boolean>(false);
   const [secretsDownloaded, setSecretsDownloaded] = useState<boolean>(false);
+  const [secretsJsonCopied, setSecretsJsonCopied] = useState<boolean>(false);
+  const [secretsJsonDownloaded, setSecretsJsonDownloaded] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'code' | 'wiring' | 'guide' | 'connect' | 'customize' | 'simulator'>('code');
   const [activeTerminalId, setActiveTerminalId] = useState<string>(() => getActiveHardwareTerminalId());
   const [liveTerminalState, setLiveTerminalState] = useState<HardwareTerminalState | null>(null);
 
+  // Flash-Once Pairing & 4-slot Wi-Fi/Hotspot generator state
+  const [pairedDeviceToken, setPairedDeviceToken] = useState<string>('');
+  const [pairingBusy, setPairingBusy] = useState<boolean>(false);
+  const [serverOriginUrl, setServerOriginUrl] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.origin : ''
+  );
+  const [wifiSlots, setWifiSlots] = useState<Array<{ ssid: string; password: string }>>([
+    { ssid: 'WerkPay-Hotspot', password: '' },
+    { ssid: '', password: '' },
+    { ssid: '', password: '' },
+    { ssid: '', password: '' },
+  ]);
+
   // Simulator State
   const [simLcdLine1, setSimLcdLine1] = useState<string>('WerkPay Terminal');
   const [simLcdLine2, setSimLcdLine2] = useState<string>('');
-  const [simUid, setSimUid] = useState<string>('4129883155049012');
+  const [simUid, setSimUid] = useState<string>('04A1B2C3');
   const [simPin, setSimPin] = useState<string>('');
   const [simState, setSimState] = useState<'idle' | 'check_card' | 'card_scanned' | 'submitting' | 'approved' | 'declined'>('idle');
   const [simBacklight, setSimBacklight] = useState<boolean>(true);
@@ -97,12 +117,18 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     return () => clearSimTimeout();
   }, []);
 
-  const currentSketchCode = selectedBoard === 'pico_w' 
-    ? (nfcMode === 'i2c' ? PICO_W_I2C_NFC_SKETCH_CODE : PICO_W_SKETCH_CODE)
-    : ARDUINO_SKETCH_CODE;
-  const currentFilename = selectedBoard === 'pico_w' 
-    ? (nfcMode === 'i2c' ? 'WerkPay_PicoW_I2C_NFC_Terminal.ino' : 'WerkPay_PicoW_Terminal.ino')
-    : 'WerkPay_DIY_Terminal.ino';
+  const currentSketchCode =
+    selectedBoard === 'esp32_cyd'
+      ? ESP32_CYD_V2_SKETCH_CODE
+      : selectedBoard === 'pico_w'
+      ? (nfcMode === 'i2c' ? PICO_W_V4_SKETCH_CODE : PICO_W_SKETCH_CODE)
+      : ARDUINO_SKETCH_CODE;
+  const currentFilename =
+    selectedBoard === 'esp32_cyd'
+      ? 'WerkPay_ESP32_CYD_v2.ino'
+      : selectedBoard === 'pico_w'
+      ? (nfcMode === 'i2c' ? 'WerkPay_PicoW_I2C_NFC_Terminal.ino' : 'WerkPay_PicoW_Terminal.ino')
+      : 'WerkPay_DIY_Terminal.ino';
 
   useEffect(() => {
     const unsubscribe = terminalManager.subscribe({
@@ -350,25 +376,62 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     setTimeout(() => setDownloaded(false), 2000);
   };
 
-  const secretsHeaderCode = `// secrets.h - Plaats als apart tabblad naast WerkPay_PicoW_I2C_NFC_Terminal.ino in Arduino IDE v2!
-// Deze gegevens blijven behouden bij het flashen van nieuwe firmware (.ino updates).
+  const secretsInput = {
+    terminalId: activeTerminalId || 'pin01',
+    serverUrl: serverOriginUrl,
+    deviceToken: pairedDeviceToken || 'KOPPEL_EERST_VIA_KNOP',
+    wifiNetworks: wifiSlots,
+  };
+  const secretsHeaderCode = buildTerminalSecretsHeader(secretsInput);
+  const secretsJsonCode = buildTerminalSecretsJson(secretsInput);
 
-#pragma once
+  const handlePairTerminalToken = async () => {
+    const tid = (activeTerminalId || 'pin01').trim();
+    const hwType = selectedBoard === 'esp32_cyd' ? 'v2_esp32_cyd' : 'v1_picow';
+    setPairingBusy(true);
+    try {
+      if (!getServerSessionToken() && currentPosUser) {
+        const bRes = await fetch('/api/auth/staff-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: currentPosUser.username,
+            isAdmin: Boolean(currentPosUser.is_admin),
+          }),
+        }).catch(() => null);
+        if (bRes && bRes.ok) {
+          const bData = await bRes.json().catch(() => null);
+          if (bData?.token) setServerSessionToken(bData.token);
+        }
+      }
 
-#define SECRET_WIFI_SSID           "JOUW_WIFI_NAAM"
-#define SECRET_WIFI_PASS           "JOUW_WIFI_WACHTWOORD"
-#define SECRET_TERMINAL_ID         "pin01"
-#define SECRET_FIRESTORE_DOC_BASE  "${FIREBASE_REST_BASE}/hardware_terminals/"
-#define SECRET_FIRESTORE_API_KEY   "${firebaseConfig.apiKey}"
-`;
+      const resp = await authorizedServerFetch('/api/terminal/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminalId: tid, hwType }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.deviceToken) {
+        showToast(data?.error || 'Koppelen mislukt. Log eerst in als beheerder.', 'error');
+        return;
+      }
+      setPairedDeviceToken(data.deviceToken);
+      await saveHardwareTerminalConfig(tid, { hwType }).catch(() => {});
+      showToast(`Device token voor "${tid}" aangemaakt en klaar in secrets.h!`, 'success');
+    } catch {
+      showToast('Kon geen device token aanmaken.', 'error');
+    } finally {
+      setPairingBusy(false);
+    }
+  };
 
-  const handleCopySecretsH = () => {
+  const copyPlainText = (text: string) => {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(secretsHeaderCode);
+        navigator.clipboard.writeText(text);
       } else {
         const textArea = document.createElement('textarea');
-        textArea.value = secretsHeaderCode;
+        textArea.value = text;
         textArea.style.position = 'fixed';
         textArea.style.left = '-999999px';
         document.body.appendChild(textArea);
@@ -377,23 +440,41 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
         document.execCommand('copy');
         document.body.removeChild(textArea);
       }
-    } catch (e) {
-      console.warn('Clipboard copy failed:', e);
-    }
+    } catch {}
+  };
+
+  const downloadPlainFile = (content: string, filename: string, mime = 'text/plain;charset=utf-8') => {
+    const blob = new Blob([content], { type: mime });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleCopySecretsH = () => {
+    copyPlainText(secretsHeaderCode);
     setSecretsCopied(true);
     setTimeout(() => setSecretsCopied(false), 2000);
   };
 
   const handleDownloadSecretsH = () => {
-    const blob = new Blob([secretsHeaderCode], { type: 'text/plain;charset=utf-8' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = 'secrets.h';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadPlainFile(secretsHeaderCode, 'secrets.h');
     setSecretsDownloaded(true);
     setTimeout(() => setSecretsDownloaded(false), 2000);
+  };
+
+  const handleCopySecretsJson = () => {
+    copyPlainText(secretsJsonCode);
+    setSecretsJsonCopied(true);
+    setTimeout(() => setSecretsJsonCopied(false), 2000);
+  };
+
+  const handleDownloadSecretsJson = () => {
+    downloadPlainFile(secretsJsonCode, 'secrets.json', 'application/json;charset=utf-8');
+    setSecretsJsonDownloaded(true);
+    setTimeout(() => setSecretsJsonDownloaded(false), 2000);
   };
 
   // Simulator actions
@@ -618,7 +699,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     if (action === 'wifi_info') {
       showSimTransient(
         `ID: ${activeTerminalId || 'SIM'}`,
-        liveTerminalState?.picoIp || 'Browser Sim v3.7',
+        liveTerminalState?.picoIp || 'Browser Sim v4.0',
         3200
       );
       return;
@@ -727,7 +808,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
-                Ondersteunt Raspberry Pi Pico W (2022 RP2040) &amp; Arduino Uno/Nano met I2C LCD, RC522 RFID en 4x4 Keypad.
+                Ondersteunt v1 Raspberry Pi Pico W (16×2 LCD), v2 ESP32-2432S024 CYD (2.4" TFT + OTA) &amp; Arduino Uno/Nano.
               </p>
             </div>
           </div>
@@ -745,7 +826,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold text-slate-300">Board:</span>
-              <div className="inline-flex p-1 bg-slate-950 rounded-xl border border-slate-800">
+              <div className="inline-flex flex-wrap p-1 bg-slate-950 rounded-xl border border-slate-800 gap-1">
                 <button
                   type="button"
                   onClick={() => setSelectedBoard('pico_w')}
@@ -755,8 +836,18 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <span>🍓 Raspberry Pi Pico W (2022)</span>
-                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-900/40 text-cyan-950 font-bold">Aanbevolen</span>
+                  <span>v1 Pico W (16×2)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBoard('esp32_cyd')}
+                  className={`px-3 py-1 rounded-lg text-xs font-black transition flex items-center gap-1.5 ${
+                    selectedBoard === 'esp32_cyd'
+                      ? 'bg-emerald-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span>v2 ESP32-2432S024 (CYD)</span>
                 </button>
                 <button
                   type="button"
@@ -767,7 +858,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Arduino Uno / Nano (5V)
+                  Arduino Uno / Nano
                 </button>
               </div>
             </div>
@@ -804,8 +895,10 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
           </div>
 
           <div className="text-xs text-cyan-400 font-medium hidden lg:block">
-            {selectedBoard === 'pico_w' 
-              ? `⚡ 3.3V Logic · RP2040 Chip · NFC via ${nfcMode.toUpperCase()}` 
+            {selectedBoard === 'esp32_cyd'
+              ? '⚡ 3.3V ESP32 · 2.4" TFT + PN532 I2C + OTA'
+              : selectedBoard === 'pico_w'
+              ? `⚡ 3.3V Logic · RP2040 Chip · NFC via ${nfcMode.toUpperCase()} + OTA`
               : '⚡ 5V Logic · ATmega328P · 16 MHz'}
           </div>
         </div>
@@ -820,7 +913,13 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            <span>{selectedBoard === 'pico_w' ? 'Pico W .INO Code' : 'Arduino .INO Code'}</span>
+            <span>
+              {selectedBoard === 'esp32_cyd'
+                ? 'v2 CYD .INO + Flash-Once'
+                : selectedBoard === 'pico_w'
+                ? 'v1 Pico W .INO + Flash-Once'
+                : 'Arduino .INO Code'}
+            </span>
           </button>
 
           <button
@@ -900,7 +999,62 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
           {/* TAB: WIRING */}
           {activeTab === 'wiring' && (
             <div className="space-y-4">
-              {selectedBoard === 'pico_w' ? (
+              {selectedBoard === 'esp32_cyd' ? (
+                <>
+                  <div className="p-4 rounded-2xl bg-emerald-950/30 border border-emerald-500/40 flex items-start gap-3 text-xs">
+                    <ShieldAlert className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 text-slate-300">
+                      <strong className="text-emerald-300 block font-bold">
+                        Pinapparaat v2 — ESP32-2432S024 (CYD 2.4&quot;) JST-connectoren
+                      </strong>
+                      <p>
+                        Je CYD-bord heeft rondom de printplaat meerdere JST-connectoren naast het scherm en de USB-C poort. De 4-pins I2C connector (<strong>P3</strong> of <strong>CN1</strong>) levert direct 3.3V, GND, SDA en SCL voor zowel de PN532 NFC-lezer als het 4×4 membraan-keypad (via PCF8574 I2C-expander op adres <code>0x20</code>).
+                      </p>
+                    </div>
+                  </div>
+                  <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <h3 className="font-black text-sm text-emerald-300">Aansluittabel: ESP32-2432S024 (CYD 2.4&quot;)</h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-slate-400">
+                            <th className="py-2 px-3 font-bold">Module / Poort</th>
+                            <th className="py-2 px-3 font-bold">Pin op Module</th>
+                            <th className="py-2 px-3 font-bold">CYD Connector / GPIO</th>
+                            <th className="py-2 px-3 font-bold">Opmerking</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-850 text-slate-300 font-mono text-[11px]">
+                          <tr>
+                            <td className="py-2 px-3 text-purple-300 font-sans font-bold">PN532 NFC (I2C 0x24)</td>
+                            <td className="py-2 px-3">VCC, GND, SDA, SCL</td>
+                            <td className="py-2 px-3 text-emerald-400">P3 / CN1 · 3.3V, GND, IO21, IO22</td>
+                            <td className="py-2 px-3 text-slate-400 font-sans">Zet schakelaar op PN532 op I2C (Switch 1=ON, Switch 2=OFF)</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-amber-300 font-sans font-bold">4×4 Membraan Keypad</td>
+                            <td className="py-2 px-3">PCF8574 I2C (0x20)</td>
+                            <td className="py-2 px-3 text-emerald-400">Zelfde I2C-bus (IO21/IO22)</td>
+                            <td className="py-2 px-3 text-slate-400 font-sans">Deelt dezelfde 4 draden met de PN532! (Standaard V2_KEYPAD_MODE 1)</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-rose-300 font-sans font-bold">Mini Speaker / Buzzer</td>
+                            <td className="py-2 px-3">+ / - (2-pins naast USB-C)</td>
+                            <td className="py-2 px-3 text-rose-300">P4 · IO26 &amp; GND</td>
+                            <td className="py-2 px-3 text-slate-400 font-sans">Direct plug &amp; play piepjes / fouttoon</td>
+                          </tr>
+                          <tr>
+                            <td className="py-2 px-3 text-cyan-300 font-sans font-bold">2.4&quot; ILI9341 TFT + Backlight</td>
+                            <td className="py-2 px-3">Ingebouwd op CYD</td>
+                            <td className="py-2 px-3 text-cyan-300">BL = IO27</td>
+                            <td className="py-2 px-3 text-slate-400 font-sans">Kleurthema en teksten komen uit de database</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              ) : selectedBoard === 'pico_w' ? (
                 <>
                   {/* Warning banner */}
                   <div className="p-4 rounded-2xl bg-amber-950/30 border border-amber-500/40 flex items-start gap-3 text-xs">
@@ -1226,121 +1380,105 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
               <div className="p-4 rounded-2xl bg-cyan-950/30 border border-cyan-500/30 space-y-2">
                 <h3 className="font-extrabold text-sm text-cyan-200 flex items-center gap-2">
                   <Cpu className="w-4 h-4" />
-                  Stappenplan: Raspberry Pi Pico W programmeren met Arduino IDE v2
+                  <span>
+                    {selectedBoard === 'esp32_cyd'
+                      ? 'Eenmalig Flashen: ESP32-2432S024 (CYD 2.4") met Arduino IDE v2'
+                      : 'Eenmalig Flashen: Raspberry Pi Pico W met Arduino IDE v2'}
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-300">
-                  Volg deze 5 eenvoudige stappen in Arduino IDE v2 om je Pico W binnen enkele minuten gereed te hebben.
+                  Je hoeft het bordje maar <strong>1 keer via USB</strong> te flashen. Alle instellingen, Wi-Fi/hotspot-lijsten en nieuwe functies (via draadloze OTA) komen voortaan automatisch uit WerkPay!
                 </p>
               </div>
 
-              <div className="space-y-3 text-xs">
-                {/* Stap 1 */}
-                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                  <div className="flex items-center gap-2 text-cyan-400 font-bold">
-                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">1</span>
-                    <span>Board URL toevoegen in Arduino IDE v2</span>
+              {selectedBoard === 'esp32_cyd' ? (
+                <div className="space-y-3 text-xs">
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="font-bold text-emerald-400">1. ESP32 Board Package installeren</div>
+                    <p className="text-slate-300">
+                      Voeg in <strong>Bestand &gt; Voorkeuren</strong> toe: <code className="text-cyan-300">https://espressif.github.io/arduino-esp32/package_esp32_index.json</code> en installeer <strong>esp32 by Espressif Systems</strong> in Boards Manager. Kies board <strong>ESP32 Dev Module</strong> met <em>Partition Scheme: Minimal SPIFFS / Default 4MB with spiffs</em> (nodig voor OTA!).
+                    </p>
                   </div>
-                  <p className="text-slate-300">
-                    Open Arduino IDE v2 en ga naar: <strong>Bestand (File) &gt; Voorkeuren (Preferences)</strong>.
-                  </p>
-                  <p className="text-slate-400">
-                    Plak onderstaande URL in het veld <em>"Additional boards manager URLs"</em> (gescheiden met een komma als er al iets staat):
-                  </p>
-                  <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[11px] text-cyan-300 break-all select-all">
-                    https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
-                  </div>
-                </div>
-
-                {/* Stap 2 */}
-                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                  <div className="flex items-center gap-2 text-cyan-400 font-bold">
-                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">2</span>
-                    <span>Raspberry Pi Pico/RP2040 Board Package installeren</span>
-                  </div>
-                  <p className="text-slate-300">
-                    Klik in het linkermenu van Arduino IDE v2 op het <strong>Boards Manager icoontje</strong> (of ga naar <em>Tools &gt; Board &gt; Boards Manager</em>).
-                  </p>
-                  <p className="text-slate-400">
-                    Zoek naar: <code className="text-white bg-slate-900 px-1.5 py-0.5 rounded">pico</code> en installeer het pakket: <strong>Raspberry Pi Pico/RP2040 by Earle F. Philhower, III</strong>.
-                  </p>
-                </div>
-
-                {/* Stap 3 */}
-                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                  <div className="flex items-center gap-2 text-cyan-400 font-bold">
-                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">3</span>
-                    <span>De benodigde Libraries installeren</span>
-                  </div>
-                  <p className="text-slate-300">
-                    Klik links op het <strong>Library Manager icoontje</strong> (stapel boeken) en zoek &amp; installeer:
-                  </p>
-                  {selectedBoard === 'pico_w' && nfcMode === 'i2c' ? (
-                    <ul className="list-disc list-inside space-y-1 text-slate-300 pl-1 font-mono text-[11px]">
-                      <li><strong className="text-white font-sans">LiquidCrystal I2C</strong> (door Frank de Brabander of Marco Schwartz)</li>
-                      <li><strong className="text-white font-sans">ArduinoJson</strong> (door Benoit Blanchon)</li>
-                      <li className="text-emerald-400 font-sans">💡 <em>Adafruit PN532 is vanaf v3.3 ingebouwd (pure I2C driver), dus niet meer nodig!</em></li>
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="font-bold text-emerald-400">2. Libraries installeren</div>
+                    <ul className="list-disc list-inside space-y-1 text-slate-300 font-mono text-[11px]">
+                      <li><strong>TFT_eSPI</strong> (Bodmer) — stel voor CYD 2.4&quot; driver <code>ILI9341_2_DRIVER</code> of <code>ILI9341_DRIVER</code> in via <code>User_Setup.h</code> (BL op GPIO 27, 240×320).</li>
+                      <li><strong>ArduinoJson</strong> (Benoit Blanchon v7+)</li>
                     </ul>
-                  ) : (
-                    <ul className="list-disc list-inside space-y-1 text-slate-300 pl-1 font-mono text-[11px]">
-                      <li><strong className="text-white font-sans">LiquidCrystal I2C</strong> (door Frank de Brabander of Marco Schwartz)</li>
-                      <li><strong className="text-white font-sans">MFRC522</strong> (door GithubCommunity)</li>
-                      <li><strong className="text-white font-sans">Keypad</strong> (door Mark Stanley, Alexander Brevig)</li>
-                    </ul>
-                  )}
-                </div>
-
-                {/* Stap 4 */}
-                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                  <div className="flex items-center gap-2 text-cyan-400 font-bold">
-                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">4</span>
-                    <span>Board &amp; Poort selecteren</span>
                   </div>
-                  <p className="text-slate-300">
-                    Ga naar <strong>Hulpmiddelen (Tools) &gt; Board &gt; Raspberry Pi RP2040 Boards &gt; Raspberry Pi Pico W</strong>.
-                  </p>
-                  <p className="text-slate-300">
-                    Zet optioneel <strong>Tools &gt; Flash Size</strong> op bijv. <code className="text-cyan-300 bg-slate-900 px-1.5 py-0.5 rounded">2MB (Sketch: 1984KB, FS: 64KB)</code> zodat ook <code className="text-white bg-slate-900 px-1 py-0.5 rounded">/secrets.json</code> op de RPi werkt. <em>(Een apart &ldquo;Erase Flash&rdquo;-menu bestaat niet bij Pico W — Arduino IDE v2 laat je opgeslagen secrets/EEPROM vanzelf staan bij een nieuwe upload!)</em>
-                  </p>
-                  <p className="text-slate-400">
-                    💡 <em>Eerste keer uploaden?</em> Houd de witte <strong>BOOTSEL knop</strong> op de Raspberry Pi Pico W ingedrukt terwijl je de Micro-USB kabel in de computer steekt. Laat de knop na 2 seconden los. Arduino IDE v2 vindt de Pico W dan automatisch als UF2 drive en uploadt de code!
-                  </p>
-                </div>
-
-                {/* Stap 5 */}
-                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                  <div className="flex items-center gap-2 text-cyan-400 font-bold">
-                    <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">5</span>
-                    <span>Code plakken en Uploaden</span>
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="font-bold text-emerald-400">3. secrets.h toevoegen &amp; 1× uploaden</div>
+                    <p className="text-slate-300">
+                      Genereer in het tabblad <strong>Code</strong> een device token, vul eventueel je hotspots in en plak <code>secrets.h</code> als tweede tabblad in Arduino IDE v2. Klik daarna op <strong>Uploaden</strong>. Nieuwe functies publiceer je voortaan in <em>Manager &gt; Beveiliging &amp; OTA</em>!
+                    </p>
                   </div>
-                  <p className="text-slate-300">
-                    Kopieer de code uit het tabblad <strong>"Pico W .INO Code"</strong>, plak deze in Arduino IDE v2 en klik linksboven op de ronde pijl <strong>Uploaden (Ctrl+U)</strong>!
-                  </p>
-                  <p className="text-emerald-400">
-                    Zodra de upload klaar is, toont het LCD scherm: <span className="font-mono bg-slate-900 px-2 py-0.5 rounded text-white">WerkPay Pico W - Opstarten...</span> en piept de buzzer!
-                  </p>
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="flex items-center gap-2 text-cyan-400 font-bold">
+                      <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">1</span>
+                      <span>Board URL toevoegen in Arduino IDE v2</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Open <strong>Bestand &gt; Voorkeuren</strong> en voeg toe aan <em>Additional boards manager URLs</em>:
+                    </p>
+                    <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 font-mono text-[11px] text-cyan-300 break-all select-all">
+                      https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="flex items-center gap-2 text-cyan-400 font-bold">
+                      <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">2</span>
+                      <span>Libraries &amp; Flash Size (2MB / LittleFS + OTA)</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Installeer <strong>LiquidCrystal I2C</strong> en <strong>ArduinoJson</strong>. Kies <em>Tools &gt; Board &gt; Raspberry Pi Pico W</em> en <em>Tools &gt; Flash Size: 2MB (Sketch: 1MB, FS: 64KB, OTA enabled)</em> zodat zowel <code>/secrets.json</code> als draadloze OTA updates werken!
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                    <div className="flex items-center gap-2 text-cyan-400 font-bold">
+                      <span className="w-5 h-5 rounded-full bg-cyan-500/20 flex items-center justify-center text-xs">3</span>
+                      <span>Backup Captive Portal (WerkPay-Setup)</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Geen bekend Wi-Fi of hotspot in de buurt? De terminal start automatisch een Wi-Fi netwerk genaamd <strong>WerkPay-Setup</strong> (open <code>192.168.4.1</code> op je telefoon). Je kunt dit instelportaal ook geforceerd openen door toets <strong>#</strong> ingedrukt te houden tijdens het opstarten.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {/* TAB: CODE */}
           {activeTab === 'code' && (
             <div className="space-y-3">
-              {selectedBoard === 'pico_w' && nfcMode === 'i2c' && (
-                <div className="p-3.5 rounded-2xl bg-cyan-950/30 border border-cyan-500/35 text-xs text-slate-200 space-y-2.5">
+              {selectedBoard !== 'arduino' && (
+                <div className="p-4 rounded-2xl bg-cyan-950/30 border border-cyan-500/35 text-xs text-slate-200 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="font-black text-cyan-300 flex items-center gap-1.5">
                       <Key className="w-4 h-4 shrink-0" />
-                      <span>Blijvend Secrets Bestand (blijft behouden bij flashen in Arduino IDE v2)</span>
+                      <span>Flash-Once Pairing &amp; 4-Slot Wi-Fi / Hotspot Secrets (GitHub-Safe)</span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handlePairTerminalToken}
+                        disabled={pairingBusy}
+                        className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-black bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 transition shadow"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${pairingBusy ? 'animate-spin' : ''}`} />
+                        <span>{pairedDeviceToken ? 'Nieuwe Device Token' : 'Koppel Terminal & Genereer Token'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleDownloadSecretsH}
                         className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
                       >
                         {secretsDownloaded ? <Check className="w-3 h-3 text-emerald-400" /> : <Download className="w-3 h-3" />}
-                        <span>{secretsDownloaded ? 'secrets.h gedownload!' : 'Download secrets.h'}</span>
+                        <span>{secretsDownloaded ? 'secrets.h!' : 'Download secrets.h'}</span>
                       </button>
                       <button
                         type="button"
@@ -1350,26 +1488,101 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                         {secretsCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                         <span>{secretsCopied ? 'Gekopieerd!' : 'Kopieer secrets.h'}</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadSecretsJson}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                      >
+                        {secretsJsonDownloaded ? <Check className="w-3 h-3 text-emerald-400" /> : <Download className="w-3 h-3" />}
+                        <span>secrets.json</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopySecretsJson}
+                        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                      >
+                        {secretsJsonCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>Kopieer JSON</span>
+                      </button>
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    <strong>Manier 1 (Via de Pico-website — allermakkelijkst):</strong> Upload de <code className="text-cyan-300 font-mono">.ino</code> code en ga in je browser naar <code className="text-white font-mono">http://&lt;PICO-IP&gt;/</code> (of <code className="text-white font-mono">192.168.4.1</code>). Vul het formulier 1x in en klik op <em>Opslaan</em>: de Pico maakt dan zelf <code className="text-emerald-300 font-mono">/secrets.json</code> + EEPROM aan! <em>(Zet hiervoor <strong>Tools &gt; Flash Size</strong> op bijv. <code className="text-cyan-300 font-mono">2MB (Sketch: 1984KB, FS: 64KB)</code>; bij Pico W wist een normale upload je secrets nooit.)</em>
-                  </p>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    <strong>Manier 2 (Als tabblad in Arduino IDE v2):</strong> Druk in Arduino IDE v2 op <code className="text-white font-mono">Ctrl+Shift+N</code> (of rechtsboven <code className="text-white font-mono">... &gt; New Tab</code>), noem het tabblad exact <code className="text-cyan-300 font-mono">secrets.h</code>, plak de gekopieerde code erin en vul je gegevens in. Daarna gewoon op <strong>Upload</strong> klikken!
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Server URL (WerkPay Backend)</label>
+                      <input
+                        type="text"
+                        value={serverOriginUrl}
+                        onChange={(e) => setServerOriginUrl(e.target.value)}
+                        className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-400 block mb-1">
+                        Device Token (Terminal: <span className="text-cyan-300 font-mono">{activeTerminalId || 'pin01'}</span>)
+                      </label>
+                      <input
+                        type="text"
+                        value={pairedDeviceToken}
+                        onChange={(e) => setPairedDeviceToken(e.target.value)}
+                        placeholder="Klik op 'Koppel Terminal & Genereer Token'"
+                        className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-emerald-300"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                      <Wifi className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Vaste Wi-Fi &amp; Mobiele Hotspot Lijst (max. 4 slots — plus Captive Portal als backup):</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {wifiSlots.map((slot, idx) => (
+                        <div key={idx} className="grid grid-cols-2 gap-1.5 bg-slate-900/80 border border-slate-800 rounded-xl p-2">
+                          <input
+                            type="text"
+                            placeholder={`Netwerk ${idx + 1} SSID`}
+                            value={slot.ssid}
+                            onChange={(e) =>
+                              setWifiSlots((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, ssid: e.target.value } : it))
+                              )
+                            }
+                            className="rounded-lg bg-slate-950 border border-slate-800 px-2 py-1 text-[11px] text-white"
+                          />
+                          <input
+                            type="password"
+                            placeholder={`Netwerk ${idx + 1} Wachtwoord`}
+                            value={slot.password}
+                            onChange={(e) =>
+                              setWifiSlots((prev) =>
+                                prev.map((it, i) => (i === idx ? { ...it, password: e.target.value } : it))
+                              )
+                            }
+                            className="rounded-lg bg-slate-950 border border-slate-800 px-2 py-1 text-[11px] text-white"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    De <code className="text-cyan-300">.ino</code> firmware bevat <strong>geen Firebase API-sleutels of Firestore-URL&apos;s</strong> en is dus 100% veilig voor een openbare GitHub repository. Plaats <code className="text-emerald-300">secrets.h</code> als tweede tabblad in Arduino IDE v2 (lokaal, nooit pushen naar GitHub) of stel het later draadloos in via <strong>WerkPay-Setup (192.168.4.1)</strong>.
                   </p>
                 </div>
               )}
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-300 flex items-center gap-2 flex-wrap">
-                  <span>Code voor {selectedBoard === 'pico_w' ? 'Raspberry Pi Pico W' : 'Arduino Uno/Nano'}:</span>
+                  <span>
+                    Code voor {selectedBoard === 'esp32_cyd' ? 'ESP32-2432S024 (v2 CYD)' : selectedBoard === 'pico_w' ? 'Raspberry Pi Pico W' : 'Arduino Uno/Nano'}:
+                  </span>
                   <span className="font-mono text-cyan-400 bg-slate-950 px-2 py-0.5 rounded text-[11px] border border-slate-800">
                     {currentFilename}
                   </span>
-                  {selectedBoard === 'pico_w' && nfcMode === 'i2c' && (
+                  {selectedBoard !== 'arduino' && (
                     <span className="font-mono text-emerald-300 bg-emerald-950/60 px-2 py-0.5 rounded text-[11px] border border-emerald-500/40 font-black">
-                      v3.7 (Balie Bel + Reactie + Per-Status Tekst/Knoppen + Los Scherm)
+                      v4.0 (Flash-Once + OTA + 4-Slot Wi-Fi + Captive Portal + Zero-Secret)
                     </span>
                   )}
                 </span>

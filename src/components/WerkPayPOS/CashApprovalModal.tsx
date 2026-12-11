@@ -25,7 +25,7 @@ export const CashApprovalModal: React.FC<CashApprovalModalProps> = ({
   onApprove,
   onCancel
 }) => {
-  const { currentPosUser, managerOverride, authorizeCashStaffUser, verifyCashApprovalPin } = useApp();
+  const { currentPosUser, managerOverride, authorizeCashStaffUser, verifyCashApprovalPinAsync } = useApp();
 
   const isStaffLoggedIn = Boolean(managerOverride || authorizeCashStaffUser(currentPosUser));
 
@@ -38,7 +38,7 @@ export const CashApprovalModal: React.FC<CashApprovalModalProps> = ({
   const isValidAmount = Number.isFinite(parsedReceived) && parsedReceived >= totalAmount - 0.01;
   const changeAmount = isValidAmount ? Math.max(0, Math.round((parsedReceived - totalAmount) * 100) / 100) : 0;
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     setError('');
 
     if (!isValidAmount) {
@@ -56,7 +56,7 @@ export const CashApprovalModal: React.FC<CashApprovalModalProps> = ({
         return;
       }
 
-      const check = verifyCashApprovalPin(cleanPin);
+      const check = await verifyCashApprovalPinAsync(cleanPin);
       if (!check.valid) {
         setError('Ongeldige pincode of onvoldoende rechten (cash_pay vereist)!');
         return;

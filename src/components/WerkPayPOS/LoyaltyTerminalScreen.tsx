@@ -57,7 +57,7 @@ import { LoyaltyFortuneWheel } from './LoyaltyFortuneWheel';
 import { LoyaltyLevelCard } from './LoyaltyLevelCard';
 import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { AudioFX } from '../../services/audio';
-import { euro, INITIAL_POS_USERS } from '../../services/store';
+import { euro } from '../../services/store';
 import { broadcastSync } from '../../services/syncHelpers';
 import { showToast } from '../../services/appToast';
 import { useApp } from '../../context/AppContext';
@@ -70,7 +70,7 @@ export const PAAL_OPTIONS = [
 ];
 
 export const LoyaltyTerminalScreen: React.FC = () => {
-  const { currentPosUser, logoutPos, forceSyncNow, isOnline, syncStatus, isRealtimeActive } = useApp();
+  const { currentPosUser, posUsers, logoutPos, forceSyncNow, isOnline, syncStatus, isRealtimeActive, verifyPosUserSecretAsync, verifyMasterPin } = useApp();
   const [customers, setCustomers] = useState<LoyaltyCustomer[]>(getLoyaltyCustomers());
   const [activeCustomer, setActiveCustomer] = useState<LoyaltyCustomer | null>(null);
   
@@ -1269,14 +1269,24 @@ export const LoyaltyTerminalScreen: React.FC = () => {
 
             {!isUnlocked ? (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  if (pinInput === 'extra9' || pinInput === '1234' || pinInput === 'admin123' || currentPosUser?.is_admin) {
+                  const clean = pinInput.trim();
+                  if (currentPosUser?.is_admin || (clean && verifyMasterPin(clean))) {
                     setIsUnlocked(true);
                     setPinError('');
-                  } else {
-                    setPinError('Ongeldige PIN / Wachtwoord code! Probeer het opnieuw of vraag een manager.');
+                    return;
                   }
+                  for (const u of posUsers) {
+                    if (u.is_banned || u.is_suspended) continue;
+                    if (!u.is_admin && !u.perms?.includes('manager')) continue;
+                    if (await verifyPosUserSecretAsync(u, clean)) {
+                      setIsUnlocked(true);
+                      setPinError('');
+                      return;
+                    }
+                  }
+                  setPinError('Ongeldige PIN / Wachtwoord code! Probeer het opnieuw of vraag een manager.');
                 }}
                 className="space-y-4"
               >
@@ -1329,7 +1339,7 @@ export const LoyaltyTerminalScreen: React.FC = () => {
                     Kies een actieve kassa waaraan deze Spaarpaal wordt gekoppeld. De gekozen kassa ontvangt een <strong>pop-up verzoek om te accepteren</strong>!
                   </p>
                   <div className="space-y-2">
-                    {INITIAL_POS_USERS.filter(u => u.username !== 'rpi' && u.username !== 'bestel_kassa').map(u => (
+                    {posUsers.filter(u => u.username !== 'rpi' && u.username !== 'bestel_kassa' && u.username !== 'klant').map(u => (
                       <button
                         key={u.id}
                         type="button"

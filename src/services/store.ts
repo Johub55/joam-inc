@@ -43,10 +43,8 @@ export const BRAND_CONFIGS: Record<BrandType, BrandConfig> = {
   }
 };
 
-// Initial Demo data
-export const INITIAL_BANK_ACCOUNTS: BankAccount[] = [
-  { id: 1, username: 'joas', password: 'admin123', account_holder: 'Joas Thorig', card_uid: '4129 8831 5504 9012', pin_code: '0000', balance: 999999.00, is_admin: true }
-];
+// Lege startlijst: nieuwe of lege omgevingen gebruiken de eenmalige Beheerder-Installatiewizard (geen openbare standaardwachtwoorden in broncode).
+export const INITIAL_BANK_ACCOUNTS: BankAccount[] = [];
 
 export const INITIAL_INVENTORY: InventoryItem[] = [
   { id: 1, item_name: "🍔 Burger Broodjes (Sesam)", stock_qty: 150, min_qty: 30, unit: "stuks", cost_price: 0.35, supplier_name: "Bakkerij Bakkersland" },
@@ -74,7 +72,6 @@ export const RPI_KIOSK_USER: PosUser = {
   id: 98,
   name: 'Raspberry Pi Spaarpaal Terminal',
   username: 'rpi',
-  password: 'extra9',
   perms: ['loyalty_terminal'],
   is_admin: false,
   is_terminal_locked: true,
@@ -82,16 +79,7 @@ export const RPI_KIOSK_USER: PosUser = {
 };
 
 export const INITIAL_POS_USERS: PosUser[] = [
-  { 
-    id: 1, 
-    name: 'Joas Thorig', 
-    username: 'joas', 
-    password: 'admin123', 
-    perms: ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay'], 
-    is_admin: true 
-  },
-  ORDER_KIOSK_USER,
-  RPI_KIOSK_USER
+  ORDER_KIOSK_USER
 ];
 
 export function euro(amount: number | string | undefined | null): string {

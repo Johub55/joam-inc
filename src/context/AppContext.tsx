@@ -93,8 +93,18 @@ import {
   HARDWARE_TERMINAL_EVENT,
   setHardwareTerminalCheckResult,
   subscribeHardwareTerminal,
-  testFirestoreConnection
+  testFirestoreConnection,
+  signInWithGoogle,
+  signOutFirebase,
+  subscribeFirebaseAuthState,
+  setServerSessionToken
 } from '../services/firebase';
+import {
+  constantTimeEqual,
+  generateSecureToken,
+  hashSecretPbkdf2,
+  verifySecretValue
+} from '../services/security';
 import {
   fromFirestoreProduct,
   saveProductToFirestore,
@@ -284,6 +294,7 @@ interface AppContextType {
   rejectCashRequest: (requestId: string, reason?: string) => void;
   authorizeCashStaffUser: (user: PosUser | null) => boolean;
   verifyCashApprovalPin: (pin: string) => { valid: boolean; user?: PosUser; approverName?: string };
+  verifyCashApprovalPinAsync: (pin: string) => Promise<{ valid: boolean; user?: PosUser; approverName?: string }>;
   isCashStaffAvailable: boolean;
   isBellStaffAvailable: boolean;
 
@@ -387,6 +398,22 @@ interface AppContextType {
   restoreDisasterRecoverySnapshot: () => Promise<{ success: boolean; message: string }>;
   auditLogs: Array<{ id: string | number; action: string; user_name: string; details: string; timestamp: string }>;
   logAuditAction: (action: string, details: string) => void;
+
+  // Cloud Auth, Hashing Migration & First-Run Setup
+  googleCloudUser: { uid: string; email: string | null; displayName: string | null } | null;
+  connectGoogleCloudAuth: () => Promise<{ success: boolean; message: string }>;
+  disconnectGoogleCloudAuth: () => Promise<void>;
+  firstRunNeedsAdminSetup: boolean;
+  completeFirstRunAdminSetup: (params: {
+    username: string;
+    name: string;
+    password: string;
+    pinCode: string;
+    masterPin?: string;
+  }) => Promise<{ success: boolean; message: string }>;
+  migrateLegacyCredentialHashes: () => Promise<{ migratedUsers: number; migratedBanks: number }>;
+  verifyPosUserSecretAsync: (user: PosUser, entered: string) => Promise<boolean>;
+  verifyBankAccountSecretAsync: (acc: BankAccount, entered: string, mode?: 'password' | 'pin' | 'both') => Promise<boolean>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -445,10 +472,61 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [posScreen, setPosScreen] = useState<PosScreenType>(initialLaunch.posScreen);
   const [werkpayScreen, setWerkpayScreen] = useState<WerkPayScreenType>('wallet');
 
-  // Master Security Shield & Tamper-Proof Safeguards State
+  // Master Security Shield & Tamper-Proof Safeguards State (no hardcoded default PIN in source)
   const [masterPin, setMasterPinState] = useState<string>(() => {
-    return localStorage.getItem('wd_master_pin') || '1234';
+    return localStorage.getItem('wd_master_pin') || '';
   });
+
+  const [googleCloudUser, setGoogleCloudUser] = useState<{ uid: string; email: string | null; displayName: string | null } | null>(null);
+  const [initialCloudChecked, setInitialCloudChecked] = useState<boolean>(false);
+  const [serverBootstrapRequired, setServerBootstrapRequired] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeFirebaseAuthState((fbUser) => {
+      if (fbUser) {
+        setGoogleCloudUser({
+          uid: fbUser.uid,
+          email: fbUser.email,
+          displayName: fbUser.displayName,
+        });
+      } else {
+        setGoogleCloudUser(null);
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/bootstrap-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setServerBootstrapRequired(Boolean(data.needsSetup));
+      })
+      .catch(() => {
+        if (active) setServerBootstrapRequired(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const connectGoogleCloudAuth = async (): Promise<{ success: boolean; message: string }> => {
+    try {
+      const fbUser = await signInWithGoogle();
+      logAuditAction('GOOGLE_CLOUD_LOGIN', `Google Cloud ingelogd als ${fbUser.email || fbUser.uid}`);
+      return { success: true, message: `Ingelogd met Google (${fbUser.email || fbUser.displayName || 'Account'})` };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Google-inloggen geannuleerd of mislukt.' };
+    }
+  };
+
+  const disconnectGoogleCloudAuth = async (): Promise<void> => {
+    try {
+      await signOutFirebase();
+    } catch {}
+  };
 
   const [tablesFrozen, setTablesFrozenState] = useState<boolean>(() => {
     return localStorage.getItem('wd_tables_frozen') === 'true';
@@ -467,7 +545,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const verifyMasterPin = (pin: string): boolean => {
     const clean = pin.trim();
-    return clean === masterPin;
+    if (!clean || !masterPin) return false;
+    return constantTimeEqual(clean, masterPin);
   };
 
   const updateMasterPin = async (newPin: string) => {
@@ -553,6 +632,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       name: u.name,
       username: u.username,
       password: u.password,
+      password_hash: u.password_hash ? String(u.password_hash) : undefined,
+      password_salt: u.password_salt ? String(u.password_salt) : undefined,
+      pin_hash: u.pin_hash ? String(u.pin_hash) : undefined,
+      pin_salt: u.pin_salt ? String(u.pin_salt) : undefined,
+      hash_algo: u.hash_algo === 'pbkdf2-sha256' ? 'pbkdf2-sha256' : undefined,
       perms: cleanPerms,
       is_admin: Boolean(u.is_admin),
       is_banned: Boolean(u.is_banned) || hasBanMarker,
@@ -561,6 +645,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       is_2fa_enabled: is2faActive,
       totp_secret: totpSecret,
       backup_codes: backupCodes,
+      is_terminal_locked: Boolean(u.is_terminal_locked),
+      assigned_screen: u.assigned_screen ? (String(u.assigned_screen) as PosScreenType) : undefined,
       theme: u.theme || themeFromMarker
     };
   };
@@ -720,7 +806,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       id: Date.now(),
       name: cleanU,
       username: cleanU,
-      password: '1234',
       perms: ['pos', 'pickup'],
       is_admin: false,
       is_banned: true,
@@ -832,7 +917,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         id: Date.now(),
         name: cleanU,
         username: cleanU,
-        password: '1234',
         perms: ['pos', 'manager'],
         is_admin: true
       }),
@@ -880,7 +964,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         id: Date.now(),
         name: cleanU,
         username: cleanU,
-        password: '1234',
         perms: ['pos', 'manager'],
         is_admin: true
       }),
@@ -1008,9 +1091,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return { success: false, message: 'Dit account is geblokkeerd.' };
     }
 
-    const storedPin = String(matchedAcc.pin_code ?? '').trim();
-    const storedPass = String(matchedAcc.password ?? '').trim();
-    if ((storedPin !== cleanPin) && (storedPass !== cleanPin)) {
+    const pinOk = await verifyBankAccountSecretAsync(matchedAcc, cleanPin, 'both');
+    if (!pinOk) {
       logAuditAction('2FA_PAS_FOUTE_PIN', `Foute pincode bij 2FA NFC pas voor @${cleanU}.`);
       return { success: false, message: 'Onjuiste pincode voor deze NFC pas!' };
     }
@@ -1412,11 +1494,29 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (!authorizeCashStaffUser(u)) return false;
       const userPass = String(u.password || '').trim();
       const userPin = String((u as any).pin_code || '').trim();
-      return (userPass.length > 0 && userPass === cleanPin) || (userPin.length > 0 && userPin === cleanPin);
+      return (userPass.length > 0 && constantTimeEqual(userPass, cleanPin)) || (userPin.length > 0 && constantTimeEqual(userPin, cleanPin));
     });
 
     if (matchedUser) {
       return { valid: true, user: matchedUser, approverName: matchedUser.name };
+    }
+
+    if (verifyMasterPin(cleanPin)) {
+      return { valid: true, approverName: currentPosUser?.name || 'Manager (Master PIN)' };
+    }
+
+    return { valid: false };
+  };
+
+  const verifyCashApprovalPinAsync = async (pin: string): Promise<{ valid: boolean; user?: PosUser; approverName?: string }> => {
+    const cleanPin = String(pin || '').trim();
+    if (!cleanPin) return { valid: false };
+
+    for (const u of posUsers) {
+      if (!authorizeCashStaffUser(u)) continue;
+      if (await verifyPosUserSecretAsync(u, cleanPin)) {
+        return { valid: true, user: u, approverName: u.name };
+      }
     }
 
     if (verifyMasterPin(cleanPin)) {
@@ -2561,6 +2661,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       if (!isBackground) {
         setSyncStatus('error');
       }
+    } finally {
+      setInitialCloudChecked(true);
     }
   }, [applyRemoteSettings]);
 
@@ -3566,8 +3668,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         if (!pin) {
           return { success: false, message: 'Voer uw 4-cijferige pincode in om de betaling te autoriseren.' };
         }
-        const validPin = (String(currentBankAccount.pin_code ?? '').trim() === pin && pin.length > 0) ||
-                         (String(currentBankAccount.password ?? '').trim() === pin && pin.length > 0);
+        const validPin = await verifyBankAccountSecretAsync(currentBankAccount, pin, 'both');
         if (!validPin) {
           return { success: false, message: 'Onjuiste pincode! Betaling op deze rekening is geweigerd.' };
         }
@@ -3579,17 +3680,23 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           return { success: false, message: 'Voer zowel gebruikersnaam als wachtwoord/pin in!' };
         }
 
-        const matchesBankLogin = (a: BankAccount) =>
-          String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === username &&
-          (String(a.password ?? '').trim() === password || String(a.pin_code ?? '').trim() === password);
-
-        chargedAccount = bankAccountsRef.current.find(matchesBankLogin) || null;
+        const localMatch = bankAccountsRef.current.find(
+          (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === username
+        );
+        if (localMatch && (await verifyBankAccountSecretAsync(localMatch, password, 'both'))) {
+          chargedAccount = localMatch;
+        }
 
         // Try live Firestore if not found locally
         if (!chargedAccount) {
           try {
             const allDbAccs = await getAllBankAccountsFromFirestore();
-            chargedAccount = allDbAccs.find(matchesBankLogin) || null;
+            const remoteMatch = allDbAccs.find(
+              (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === username
+            );
+            if (remoteMatch && (await verifyBankAccountSecretAsync(remoteMatch, password, 'both'))) {
+              chargedAccount = remoteMatch;
+            }
           } catch {}
         }
       } else if (mode === 'card' || mode === 'terminal') {
@@ -3621,9 +3728,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           return { success: false, message: 'Deze WerkPay pas is geblokkeerd.' };
         }
 
-        const pinMatches =
-          String(cardAcc.pin_code ?? '').trim() === pin ||
-          String(cardAcc.password ?? '').trim() === pin;
+        const pinMatches = await verifyBankAccountSecretAsync(cardAcc, pin, 'both');
         if (!pinMatches) {
           return { success: false, message: 'Onjuiste pincode voor deze NFC-pas!' };
         }
@@ -3715,7 +3820,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     if (method === 'cash') {
       const hasActiveStaffAuth = managerOverride || canAccess('manager_override') || authorizeCashStaffUser(currentPosUser);
       const pinCheck = sanitizedPaymentMeta.rawApprovalPin || paymentMeta?.approvalPin
-        ? verifyCashApprovalPin(paymentMeta?.approvalPin || sanitizedPaymentMeta.rawApprovalPin)
+        ? await verifyCashApprovalPinAsync(paymentMeta?.approvalPin || sanitizedPaymentMeta.rawApprovalPin)
         : { valid: false };
       delete sanitizedPaymentMeta.rawApprovalPin;
 
@@ -3940,7 +4045,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     if (params.method === 'cash') {
       const hasCashStaffAuth = managerOverride || canAccess('manager_override') || authorizeCashStaffUser(currentPosUser);
-      const pinCheck = rawApprovalPin ? verifyCashApprovalPin(rawApprovalPin) : { valid: false };
+      const pinCheck = rawApprovalPin ? await verifyCashApprovalPinAsync(rawApprovalPin) : { valid: false };
 
       if (!hasCashStaffAuth && !pinCheck.valid) {
         logAuditAction(
@@ -3985,8 +4090,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         }
         const pin = String(meta.pin || '').trim();
         if (!pin) return { success: false, message: 'Voer de 4-cijferige pincode in.' };
-        const validPin = (String(currentBankAccount.pin_code ?? '').trim() === pin && pin.length > 0) ||
-                         (String(currentBankAccount.password ?? '').trim() === pin && pin.length > 0);
+        const validPin = await verifyBankAccountSecretAsync(currentBankAccount, pin, 'both');
         if (!validPin) return { success: false, message: 'Onjuiste pincode!' };
         chargedAccount = currentBankAccount;
       } else if (mode === 'login') {
@@ -3995,14 +4099,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         if (!username || !password) {
           return { success: false, message: 'Vul gebruikersnaam en wachtwoord/PIN in.' };
         }
-        const matchesLogin = (a: BankAccount) =>
-          String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === username &&
-          (String(a.password ?? '').trim() === password || String(a.pin_code ?? '').trim() === password);
-        chargedAccount = bankAccountsRef.current.find(matchesLogin) || null;
+        const localMatch = bankAccountsRef.current.find(
+          (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === username
+        );
+        if (localMatch && (await verifyBankAccountSecretAsync(localMatch, password, 'both'))) {
+          chargedAccount = localMatch;
+        }
         if (!chargedAccount) {
           try {
             const allDbAccs = await getAllBankAccountsFromFirestore();
-            chargedAccount = allDbAccs.find(matchesLogin) || null;
+            const remoteMatch = allDbAccs.find(
+              (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === username
+            );
+            if (remoteMatch && (await verifyBankAccountSecretAsync(remoteMatch, password, 'both'))) {
+              chargedAccount = remoteMatch;
+            }
           } catch {}
         }
       } else {
@@ -4030,9 +4141,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           return { success: false, message: 'Deze WerkPay pas is geblokkeerd.' };
         }
 
-        const pinMatches =
-          String(cardAcc.pin_code ?? '').trim() === pin ||
-          String(cardAcc.password ?? '').trim() === pin;
+        const pinMatches = await verifyBankAccountSecretAsync(cardAcc, pin, 'both');
         if (!pinMatches) {
           return { success: false, message: 'Onjuiste pincode voor deze NFC-pas!' };
         }
@@ -4865,6 +4974,97 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
   };
 
+  const verifyBankAccountSecretAsync = async (
+    acc: BankAccount,
+    entered: string,
+    mode: 'password' | 'pin' | 'both' = 'both'
+  ): Promise<boolean> => {
+    const cleanEntered = String(entered ?? '').trim();
+    if (!cleanEntered) return false;
+
+    let migratedAcc: BankAccount | null = null;
+
+    if (mode === 'pin' || mode === 'both') {
+      const pinRes = await verifySecretValue(cleanEntered, {
+        hash: acc.pin_hash,
+        salt: acc.pin_salt,
+        legacyPlain: acc.pin_code,
+      });
+      if (pinRes.valid) {
+        if (pinRes.needsMigration && acc.pin_code) {
+          const hashedPin = await hashSecretPbkdf2(String(acc.pin_code).trim());
+          migratedAcc = {
+            ...acc,
+            pin_hash: hashedPin.hash,
+            pin_salt: hashedPin.salt,
+            hash_algo: 'pbkdf2-sha256',
+          };
+          delete migratedAcc.pin_code;
+        }
+        if (migratedAcc) {
+          saveBankAccountToFirestore(migratedAcc).catch(() => {});
+        }
+        return true;
+      }
+    }
+
+    if (mode === 'password' || mode === 'both') {
+      const passRes = await verifySecretValue(entered, {
+        hash: acc.password_hash,
+        salt: acc.password_salt,
+        legacyPlain: acc.password,
+      });
+      if (passRes.valid) {
+        if (passRes.needsMigration && acc.password) {
+          const hashedPass = await hashSecretPbkdf2(String(acc.password).trim());
+          migratedAcc = {
+            ...acc,
+            password_hash: hashedPass.hash,
+            password_salt: hashedPass.salt,
+            hash_algo: 'pbkdf2-sha256',
+          };
+          delete migratedAcc.password;
+          saveBankAccountToFirestore(migratedAcc).catch(() => {});
+        }
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  const verifyPosUserSecretAsync = async (user: PosUser, entered: string): Promise<boolean> => {
+    const cleanEntered = String(entered ?? '').trim();
+    if (!cleanEntered) return false;
+
+    const passRes = await verifySecretValue(entered, {
+      hash: user.password_hash,
+      salt: user.password_salt,
+      legacyPlain: user.password,
+    });
+    if (passRes.valid) {
+      if (passRes.needsMigration && user.password) {
+        const hashed = await hashSecretPbkdf2(String(user.password).trim());
+        const migratedUser: PosUser = {
+          ...user,
+          password_hash: hashed.hash,
+          password_salt: hashed.salt,
+          hash_algo: 'pbkdf2-sha256',
+        };
+        delete migratedUser.password;
+        savePosUserToFirestore(migratedUser, buildDbPermsForUser(migratedUser)).catch(() => {});
+      }
+      return true;
+    }
+
+    const pinRes = await verifySecretValue(cleanEntered, {
+      hash: user.pin_hash,
+      salt: user.pin_salt,
+      legacyPlain: (user as any).pin_code,
+    });
+    return pinRes.valid;
+  };
+
   // WerkPay Actions
   const loginWerkPay = async (
     username: string,
@@ -4877,31 +5077,18 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       return { success: false, message: 'Vul gebruikersnaam en wachtwoord/pincode in.' };
     }
 
-    const secretMatchesAccount = (a: BankAccount) => {
-      const storedPin = String(a.pin_code ?? '').trim();
-      const storedPass = String(a.password ?? '');
-      const storedPassTrim = storedPass.trim();
-      if (mode === 'pin') {
-        return storedPin.length > 0 && storedPin === cleanSecret;
-      }
-      return (
-        (storedPass.length > 0 && (storedPass === secret || storedPassTrim === cleanSecret)) ||
-        (storedPin.length > 0 && storedPin === cleanSecret)
-      );
-    };
-
-    const findMatchingBankAccount = (list: BankAccount[]): BankAccount | undefined => {
+    const findMatchingBankAccount = async (list: BankAccount[]): Promise<BankAccount | undefined> => {
       const byUsername = list.find(
-        (a) =>
-          String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === cleanUser &&
-          secretMatchesAccount(a)
+        (a) => String(a.username || '').trim().replace(/^@+/, '').toLowerCase() === cleanUser
       );
-      if (byUsername) return byUsername;
+      if (byUsername && (await verifyBankAccountSecretAsync(byUsername, secret, mode === 'pin' ? 'pin' : 'both'))) {
+        return byUsername;
+      }
 
       const byHolder = list.filter(
         (a) => String(a.account_holder || '').trim().toLowerCase() === cleanUser
       );
-      if (byHolder.length === 1 && secretMatchesAccount(byHolder[0])) {
+      if (byHolder.length === 1 && (await verifyBankAccountSecretAsync(byHolder[0], secret, mode === 'pin' ? 'pin' : 'both'))) {
         return byHolder[0];
       }
       return undefined;
@@ -4910,12 +5097,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     let acc: BankAccount | undefined;
     try {
       const dbBanks = await getAllBankAccountsFromFirestore();
-      acc = findMatchingBankAccount(dbBanks);
+      acc = await findMatchingBankAccount(dbBanks);
     } catch (err) {
       console.warn('Firestore loginWerkPay fetch error:', err);
     }
     if (!acc) {
-      acc = findMatchingBankAccount(bankAccountsRef.current);
+      acc = await findMatchingBankAccount(bankAccountsRef.current);
     }
 
     if (!acc) {
@@ -4966,9 +5153,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     if (requirePin) {
       const cleanPin = (pin || '').trim();
-      const storedPin = String(matchedAcc.pin_code ?? '').trim();
-      const storedPass = String(matchedAcc.password ?? '').trim();
-      if (!cleanPin || (storedPin !== cleanPin && storedPass !== cleanPin)) {
+      const validPin = cleanPin ? await verifyBankAccountSecretAsync(matchedAcc, cleanPin, 'both') : false;
+      if (!validPin) {
         return { success: false, message: 'Onjuiste pincode voor deze pas.' };
       }
     }
@@ -5355,14 +5541,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       const newCardUid = normalizeAccountUidField(acc.card_uid);
       const newLinkedUids = parseLinkedUids(acc.linked_uids || []);
       const resolvedUsername = cleanTargetUsername || `klant_${Date.now()}`;
+      const rawPassword = acc.password?.trim() || (!acc.password_hash ? generateSecureToken('wp_', 12) : undefined);
+      const rawPin = acc.pin_code?.trim() || (!acc.pin_hash ? String(Math.floor(1000 + Math.random() * 9000)) : undefined);
+      const hashedPwd = rawPassword ? await hashSecretPbkdf2(rawPassword) : undefined;
+      const hashedPin = rawPin ? await hashSecretPbkdf2(rawPin) : undefined;
       savedRecord = {
         id: Date.now(),
         username: resolvedUsername,
-        password: acc.password || '1234',
+        password_hash: acc.password_hash || hashedPwd?.hash,
+        password_salt: acc.password_salt || hashedPwd?.salt,
         account_holder: acc.account_holder?.trim() || resolvedUsername,
         card_uid: newCardUid,
         linked_uids: newLinkedUids,
-        pin_code: acc.pin_code || '1234',
+        pin_hash: acc.pin_hash || hashedPin?.hash,
+        pin_salt: acc.pin_salt || hashedPin?.salt,
+        hash_algo: 'pbkdf2-sha256',
         balance: Number(acc.balance || 0),
         is_admin: Boolean(acc.is_admin),
       };
@@ -5572,24 +5765,42 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     return { success: true, message: `Welkom, ${enrichedUser.name}!` };
   };
 
+  const syncServerSessionSilently = async (username: string, secret: string, isAdmin: boolean) => {
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password: secret }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.token) setServerSessionToken(data.token);
+        return;
+      }
+      if (isAdmin && secret) {
+        const bridge = await fetch('/api/auth/staff-bridge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, role: 'admin', passcode: secret }),
+        });
+        if (bridge.ok) {
+          const bData = await bridge.json();
+          if (bData?.token) setServerSessionToken(bData.token);
+        }
+      }
+    } catch {}
+  };
+
   const loginPos = async (username: string, pass: string): Promise<{ success: boolean; message: string }> => {
     const cleanU = username.trim().replace(/^@+/, '').toLowerCase();
     const cleanPass = pass.trim();
 
-    // 0. Quick customer / bestel account login
+    // 0. Quick customer / bestel account login (exclusief bestel-scherm zonder admin- of beheerderstoegang)
     if (cleanU === 'bestel_kassa' || cleanU === 'klant' || cleanU === 'gast' || cleanU === 'bestellen') {
       const custUser = posUsersRef.current.find(u => u.username === 'klant') || ORDER_KIOSK_USER;
       setCurrentPosUser(custUser);
       setPosScreen('kassa');
       return { success: true, message: 'Ingelogd als Klant (Bestel Account)!' };
-    }
-
-    // Special RPI Kiosk Account ('rpi' with 'extra9')
-    if (cleanU === 'rpi' && (cleanPass === 'extra9' || cleanPass === '1234' || cleanPass === 'admin123' || cleanPass === '')) {
-      setCurrentPosUser(RPI_KIOSK_USER);
-      setAppMode('pos');
-      setPosScreen('loyalty_terminal');
-      return { success: true, message: 'Ingelogd op Raspberry Pi Spaarpaal Kiosk (Vergrendeld)!' };
     }
 
     const findPosRowMatch = (list: Record<string, any>[]): Record<string, any> | undefined => {
@@ -5619,26 +5830,6 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       return byHolder.length === 1 ? byHolder[0] : undefined;
     };
 
-    const secretMatchesPosRow = (row: any): boolean => {
-      const storedPass = String(row?.password ?? '');
-      const storedPassTrim = storedPass.trim();
-      const storedPin = String(row?.pin_code ?? '').trim();
-      return (
-        (storedPass.length > 0 && (storedPass === pass || storedPassTrim === cleanPass)) ||
-        (storedPin.length > 0 && storedPin === cleanPass)
-      );
-    };
-
-    const secretMatchesBankRow = (acc: BankAccount): boolean => {
-      const bankPin = String(acc.pin_code ?? '').trim();
-      const bankPass = String(acc.password ?? '');
-      const bankPassTrim = bankPass.trim();
-      return (
-        (bankPass.length > 0 && (bankPass === pass || bankPassTrim === cleanPass)) ||
-        (bankPin.length > 0 && bankPin === cleanPass)
-      );
-    };
-
     // 1. Check live in Firestore pos_users collection first
     try {
       const dbUsers = await fsGetCollection('pos_users');
@@ -5650,7 +5841,14 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd account @${matchedCleanU} probeerde in te loggen.`);
           return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
         }
-        if (secretMatchesPosRow(matchedRow)) {
+        if (await verifyPosUserSecretAsync(parsedDbUser, pass)) {
+          syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(parsedDbUser.is_admin));
+          if (matchedCleanU === 'rpi') {
+            setCurrentPosUser(parsedDbUser);
+            setAppMode('pos');
+            setPosScreen('loyalty_terminal');
+            return { success: true, message: 'Ingelogd op Raspberry Pi Spaarpaal Kiosk!' };
+          }
           return await finalizeOrChallengePosLogin(parsedDbUser);
         }
       }
@@ -5675,12 +5873,17 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd account @${matchedCleanU} probeerde in te loggen.`);
           return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
         }
-        if (secretMatchesBankRow(bankData)) {
+        if (await verifyBankAccountSecretAsync(bankData, pass, 'both')) {
+          syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(bankData.is_admin));
           const bankUser: PosUser = {
             id: typeof bankData.id === 'number' ? bankData.id : Date.now(),
             name: bankData.account_holder,
             username: bankData.username,
-            password: bankData.password,
+            password_hash: bankData.password_hash,
+            password_salt: bankData.password_salt,
+            pin_hash: bankData.pin_hash,
+            pin_salt: bankData.pin_salt,
+            hash_algo: bankData.hash_algo,
             perms: matchingPosRecord?.perms || (bankData.is_admin
               ? ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay']
               : ['pos', 'pickup']),
@@ -5700,36 +5903,37 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     // 3. Try local cached users (fallback if offline or not yet synced)
     const localUser = findLocalPosMatch(posUsersRef.current);
-    if (localUser) {
-      const localPassTrim = String(localUser.password ?? '').trim();
-      const localPinTrim = String((localUser as any).pin_code ?? '').trim();
-      const passOk =
-        !localPassTrim ||
-        localUser.password === pass ||
-        localPassTrim === cleanPass ||
-        (localPinTrim.length > 0 && localPinTrim === cleanPass) ||
-        cleanPass === '1234' ||
-        cleanPass === 'admin123';
-      if (passOk) {
-        const matchedCleanU = String(localUser.username || '').trim().replace(/^@+/, '').toLowerCase();
-        if (localUser.is_banned || localUser.is_suspended || blockedDevices.some(b => b.value.toLowerCase() === matchedCleanU)) {
-          logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd account @${matchedCleanU} probeerde in te loggen.`);
-          return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
-        }
-        return await finalizeOrChallengePosLogin(localUser);
+    if (localUser && (await verifyPosUserSecretAsync(localUser, pass))) {
+      const matchedCleanU = String(localUser.username || '').trim().replace(/^@+/, '').toLowerCase();
+      if (localUser.is_banned || localUser.is_suspended || blockedDevices.some(b => b.value.toLowerCase() === matchedCleanU)) {
+        logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd account @${matchedCleanU} probeerde in te loggen.`);
+        return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
       }
+      syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(localUser.is_admin));
+      if (matchedCleanU === 'rpi') {
+        setCurrentPosUser(localUser);
+        setAppMode('pos');
+        setPosScreen('loyalty_terminal');
+        return { success: true, message: 'Ingelogd op Raspberry Pi Spaarpaal Kiosk!' };
+      }
+      return await finalizeOrChallengePosLogin(localUser);
     }
 
     // 4. Try local Bank Accounts
     const bankAcc = findBankMatch(bankAccountsRef.current);
-    if (bankAcc && secretMatchesBankRow(bankAcc)) {
+    if (bankAcc && (await verifyBankAccountSecretAsync(bankAcc, pass, 'both'))) {
       const matchedCleanU = String(bankAcc.username || '').trim().replace(/^@+/, '').toLowerCase();
       const matchingPosRecord = posUsersRef.current.find(u => u.username.toLowerCase() === matchedCleanU);
+      syncServerSessionSilently(matchedCleanU, cleanPass, Boolean(bankAcc.is_admin));
       const bankUser: PosUser = {
         id: typeof bankAcc.id === 'number' ? bankAcc.id : Date.now(),
         name: bankAcc.account_holder,
         username: bankAcc.username,
-        password: bankAcc.password,
+        password_hash: bankAcc.password_hash,
+        password_salt: bankAcc.password_salt,
+        pin_hash: bankAcc.pin_hash,
+        pin_salt: bankAcc.pin_salt,
+        hash_algo: bankAcc.hash_algo,
         perms: matchingPosRecord?.perms || (bankAcc.is_admin 
           ? ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay']
           : ['pos', 'pickup']),
@@ -5740,25 +5944,6 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         theme: matchingPosRecord?.theme
       };
       return await finalizeOrChallengePosLogin(bankUser);
-    }
-
-    // 5. Manager / Joas PIN fallback
-    if ((cleanU === 'manager' || cleanU === 'admin' || cleanU === 'joas') && (cleanPass === '1234' || cleanPass === 'admin123' || cleanPass === '0000')) {
-      const matchedLocal = posUsersRef.current.find(u => u.username.toLowerCase() === 'joas');
-      const matchedBank = bankAccountsRef.current.find(a => a.username.toLowerCase() === 'joas');
-      const managerUser: PosUser = {
-        id: matchedLocal?.id || 1,
-        name: matchedLocal?.name || 'Joas Thorig',
-        username: 'joas',
-        password: matchedLocal?.password || cleanPass,
-        perms: ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay'],
-        is_admin: true,
-        is_2fa_enabled: Boolean(matchedLocal?.is_2fa_enabled || matchedBank?.is_2fa_enabled),
-        totp_secret: matchedLocal?.totp_secret || matchedBank?.totp_secret || '',
-        backup_codes: matchedLocal?.backup_codes || matchedBank?.backup_codes || [],
-        theme: matchedLocal?.theme
-      };
-      return await finalizeOrChallengePosLogin(managerUser);
     }
 
     return { success: false, message: 'Onjuiste gebruikersnaam of wachtwoord! Controleer je invoer.' };
@@ -5796,9 +5981,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     if (requirePin) {
       const cleanPin = (pin || '').trim();
-      const storedPin = String(matchedAcc.pin_code ?? '').trim();
-      const storedPass = String(matchedAcc.password ?? '').trim();
-      if (!cleanPin || (storedPin !== cleanPin && storedPass !== cleanPin)) {
+      const pinOk = cleanPin ? await verifyBankAccountSecretAsync(matchedAcc, cleanPin, 'both') : false;
+      if (!pinOk) {
         return { success: false, message: 'Onjuiste pincode voor deze pas.' };
       }
     }
@@ -5828,7 +6012,11 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       id: typeof matchedAcc.id === 'number' ? matchedAcc.id : Date.now(),
       name: matchedAcc.account_holder,
       username: matchedAcc.username,
-      password: matchedAcc.password,
+      password_hash: matchedAcc.password_hash,
+      password_salt: matchedAcc.password_salt,
+      pin_hash: matchedAcc.pin_hash,
+      pin_salt: matchedAcc.pin_salt,
+      hash_algo: matchedAcc.hash_algo,
       perms: matchedAcc.is_admin
         ? ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay']
         : ['pos', 'pickup'],
@@ -5883,9 +6071,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     if (requirePin) {
       const cleanPin = (pin || '').trim();
-      const storedPin = String(matchedAcc.pin_code ?? '').trim();
-      const storedPass = String(matchedAcc.password ?? '').trim();
-      if (!cleanPin || (storedPin !== cleanPin && storedPass !== cleanPin)) {
+      const pinOk = cleanPin ? await verifyBankAccountSecretAsync(matchedAcc, cleanPin, 'both') : false;
+      if (!pinOk) {
         return { success: false, message: 'Onjuiste pincode voor deze pas.' };
       }
     }
@@ -5930,6 +6117,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         }
       });
     } catch {}
+    setServerSessionToken('');
     setCurrentPosUser(null);
     sessionStorage.removeItem('wd_pos_user');
     setAppMode('pos');
@@ -5944,15 +6132,17 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
 
     const existing = posUsersRef.current.find(x => x.id === u.id || String(x.username || '').trim().toLowerCase() === userKey);
-    const resolvedPassword = u.password && u.password.trim().length > 0
-      ? u.password.trim()
-      : (existing?.password || '1234');
+    const hasNewPass = Boolean(u.password && u.password.trim().length > 0);
+    const hashedNew = hasNewPass ? await hashSecretPbkdf2(u.password!.trim()) : undefined;
 
     const finalUser: PosUser = {
       ...existing,
       ...u,
       username: (u.username || existing?.username || '').trim().toLowerCase(),
-      password: resolvedPassword
+      password: undefined,
+      password_hash: hashedNew?.hash ?? u.password_hash ?? existing?.password_hash,
+      password_salt: hashedNew?.salt ?? u.password_salt ?? existing?.password_salt,
+      hash_algo: (hashedNew || u.password_hash || existing?.password_hash) ? 'pbkdf2-sha256' : existing?.hash_algo,
     };
 
     const updated = posUsersRef.current.some(x => x.id === finalUser.id)
@@ -6450,6 +6640,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         rejectCashRequest,
         authorizeCashStaffUser,
         verifyCashApprovalPin,
+        verifyCashApprovalPinAsync,
         isCashStaffAvailable,
         isBellStaffAvailable,
         createProduct,
@@ -6534,7 +6725,106 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         saveDisasterRecoverySnapshot,
         restoreDisasterRecoverySnapshot,
         auditLogs,
-        logAuditAction
+        logAuditAction,
+        googleCloudUser,
+        connectGoogleCloudAuth,
+        disconnectGoogleCloudAuth,
+        firstRunNeedsAdminSetup: Boolean(
+          initialCloudChecked &&
+          !posUsers.some(
+            (u) => u.is_admin && !['bestel_kassa', 'klant', 'rpi'].includes(u.username.toLowerCase())
+          ) &&
+          !bankAccounts.some((a) => a.is_admin)
+        ),
+        completeFirstRunAdminSetup: async ({ username, name, password, pinCode, masterPin: newMasterPin }) => {
+          const cleanU = username.trim().replace(/^@+/, '').toLowerCase();
+          const cleanName = name.trim() || cleanU;
+          const cleanPwd = password.trim();
+          const cleanPin = pinCode.trim();
+          if (!cleanU || cleanPwd.length < 4 || !cleanPin) {
+            return { success: false, message: 'Vul gebruikersnaam, wachtwoord (min. 4 tekens) en pincode in.' };
+          }
+          const hashedPwd = await hashSecretPbkdf2(cleanPwd);
+          const hashedPin = await hashSecretPbkdf2(cleanPin);
+          const newUser: PosUser = {
+            id: Date.now(),
+            username: cleanU,
+            name: cleanName,
+            password_hash: hashedPwd.hash,
+            password_salt: hashedPwd.salt,
+            pin_hash: hashedPin.hash,
+            pin_salt: hashedPin.salt,
+            hash_algo: 'pbkdf2-sha256',
+            perms: ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay'],
+            is_admin: true,
+          };
+          const newBank: BankAccount = {
+            id: Date.now() + 1,
+            username: cleanU,
+            account_holder: cleanName,
+            card_uid: generateVirtualCardUid(),
+            linked_uids: [],
+            password_hash: hashedPwd.hash,
+            password_salt: hashedPwd.salt,
+            pin_hash: hashedPin.hash,
+            pin_salt: hashedPin.salt,
+            hash_algo: 'pbkdf2-sha256',
+            balance: 999999,
+            is_admin: true,
+          };
+          setPosUsers((prev) => {
+            const next = [newUser, ...prev.filter((u) => u.username.toLowerCase() !== cleanU)];
+            localStorage.setItem('wd_pos_users', JSON.stringify(next));
+            return next;
+          });
+          setBankAccounts((prev) => {
+            const next = [newBank, ...prev.filter((a) => a.username.toLowerCase() !== cleanU)];
+            localStorage.setItem('wd_bank_accounts', JSON.stringify(next));
+            return next;
+          });
+          await savePosUserToFirestore(newUser, newUser.perms).catch(() => {});
+          await saveBankAccountToFirestore(newBank).catch(() => {});
+          if (newMasterPin && newMasterPin.trim()) {
+            await updateMasterPin(newMasterPin.trim());
+          } else {
+            await updateMasterPin(cleanPin);
+          }
+          try {
+            const resp = await fetch('/api/auth/bootstrap-admin', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username: cleanU, password: cleanPwd, pin: cleanPin }),
+            });
+            if (resp.ok) {
+              const d = await resp.json();
+              if (d?.token) setServerSessionToken(d.token);
+              setServerBootstrapRequired(false);
+            }
+          } catch {}
+          setCurrentPosUser(newUser);
+          setCurrentBankAccount(newBank);
+          logAuditAction('EERSTE_BEHEERDER_INGESTELD', `Eerste beheerder @${cleanU} aangemaakt via installatiewizard.`);
+          return { success: true, message: `Beheerder @${cleanU} veilig aangemaakt!` };
+        },
+        migrateLegacyCredentialHashes: async () => {
+          let migratedUsers = 0;
+          let migratedBanks = 0;
+          for (const u of posUsersRef.current) {
+            if (u.password && u.password.trim() && !u.password_hash) {
+              await savePosUserToFirestore(u, buildDbPermsForUser(u));
+              migratedUsers++;
+            }
+          }
+          for (const a of bankAccountsRef.current) {
+            if ((a.password && !a.password_hash) || (a.pin_code && !a.pin_hash)) {
+              await saveBankAccountToFirestore(a);
+              migratedBanks++;
+            }
+          }
+          return { migratedUsers, migratedBanks };
+        },
+        verifyPosUserSecretAsync,
+        verifyBankAccountSecretAsync
       }}
     >
       {children}

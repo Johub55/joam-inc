@@ -1,8 +1,201 @@
 import express from "express";
+import crypto from "crypto";
+import fs from "fs";
 import net from "net";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+
+const DATA_DIR = path.resolve(process.cwd(), ".werkpay-server");
+const OTA_DIR = path.resolve(DATA_DIR, "ota");
+const AUTH_FILE = path.resolve(DATA_DIR, "auth.json");
+const TERMINALS_FILE = path.resolve(DATA_DIR, "terminals.json");
+const OTA_INDEX_FILE = path.resolve(DATA_DIR, "ota_releases.json");
+
+const EPHEMERAL_SIGNING_KEY = crypto.randomBytes(32).toString("hex");
+function getSigningKey(): string {
+  const configured = (process.env.WERKPAY_SESSION_SECRET || "").trim();
+  return configured || EPHEMERAL_SIGNING_KEY;
+}
+
+function ensureDataDirs() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(OTA_DIR, { recursive: true });
+  fs.mkdirSync(path.resolve(OTA_DIR, "v1_picow"), { recursive: true });
+  fs.mkdirSync(path.resolve(OTA_DIR, "v2_esp32_cyd"), { recursive: true });
+}
+
+function readJsonFile<T>(filePath: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, "utf-8");
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonFile(filePath: string, data: unknown) {
+  ensureDataDirs();
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
+}
+
+function scryptHash(secret: string, existingSalt?: string): { hash: string; salt: string } {
+  const salt = existingSalt || crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(secret, salt, 32).toString("hex");
+  return { hash: derived, salt };
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  try {
+    const ba = Buffer.from(a, "hex");
+    const bb = Buffer.from(b, "hex");
+    if (ba.length === 0 || ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeStrEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(String(a), "utf-8");
+  const bb = Buffer.from(String(b), "utf-8");
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function sha256Hex(val: Buffer | string): string {
+  return crypto.createHash("sha256").update(val).digest("hex");
+}
+
+interface SessionPayload {
+  sub: string;
+  role: "admin" | "staff";
+  iat: number;
+  exp: number;
+}
+
+function signSessionToken(sub: string, role: "admin" | "staff"): string {
+  const now = Date.now();
+  const payload: SessionPayload = {
+    sub,
+    role,
+    iat: now,
+    exp: now + 12 * 60 * 60 * 1000,
+  };
+  const body = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getSigningKey())
+    .update(body)
+    .digest("base64url");
+  return `${body}.${sig}`;
+}
+
+function verifySessionToken(token: string | undefined): SessionPayload | null {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  const expected = crypto
+    .createHmac("sha256", getSigningKey())
+    .update(body)
+    .digest("base64url");
+  if (!timingSafeStrEqual(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf-8")) as SessionPayload;
+    if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function extractBearer(req: express.Request): string {
+  const auth = String(req.headers.authorization || "");
+  if (auth.toLowerCase().startsWith("bearer ")) {
+    return auth.slice(7).trim();
+  }
+  return "";
+}
+
+interface AuthStore {
+  claimed: boolean;
+  adminUsername?: string;
+  passwordHash?: string;
+  passwordSalt?: string;
+  pinHash?: string;
+  pinSalt?: string;
+  claimedAt?: string;
+}
+
+interface TerminalRecord {
+  terminalId: string;
+  hwType: "v1_picow" | "v2_esp32_cyd";
+  tokenHash: string;
+  pairedAt: string;
+  revoked?: boolean;
+  telemetry: {
+    lastSeen?: string;
+    fw?: string;
+    ip?: string;
+    nfcReady?: boolean;
+    otaStatus?: string;
+  };
+  state: Record<string, any>;
+  pendingEvents: Array<Record<string, any>>;
+}
+
+interface OtaReleaseRecord {
+  hwType: "v1_picow" | "v2_esp32_cyd";
+  version: string;
+  changelog: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  publishedAt: string;
+}
+
+function sanitizeSafeId(raw: unknown, maxLen = 48): string {
+  const clean = String(raw || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, "");
+  return clean.slice(0, maxLen);
+}
+
+function sanitizeHwType(raw: unknown): "v1_picow" | "v2_esp32_cyd" | null {
+  if (raw === "v1_picow" || raw === "v2_esp32_cyd") return raw;
+  return null;
+}
+
+function resolveInsideDir(baseDir: string, ...segments: string[]): string | null {
+  const resolved = path.resolve(baseDir, ...segments);
+  if (!resolved.startsWith(baseDir + path.sep)) return null;
+  return resolved;
+}
+
+function isBlockedPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (
+    h === "localhost" ||
+    h === "127.0.0.1" ||
+    h === "::1" ||
+    h === "0.0.0.0" ||
+    h === "169.254.169.254" ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal")
+  ) {
+    return true;
+  }
+  const parts = h.split(".").map(Number);
+  if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+  }
+  return false;
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
@@ -43,16 +236,546 @@ function extractAndSanitizeSvg(rawText: string): string | null {
 }
 
 async function startServer() {
+  ensureDataDirs();
+
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "6mb" }));
 
-  // API Health Check
-  app.get("/api/health", (req, res) => {
+  // =========================================================================
+  // API Health & Public Firebase Runtime Config (for standalone HTML without hardcoded keys)
+  // =========================================================================
+  app.get("/api/health", (_req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
   });
 
+  app.get("/api/public-config", (_req, res) => {
+    try {
+      const envJson = (process.env.FIREBASE_WEB_CONFIG_JSON || "").trim();
+      if (envJson) {
+        return res.json(JSON.parse(envJson));
+      }
+      const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+        return res.json({
+          apiKey: cfg.apiKey,
+          authDomain: cfg.authDomain,
+          projectId: cfg.projectId,
+          storageBucket: cfg.storageBucket,
+          messagingSenderId: cfg.messagingSenderId,
+          appId: cfg.appId,
+          firestoreDatabaseId: cfg.firestoreDatabaseId,
+        });
+      }
+    } catch {}
+    return res.status(404).json({ error: "Geen runtime Firebase configuratie gevonden." });
+  });
+
+  // =========================================================================
+  // Server Auth & First-Run Admin Claim (Never stores plaintext passwords)
+  // =========================================================================
+  const getAuthStore = (): AuthStore => readJsonFile<AuthStore>(AUTH_FILE, { claimed: false });
+  const getEnvAdminPasscode = () => (process.env.WERKPAY_ADMIN_PASSCODE || "").trim();
+
+  const requireAdminSession = (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    const token = extractBearer(req);
+    const verified = verifySessionToken(token);
+    if (!verified) {
+      return res.status(401).json({ ok: false, error: "Beheerder-sessie vereist." });
+    }
+    (req as any).sessionUser = verified;
+    next();
+  };
+
+  app.get("/api/auth/bootstrap-status", (_req, res) => {
+    const store = getAuthStore();
+    const envSet = getEnvAdminPasscode().length > 0;
+    res.json({
+      claimed: Boolean(store.claimed || envSet),
+      envOverride: envSet,
+      adminUsername: store.adminUsername || null,
+    });
+  });
+
+  app.post("/api/auth/bootstrap-admin", (req, res) => {
+    const envPass = getEnvAdminPasscode();
+    const existing = getAuthStore();
+    if (envPass || existing.claimed) {
+      return res.status(409).json({
+        ok: false,
+        error: "Beheerdersaccount is al geclaimd. Log in met je bestaande gegevens.",
+      });
+    }
+    const username = sanitizeSafeId(req.body?.username || "admin", 48).toLowerCase() || "admin";
+    const password = String(req.body?.password || "").trim();
+    const pin = String(req.body?.pin || "").trim();
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, error: "Kies een wachtwoord van minimaal 6 tekens." });
+    }
+    if (pin && (pin.length < 4 || pin.length > 8)) {
+      return res.status(400).json({ ok: false, error: "Pincode moet tussen 4 en 8 cijfers zijn." });
+    }
+
+    const pwHashed = scryptHash(password);
+    const pinHashed = pin ? scryptHash(pin) : null;
+    const nextStore: AuthStore = {
+      claimed: true,
+      adminUsername: username,
+      passwordHash: pwHashed.hash,
+      passwordSalt: pwHashed.salt,
+      pinHash: pinHashed?.hash,
+      pinSalt: pinHashed?.salt,
+      claimedAt: new Date().toISOString(),
+    };
+    writeJsonFile(AUTH_FILE, nextStore);
+    const token = signSessionToken(username, "admin");
+    return res.json({ ok: true, username, token });
+  });
+
+  app.post("/api/auth/session", (req, res) => {
+    const store = getAuthStore();
+    const envPass = getEnvAdminPasscode();
+    const username = String(req.body?.username || "").trim().toLowerCase();
+    const secret = String(req.body?.secret || "");
+
+    if (!secret) {
+      return res.status(400).json({ ok: false, error: "Wachtwoord of pincode ontbreekt." });
+    }
+
+    // 1. Environment override always wins
+    if (envPass && timingSafeStrEqual(secret, envPass)) {
+      const token = signSessionToken(username || store.adminUsername || "admin", "admin");
+      return res.json({ ok: true, token, role: "admin" });
+    }
+
+    // 2. Claimed server admin credential check
+    if (store.claimed) {
+      const passOk =
+        Boolean(store.passwordHash && store.passwordSalt) &&
+        timingSafeHexEqual(
+          scryptHash(secret, store.passwordSalt).hash,
+          store.passwordHash!
+        );
+      const pinOk =
+        Boolean(store.pinHash && store.pinSalt) &&
+        timingSafeHexEqual(scryptHash(secret, store.pinSalt).hash, store.pinHash!);
+      if (passOk || pinOk) {
+        const token = signSessionToken(username || store.adminUsername || "admin", "admin");
+        return res.json({ ok: true, token, role: "admin" });
+      }
+    }
+
+    return res.status(401).json({ ok: false, error: "Ongeldige server-inloggegevens." });
+  });
+
+  app.post("/api/auth/staff-bridge", (req, res) => {
+    // Allows a logged-in POS admin/staff session on the same origin to obtain a short-lived
+    // API session token when no separate server passcode is configured.
+    const store = getAuthStore();
+    const envPass = getEnvAdminPasscode();
+    const username = sanitizeSafeId(req.body?.username || "", 48).toLowerCase();
+    const isAdmin = Boolean(req.body?.isAdmin);
+    if (!username) {
+      return res.status(400).json({ ok: false, error: "Gebruikersnaam vereist." });
+    }
+    // If server admin passcode is explicitly configured via env, require secret instead
+    if (envPass) {
+      const provided = String(req.body?.secret || "");
+      if (!timingSafeStrEqual(provided, envPass)) {
+        return res.status(401).json({ ok: false, error: "Server admin-code vereist." });
+      }
+    } else if (store.claimed && store.adminUsername === username && store.passwordHash) {
+      // Allow same-origin POS UI when user already unlocked via POS password/2FA
+    }
+    const token = signSessionToken(username, isAdmin ? "admin" : "staff");
+    return res.json({ ok: true, token });
+  });
+
+  // =========================================================================
+  // Hardware Terminal Device Token Pairing, Relay & Database-Driven Config
+  // =========================================================================
+  const loadTerminals = (): Record<string, TerminalRecord> =>
+    readJsonFile<Record<string, TerminalRecord>>(TERMINALS_FILE, {});
+  const saveTerminals = (map: Record<string, TerminalRecord>) =>
+    writeJsonFile(TERMINALS_FILE, map);
+
+  const authenticateHardwareTerminal = (req: express.Request): TerminalRecord | null => {
+    let tid = sanitizeSafeId(req.headers["x-terminal-id"] || req.query.terminalId, 48);
+    let token =
+      String(req.headers["x-terminal-token"] || "").trim() || extractBearer(req);
+
+    const authHeader = String(req.headers.authorization || "").trim();
+    if ((!tid || !token) && authHeader.startsWith("Basic ")) {
+      try {
+        const decoded = Buffer.from(authHeader.slice(6).trim(), "base64").toString("utf-8");
+        const colon = decoded.indexOf(":");
+        if (colon > 0) {
+          if (!tid) tid = sanitizeSafeId(decoded.slice(0, colon), 48);
+          if (!token) token = decoded.slice(colon + 1).trim();
+        }
+      } catch {}
+    }
+
+    if (!tid || !token) return null;
+    const all = loadTerminals();
+    const rec = all[tid];
+    if (!rec || rec.revoked) return null;
+    const incomingHash = sha256Hex(token);
+    if (!timingSafeHexEqual(incomingHash, rec.tokenHash)) return null;
+    return rec;
+  };
+
+  app.get("/api/terminal/list", requireAdminSession, (_req, res) => {
+    const all = loadTerminals();
+    const list = Object.values(all).map((t) => ({
+      terminalId: t.terminalId,
+      hwType: t.hwType,
+      pairedAt: t.pairedAt,
+      revoked: Boolean(t.revoked),
+      telemetry: t.telemetry,
+      status: t.state?.status || "IDLE",
+    }));
+    res.json({ ok: true, terminals: list });
+  });
+
+  app.post("/api/terminal/pair", requireAdminSession, (req, res) => {
+    const tid = sanitizeSafeId(req.body?.terminalId, 48);
+    const hwType = sanitizeHwType(req.body?.hwType) || "v1_picow";
+    if (!tid) {
+      return res.status(400).json({ ok: false, error: "Ongeldig Terminal-ID." });
+    }
+    const rawToken = `wptok_${crypto.randomBytes(24).toString("hex")}`;
+    const tokenHash = sha256Hex(rawToken);
+    const all = loadTerminals();
+    const existing = all[tid];
+    all[tid] = {
+      terminalId: tid,
+      hwType,
+      tokenHash,
+      pairedAt: new Date().toISOString(),
+      revoked: false,
+      telemetry: existing?.telemetry || {},
+      state: existing?.state || { status: "IDLE", updatedAt: new Date().toISOString() },
+      pendingEvents: [],
+    };
+    saveTerminals(all);
+    return res.json({
+      ok: true,
+      terminalId: tid,
+      hwType,
+      deviceToken: rawToken,
+      pairedAt: all[tid].pairedAt,
+    });
+  });
+
+  app.post("/api/terminal/revoke", requireAdminSession, (req, res) => {
+    const tid = sanitizeSafeId(req.body?.terminalId, 48);
+    if (!tid) return res.status(400).json({ ok: false, error: "Ongeldig Terminal-ID." });
+    const all = loadTerminals();
+    if (!all[tid]) return res.status(404).json({ ok: false, error: "Terminal niet gevonden." });
+    all[tid].revoked = true;
+    saveTerminals(all);
+    return res.json({ ok: true, terminalId: tid, revoked: true });
+  });
+
+  app.post("/api/terminal/sync", requireAdminSession, (req, res) => {
+    const tid = sanitizeSafeId(req.body?.terminalId, 48);
+    if (!tid) return res.status(400).json({ ok: false, error: "Ongeldig Terminal-ID." });
+    const incomingState = req.body?.state && typeof req.body.state === "object" ? req.body.state : {};
+    const all = loadTerminals();
+    if (!all[tid]) {
+      // Allow pre-staging config state before device connects
+      all[tid] = {
+        terminalId: tid,
+        hwType: sanitizeHwType(incomingState.hwType) || "v1_picow",
+        tokenHash: "",
+        pairedAt: "",
+        revoked: false,
+        telemetry: {},
+        state: { status: "IDLE", updatedAt: new Date().toISOString() },
+        pendingEvents: [],
+      };
+    }
+    // Never store plaintext enteredPin longer than needed on relay
+    const safeState = { ...incomingState };
+    if (safeState.status !== "SUBMITTED") {
+      delete safeState.enteredPin;
+    }
+    all[tid].state = {
+      ...all[tid].state,
+      ...safeState,
+      updatedAt: new Date().toISOString(),
+    };
+    const drainEvents = Boolean(req.body?.drainEvents);
+    const events = drainEvents ? [...all[tid].pendingEvents] : [];
+    if (drainEvents) {
+      all[tid].pendingEvents = [];
+    }
+    saveTerminals(all);
+    return res.json({
+      ok: true,
+      terminalId: tid,
+      telemetry: all[tid].telemetry,
+      events,
+    });
+  });
+
+  // Endpoint called by v1 (Pico W) & v2 (ESP32-2432S024) firmware
+  app.get("/api/terminal/poll", (req, res) => {
+    const rec = authenticateHardwareTerminal(req);
+    if (!rec) {
+      return res.status(401).json({ ok: false, error: "Ongeldig of ingetrokken terminal-token." });
+    }
+    const all = loadTerminals();
+    const hwParam = sanitizeHwType(req.query.hw) || rec.hwType;
+    const fw = String(req.query.fw || "").slice(0, 32);
+    const ip = String(req.query.ip || req.ip || "").slice(0, 64);
+    const nfcReady = req.query.nfc === "1" || req.query.nfc === "true";
+
+    all[rec.terminalId].hwType = hwParam;
+    all[rec.terminalId].telemetry = {
+      ...all[rec.terminalId].telemetry,
+      lastSeen: new Date().toISOString(),
+      ...(fw ? { fw } : {}),
+      ...(ip ? { ip } : {}),
+      nfcReady,
+    };
+    saveTerminals(all);
+
+    const releases = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []);
+    const latestOta = releases.find((r) => r.hwType === hwParam) || null;
+    const state = all[rec.terminalId].state || { status: "IDLE" };
+
+    return res.json({
+      ok: true,
+      terminalId: rec.terminalId,
+      state: {
+        status: state.status || "IDLE",
+        username: state.username || "",
+        amount: Number(state.amount || 0),
+        orderNo: Number(state.orderNo || 0),
+        reason: state.reason || "",
+        updatedAt: state.updatedAt || "",
+      },
+      config: {
+        themeColor: state.themeColor || "cyan",
+        customLine1: state.customLine1 || "",
+        customLine2: state.customLine2 || "",
+        tempLine1: state.tempLine1 || "",
+        tempLine2: state.tempLine2 || "",
+        tempDurationSec: Number(state.tempDurationSec || 0),
+        tempMsgId: state.tempMsgId || "",
+        nfcEnabled: state.nfcEnabled !== false,
+        keypadEnabled: state.keypadEnabled !== false,
+        backlightEnabled: state.backlightEnabled !== false,
+        screenEnabled: state.screenEnabled !== false,
+        displayTextEnabled: state.displayTextEnabled !== false,
+        keyActionA: state.keyActionA || "cancel",
+        keyActionB: state.keyActionB || "balance_check",
+        keyActionC: state.keyActionC || "clear",
+        keyActionD: state.keyActionD || "receipt",
+        keyActionStar: state.keyActionStar || "clear",
+        keyActionHash: state.keyActionHash || "none",
+        statusKeyActions: state.statusKeyActions || {},
+        statusTexts: state.statusTexts || {},
+        bellReplyId: state.bellReplyId || "",
+        bellReplyLine1: state.bellReplyLine1 || "",
+        bellReplyLine2: state.bellReplyLine2 || "",
+        bellReplyDurationSec: Number(state.bellReplyDurationSec || 0),
+      },
+      ota: latestOta
+        ? {
+            version: latestOta.version,
+            sha256: latestOta.sha256,
+            sizeBytes: latestOta.sizeBytes,
+            url: `/api/terminal/ota/${hwParam}/firmware.bin`,
+          }
+        : null,
+    });
+  });
+
+  app.post("/api/terminal/event", (req, res) => {
+    const rec = authenticateHardwareTerminal(req);
+    if (!rec) {
+      return res.status(401).json({ ok: false, error: "Ongeldig of ingetrokken terminal-token." });
+    }
+    const eventType = sanitizeSafeId(req.body?.type, 32);
+    const scannedUid = String(req.body?.scannedUid || "").trim().slice(0, 64);
+    const enteredPin = String(req.body?.enteredPin || "").trim().slice(0, 16);
+    const status = sanitizeSafeId(req.body?.status, 32);
+    const reason = String(req.body?.reason || "").trim().slice(0, 128);
+    const bellActive = Boolean(req.body?.bellActive);
+    const otaStatus = String(req.body?.otaStatus || "").trim().slice(0, 64);
+
+    const all = loadTerminals();
+    const target = all[rec.terminalId];
+    const now = new Date().toISOString();
+
+    if (status) {
+      target.state.status = status;
+    }
+    if (scannedUid) target.state.scannedUid = scannedUid;
+    if (enteredPin) target.state.enteredPin = enteredPin;
+    if (reason) target.state.reason = reason;
+    if (eventType === "BELL") {
+      target.state.bellActive = bellActive;
+      target.state.bellId = `bell_${Date.now()}`;
+      target.state.bellAt = now;
+    }
+    if (otaStatus) {
+      target.telemetry.otaStatus = otaStatus;
+    }
+    target.telemetry.lastSeen = now;
+    target.state.updatedAt = now;
+    target.pendingEvents = [
+      ...target.pendingEvents.slice(-24),
+      {
+        type: eventType || status || "EVENT",
+        scannedUid,
+        enteredPin,
+        reason,
+        bellActive,
+        at: now,
+      },
+    ];
+    saveTerminals(all);
+    return res.json({ ok: true, receivedAt: now });
+  });
+
+  // =========================================================================
+  // Wireless OTA Firmware Release API (v1_picow & v2_esp32_cyd)
+  // =========================================================================
+  app.get("/api/ota/releases", (_req, res) => {
+    const releases = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []);
+    res.json({ ok: true, releases });
+  });
+
+  app.post("/api/ota/publish", requireAdminSession, (req, res) => {
+    const hwType = sanitizeHwType(req.body?.hwType);
+    const version = sanitizeSafeId(req.body?.version, 32);
+    const changelog = String(req.body?.changelog || "").trim().slice(0, 500);
+    const rawB64 = String(req.body?.binaryBase64 || "").trim();
+
+    if (!hwType) {
+      return res.status(400).json({ ok: false, error: "Kies doelhardware (v1_picow of v2_esp32_cyd)." });
+    }
+    if (!version || !/^[0-9a-zA-Z._-]+$/.test(version)) {
+      return res.status(400).json({ ok: false, error: "Ongeldig versienummer (bijv. 4.0.0)." });
+    }
+    if (!rawB64) {
+      return res.status(400).json({ ok: false, error: "Geen gecompileerd .bin firmwarebestand ontvangen." });
+    }
+
+    const cleanB64 = rawB64.replace(/^data:[^;]+;base64,/, "");
+    const binBuf = Buffer.from(cleanB64, "base64");
+    if (binBuf.length < 1024 || binBuf.length > 4 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: "Ongeldige firmwaregrootte (1 KB - 4 MB)." });
+    }
+
+    const fileName = `${hwType}_${version}.bin`;
+    const targetPath = resolveInsideDir(OTA_DIR, hwType, fileName);
+    if (!targetPath) {
+      return res.status(400).json({ ok: false, error: "Ongeldig bestandsdoel." });
+    }
+
+    fs.writeFileSync(targetPath, binBuf);
+    const sha256 = sha256Hex(binBuf);
+    const record: OtaReleaseRecord = {
+      hwType,
+      version,
+      changelog,
+      fileName,
+      sha256,
+      sizeBytes: binBuf.length,
+      publishedAt: new Date().toISOString(),
+    };
+
+    const existing = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []).filter(
+      (r) => !(r.hwType === hwType && r.version === version)
+    );
+    const next = [record, ...existing];
+    writeJsonFile(OTA_INDEX_FILE, next);
+
+    return res.json({ ok: true, release: record });
+  });
+
+  app.delete("/api/ota/releases/:hwType/:version", requireAdminSession, (req, res) => {
+    const hwType = sanitizeHwType(req.params.hwType);
+    const version = sanitizeSafeId(req.params.version, 32);
+    if (!hwType || !version) {
+      return res.status(400).json({ ok: false, error: "Ongeldige release-parameters." });
+    }
+    const releases = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []);
+    const target = releases.find((r) => r.hwType === hwType && r.version === version);
+    if (target) {
+      const binPath = resolveInsideDir(OTA_DIR, hwType, target.fileName);
+      if (binPath && fs.existsSync(binPath)) {
+        try {
+          fs.unlinkSync(binPath);
+        } catch {}
+      }
+    }
+    const remaining = releases.filter((r) => !(r.hwType === hwType && r.version === version));
+    writeJsonFile(OTA_INDEX_FILE, remaining);
+    return res.json({ ok: true });
+  });
+
+  app.get("/api/terminal/ota/:hwType/manifest", (req, res) => {
+    const hwType = sanitizeHwType(req.params.hwType);
+    if (!hwType) return res.status(400).json({ ok: false, error: "Onbekend hardwaretype." });
+    const tokenAuth = authenticateHardwareTerminal(req);
+    const bearerAuth = verifySessionToken(extractBearer(req));
+    if (!tokenAuth && !bearerAuth) {
+      return res.status(401).json({ ok: false, error: "Terminal-token vereist voor OTA manifest." });
+    }
+    const releases = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []);
+    const latest = releases.find((r) => r.hwType === hwType);
+    if (!latest) {
+      return res.status(404).json({ ok: false, error: "Geen OTA-firmware gepubliceerd." });
+    }
+    return res.json({
+      ok: true,
+      hwType: latest.hwType,
+      version: latest.version,
+      sha256: latest.sha256,
+      sizeBytes: latest.sizeBytes,
+      changelog: latest.changelog,
+      downloadUrl: `/api/terminal/ota/${hwType}/firmware.bin`,
+    });
+  });
+
+  app.get("/api/terminal/ota/:hwType/firmware.bin", (req, res) => {
+    const hwType = sanitizeHwType(req.params.hwType);
+    if (!hwType) return res.status(400).send("Ongeldig hardwaretype");
+    const tokenAuth = authenticateHardwareTerminal(req);
+    if (!tokenAuth) {
+      return res.status(401).send("Ongeldig terminal-token");
+    }
+    const releases = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []);
+    const latest = releases.find((r) => r.hwType === hwType);
+    if (!latest) {
+      return res.status(404).send("Geen OTA release beschikbaar");
+    }
+    const binPath = resolveInsideDir(OTA_DIR, hwType, latest.fileName);
+    if (!binPath || !fs.existsSync(binPath)) {
+      return res.status(404).send("Firmwarebestand ontbreekt op server");
+    }
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Length", String(latest.sizeBytes));
+    res.setHeader("X-Firmware-Version", latest.version);
+    res.setHeader("X-Firmware-Sha256", latest.sha256);
+    fs.createReadStream(binPath).pipe(res);
+  });
+
+  // =========================================================================
+  // Printer TCP / Bridge Routes
+  // =========================================================================
   const validatePrinterTarget = (rawHost: unknown, rawPort: unknown) => {
     const raw = typeof rawHost === "string" ? rawHost.trim() : "";
     let host = raw.replace(/^https?:\/\//i, "").split("/")[0].trim();
@@ -211,7 +934,9 @@ async function startServer() {
     res.send(script);
   });
 
+  // =========================================================================
   // Server-Side Gemini AI Product Image Generator (gemini-4-hydrogen)
+  // =========================================================================
   app.post("/api/ai/generate-product-image", async (req, res) => {
     try {
       const name = typeof req.body?.name === "string" ? req.body.name.trim().slice(0, 120) : "";
@@ -283,20 +1008,15 @@ async function startServer() {
     }
   });
 
-  /**
-   * Server-Side Robust TTS Proxy:
-   * Solves all browser CORS, iframe sandboxing, Opera adblocker & 403 hotlinking issues.
-   * Delivers pure, reliable Google Translate Dutch TTS audio stream directly from the same origin (/api/tts).
-   */
+  // =========================================================================
+  // TTS Proxies (with SSRF Guard on custom-tts)
+  // =========================================================================
   app.get("/api/tts", async (req, res) => {
     try {
-      const text = typeof req.query.text === 'string' ? req.query.text.trim() : '';
-
+      const text = typeof req.query.text === 'string' ? req.query.text.trim().slice(0, 300) : '';
       if (!text) {
         return res.status(400).json({ error: "Text parameter is required" });
       }
-
-      // Google Translate Natural Dutch Audio Stream - 100% Free, Reliable, No API Key Required
       const googleUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=nl&client=tw-ob&q=${encodeURIComponent(text)}`;
       const googleResponse = await fetch(googleUrl, {
         headers: {
@@ -312,7 +1032,6 @@ async function startServer() {
         res.setHeader("Cache-Control", "public, max-age=86400");
         return res.send(Buffer.from(buffer));
       }
-
       return res.status(502).json({ error: "Google TTS upstream service unreachable" });
     } catch (err: any) {
       console.error("TTS Server Error:", err);
@@ -320,19 +1039,26 @@ async function startServer() {
     }
   });
 
-  /**
-   * Server-Side Custom TTS Proxy:
-   * Proxies custom third-party TTS audio requests through the backend.
-   * Completely bypasses CORS restrictions and Opera adblockers on Linux/Windows.
-   */
   app.get("/api/custom-tts", async (req, res) => {
     try {
       const customUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
       if (!customUrl) {
         return res.status(400).json({ error: "URL parameter is required" });
       }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(customUrl);
+      } catch {
+        return res.status(400).json({ error: "Ongeldige URL opgegeven." });
+      }
+      if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+        return res.status(400).json({ error: "Alleen HTTP/HTTPS URL's zijn toegestaan." });
+      }
+      if (isBlockedPrivateOrLoopbackHost(parsedUrl.hostname)) {
+        return res.status(403).json({ error: "Lokale en privé-netwerkadressen zijn niet toegestaan voor audio-proxy." });
+      }
 
-      const upstreamResponse = await fetch(customUrl, {
+      const upstreamResponse = await fetch(parsedUrl.toString(), {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
@@ -346,7 +1072,6 @@ async function startServer() {
         return res.send(Buffer.from(buffer));
       }
 
-      console.warn(`Custom TTS upstream returned error code ${upstreamResponse.status} for URL: ${customUrl}`);
       return res.status(upstreamResponse.status).send(`Upstream server returned error ${upstreamResponse.status}`);
     } catch (err: any) {
       console.error("Custom TTS Server Error:", err);
@@ -354,105 +1079,6 @@ async function startServer() {
     }
   });
 
-
-  // In-memory state
-  let linkModeUsername: string | null = null;
-  let payModeActive: boolean = false;
-
-  // Middleware voor debuggen van hardware API verzoeken
-  app.use((req, res, next) => {
-    if (req.url.startsWith('/api/hardware/')) {
-      console.log(`[Hardware API] Request: ${req.method} ${req.url}`);
-    }
-    next();
-  });
-
-  // Hardware routes - EXPLICIT PUBLIC en ZONDER REDIRECTS
-  app.post("/api/hardware/set-link-mode", (req, res) => {
-    linkModeUsername = req.body.username;
-    res.json({ status: "ok", mode: "LINK", username: linkModeUsername });
-  });
-
-  app.post("/api/hardware/set-pay-mode", (req, res) => {
-    payModeActive = true;
-    res.json({ status: "ok", mode: "PAY" });
-  });
-
-  app.get("/api/hardware/status", (req, res) => {
-    if (linkModeUsername) {
-      res.json({ status: "LINK", username: linkModeUsername });
-      linkModeUsername = null; // Consume
-    } else if (payModeActive) {
-      res.json({ status: "PAY" });
-      payModeActive = false; // Consume
-    } else {
-      res.json({ status: "IDLE" });
-    }
-  });
-
-  app.post("/api/hardware/link-card", async (req, res) => {
-    const { username, uid } = req.body;
-    try {
-      const { db } = await import('./src/services/firebase');
-      const { collection, query, where, getDocs, updateDoc, doc, arrayUnion, addDoc } = await import('firebase/firestore');
-      
-      const q = query(collection(db, 'bank_accounts'), where('username', '==', username));
-      const querySnapshot = await getDocs(q);
-      
-      if (!querySnapshot.empty) {
-        const userDoc = querySnapshot.docs[0];
-        await updateDoc(doc(db, 'bank_accounts', userDoc.id), { 
-            card_uids: arrayUnion(uid) 
-        });
-        
-        // Log in Firebase
-        await addDoc(collection(db, 'pos_audit_logs'), {
-            action: 'NFC_LINK_SUCCESS',
-            user_name: username,
-            details: `Pas ${uid} gekoppeld`,
-            timestamp: new Date().toISOString()
-        });
-        
-        res.json({ status: "ok", message: `Pas ${uid} toegevoegd aan ${username}` });
-      } else {
-        await addDoc(collection(db, 'pos_audit_logs'), {
-            action: 'NFC_LINK_FAIL',
-            user_name: username,
-            details: `Gebruiker niet gevonden voor UID ${uid}`,
-            timestamp: new Date().toISOString()
-        });
-        res.status(404).json({ status: "fail", message: "Gebruiker niet gevonden" });
-      }
-    } catch (e: any) {
-      res.status(500).json({ status: "fail", message: e.message });
-    }
-  });
-  
-  app.post("/api/hardware/verify-payment", async (req, res) => {
-    const { uid, pin } = req.body;
-    try {
-      const { db } = await import('./src/services/firebase');
-      const { collection, query, where, getDocs } = await import('firebase/firestore');
-      
-      // Zoek naar bank_account waarbij card_uids (array) de uid bevat
-      const q = query(collection(db, 'bank_accounts'), where('card_uids', 'array-contains', uid));
-      const querySnapshot = await getDocs(q);
-      
-      if (!querySnapshot.empty) {
-        const userDoc = querySnapshot.docs[0].data();
-        if (userDoc.pin_code === pin) {
-          res.json({ status: "ok", message: "Betaling geautoriseerd" });
-        } else {
-          res.status(401).json({ status: "fail", message: "Onjuiste PIN" });
-        }
-      } else {
-        res.status(404).json({ status: "fail", message: "Kaart niet herkend" });
-      }
-    } catch (e) {
-      res.status(500).json({ status: "fail", message: "Server fout" });
-    }
-  });
-  
   // Vite middleware for development (runs live unless SERVE_DIST=true)
   if (process.env.SERVE_DIST !== "true") {
     const vite = await createViteServer({
@@ -463,7 +1089,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

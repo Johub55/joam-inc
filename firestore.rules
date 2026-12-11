@@ -27,6 +27,12 @@ service cloud.firestore {
       return val is number && val >= minVal && val <= maxVal;
     }
 
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'joas@thorig.eu';
+    }
+
     // ===============================================================
     // Entity Validators
     // ===============================================================
@@ -75,7 +81,11 @@ service cloud.firestore {
           'bellReplyId',
           'bellReplyLine1',
           'bellReplyLine2',
-          'bellReplyDurationSec'
+          'bellReplyDurationSec',
+          'hwType',
+          'themeColor',
+          'otaTargetVersion',
+          'pairingTokenHash'
         ])
         && isStrLen(data.status, 32)
         && data.status in ['IDLE', 'LINK', 'CARD_SCANNED', 'LINKED', 'PAY', 'SUBMITTED', 'APPROVED', 'DECLINED', 'CHECK_CARD', 'CHECK_RESULT']
@@ -115,7 +125,24 @@ service cloud.firestore {
         && (!('bellReplyId' in data) || isStrLen(data.bellReplyId, 64))
         && (!('bellReplyLine1' in data) || isStrLen(data.bellReplyLine1, 32))
         && (!('bellReplyLine2' in data) || isStrLen(data.bellReplyLine2, 32))
-        && (!('bellReplyDurationSec' in data) || isNumRange(data.bellReplyDurationSec, 0, 86400));
+        && (!('bellReplyDurationSec' in data) || isNumRange(data.bellReplyDurationSec, 0, 86400))
+        && (!('hwType' in data) || (isStrLen(data.hwType, 32) && data.hwType in ['v1_picow', 'v2_esp32_cyd']))
+        && (!('themeColor' in data) || isStrLen(data.themeColor, 24))
+        && (!('otaTargetVersion' in data) || isStrLen(data.otaTargetVersion, 32))
+        && (!('pairingTokenHash' in data) || isStrLen(data.pairingTokenHash, 128));
+    }
+
+    function isValidOtaRelease(data) {
+      return data.keys().hasAll(['hwType', 'version', 'fileName', 'sha256', 'sizeBytes', 'publishedAt'])
+        && data.keys().hasOnly(['hwType', 'version', 'changelog', 'fileName', 'sha256', 'sizeBytes', 'publishedAt'])
+        && isStrLen(data.hwType, 32)
+        && data.hwType in ['v1_picow', 'v2_esp32_cyd']
+        && isStrLen(data.version, 32)
+        && (!('changelog' in data) || isStrLen(data.changelog, 1000))
+        && isStrLen(data.fileName, 160)
+        && isStrLen(data.sha256, 128)
+        && isNumRange(data.sizeBytes, 0, 16777216)
+        && isStrLen(data.publishedAt, 64);
     }
 
     function isValidProduct(data) {
@@ -170,8 +197,9 @@ service cloud.firestore {
     function isValidBankAccount(data) {
       return data.keys().hasAll(['id', 'username', 'balance'])
         && data.keys().hasOnly([
-          'id', 'username', 'password', 'account_holder', 'card_uid',
-          'linked_uids', 'card_uids', 'pin_code', 'balance', 'is_admin',
+          'id', 'username', 'password', 'password_hash', 'password_salt',
+          'account_holder', 'card_uid', 'linked_uids', 'card_uids',
+          'pin_code', 'pin_hash', 'pin_salt', 'hash_algo', 'balance', 'is_admin',
           'is_banned', 'is_suspended', 'is_shadowbanned', 'is_2fa_enabled',
           'totp_secret', 'backup_codes', 'created_at', 'updated_at'
         ])
@@ -179,11 +207,16 @@ service cloud.firestore {
         && isStrLen(data.username, 64)
         && isNumRange(data.balance, 0, 100000000)
         && (!('password' in data) || isStrLen(data.password, 128))
+        && (!('password_hash' in data) || isStrLen(data.password_hash, 128))
+        && (!('password_salt' in data) || isStrLen(data.password_salt, 64))
         && (!('account_holder' in data) || isStrLen(data.account_holder, 120))
         && (!('card_uid' in data) || isStrLen(data.card_uid, 64))
         && (!('linked_uids' in data) || (data.linked_uids is list && data.linked_uids.size() <= 50 && (data.linked_uids.size() == 0 || data.linked_uids[0] is map)))
         && (!('card_uids' in data) || (data.card_uids is list && data.card_uids.size() <= 50 && (data.card_uids.size() == 0 || data.card_uids[0] is string)))
         && (!('pin_code' in data) || isStrLen(data.pin_code, 32))
+        && (!('pin_hash' in data) || isStrLen(data.pin_hash, 128))
+        && (!('pin_salt' in data) || isStrLen(data.pin_salt, 64))
+        && (!('hash_algo' in data) || (isStrLen(data.hash_algo, 32) && data.hash_algo in ['pbkdf2-sha256']))
         && (!('is_admin' in data) || data.is_admin is bool)
         && (!('is_banned' in data) || data.is_banned is bool)
         && (!('is_suspended' in data) || data.is_suspended is bool)
@@ -214,7 +247,8 @@ service cloud.firestore {
     function isValidPosUser(data) {
       return data.keys().hasAll(['id', 'username', 'name'])
         && data.keys().hasOnly([
-          'id', 'username', 'name', 'password', 'perms', 'is_admin',
+          'id', 'username', 'name', 'password', 'password_hash', 'password_salt',
+          'pin_hash', 'pin_salt', 'hash_algo', 'perms', 'is_admin',
           'is_banned', 'is_suspended', 'is_shadowbanned', 'is_2fa_enabled',
           'totp_secret', 'backup_codes', 'is_terminal_locked', 'assigned_screen',
           'session_token', 'theme', 'updated_at'
@@ -223,6 +257,11 @@ service cloud.firestore {
         && isStrLen(data.username, 64)
         && isStrLen(data.name, 120)
         && (!('password' in data) || isStrLen(data.password, 128))
+        && (!('password_hash' in data) || isStrLen(data.password_hash, 128))
+        && (!('password_salt' in data) || isStrLen(data.password_salt, 64))
+        && (!('pin_hash' in data) || isStrLen(data.pin_hash, 128))
+        && (!('pin_salt' in data) || isStrLen(data.pin_salt, 64))
+        && (!('hash_algo' in data) || (isStrLen(data.hash_algo, 32) && data.hash_algo in ['pbkdf2-sha256']))
         && (!('perms' in data) || (data.perms is list && data.perms.size() <= 50 && (data.perms.size() == 0 || data.perms[0] is string)))
         && (!('is_admin' in data) || data.is_admin is bool)
         && (!('is_banned' in data) || data.is_banned is bool)
@@ -473,12 +512,12 @@ service cloud.firestore {
             'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
           ])
           ||
-          // Action 2: POS Terminal Customization (Screen/text/backlight, temp messages, NFC/Keypad, A/B/C/D/*/# & per-status texts)
+          // Action 2: POS Terminal Customization (Screen/text/backlight, temp messages, NFC/Keypad, A/B/C/D/*/#, v2 theme/OTA & per-status texts)
           incoming().diff(resource.data).affectedKeys().hasOnly([
             'customLine1', 'customLine2', 'tempLine1', 'tempLine2', 'tempDurationSec', 'tempMsgId',
             'nfcEnabled', 'keypadEnabled', 'backlightEnabled', 'screenEnabled', 'displayTextEnabled',
             'keyActionA', 'keyActionB', 'keyActionC', 'keyActionD', 'keyActionStar', 'keyActionHash',
-            'statusKeyActions', 'statusTexts', 'updatedAt'
+            'statusKeyActions', 'statusTexts', 'hwType', 'themeColor', 'otaTargetVersion', 'pairingTokenHash', 'updatedAt'
           ])
           ||
           // Action 3: Payment / Link / Check Relay State Transition (plus optional Pico heartbeat telemetry)
@@ -494,6 +533,14 @@ service cloud.firestore {
           ])
         );
       allow delete: if false;
+    }
+
+    match /ota_releases/{releaseId} {
+      allow get: if isValidId(releaseId);
+      allow list: if true;
+      allow create: if isValidId(releaseId) && isAdmin() && isValidOtaRelease(incoming());
+      allow update: if isValidId(releaseId) && isAdmin() && isValidOtaRelease(incoming());
+      allow delete: if isValidId(releaseId) && isAdmin();
     }
 
     match /products/{productId} {

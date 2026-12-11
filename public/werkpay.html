@@ -524,7 +524,7 @@
             <input 
               type="text" 
               id="login-input-card-uid" 
-              placeholder="bv. 4129 8831 5504 9012" 
+              placeholder="bv. 4890 2214 7731 9904" 
               class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 font-mono focus:outline-none focus:border-blue-500"
               required 
             />
@@ -543,6 +543,24 @@
           </div>
           <button type="submit" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs transition shadow-lg shadow-blue-600/30">
             Inloggen met PIN
+          </button>
+        </form>
+
+        <!-- Eerste Beheerder aanmaken (indien nog geen accounts) -->
+        <form id="form-first-admin" onsubmit="handleFirstAdminSetup(event)" class="hidden space-y-3 pt-2 border-t border-slate-800">
+          <div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px]">
+            Nog geen beheerder gevonden. Maak eerst je eigen beheeraccount aan (geen standaard wachtwoorden).
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <input type="text" id="setup-admin-holder" placeholder="Volledige naam" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" required />
+            <input type="text" id="setup-admin-user" placeholder="Gebruikersnaam" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" required />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <input type="password" id="setup-admin-pwd" placeholder="Wachtwoord (min. 4)" minlength="4" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white" required />
+            <input type="password" id="setup-admin-pin" placeholder="4-cijferige PIN" maxlength="4" pattern="[0-9]{4}" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono text-center" required />
+          </div>
+          <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition">
+            Beheerder Aanmaken &amp; Inloggen
           </button>
         </form>
 
@@ -581,13 +599,13 @@
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-300 mb-1">Wachtwoord</label>
-            <input type="text" id="new-acc-pwd" value="1234" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" required />
+            <input type="password" id="new-acc-pwd" placeholder="Minimaal 4 tekens" minlength="4" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono" required />
           </div>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-bold text-slate-300 mb-1">4-cijferige PIN</label>
-            <input type="text" id="new-acc-pin" value="1234" maxlength="4" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono tracking-widest text-center" required />
+            <input type="password" id="new-acc-pin" placeholder="••••" maxlength="4" pattern="[0-9]{4}" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono tracking-widest text-center" required />
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-300 mb-1">Startsaldo (€)</label>
@@ -619,15 +637,22 @@
         <div class="p-3.5 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between">
           <div>
             <div class="text-xs font-black text-emerald-300">Firebase Cloud Firestore</div>
-            <div class="text-[11px] text-slate-400 mt-0.5">Project: <span class="font-mono text-slate-300">gen-lang-client-0031413083</span></div>
+            <div class="text-[11px] text-slate-400 mt-0.5">Project: <span id="modal-cloud-project" class="font-mono text-slate-300">Niet geconfigureerd</span></div>
           </div>
           <span id="modal-cloud-badge" class="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-            🟢 Live
+            🟡 Offline Cache
           </span>
         </div>
         <p class="text-xs text-slate-400">
-          Deze standalone WerkPay Wallet is direct gekoppeld aan dezelfde Firebase Cloud Firestore database als Werkdonalds POS. Saldo's, passen en transacties worden automatisch realtime gesynchroniseerd zonder handmatige sleutels.
+          Koppelt automatisch via de WerkPay server (/api/public-config) of via een eenmalige lokale Firebase JSON-configuratie in deze browser.
         </p>
+        <div class="space-y-2">
+          <label class="block text-[11px] font-bold text-slate-300">Optioneel: Handmatige Firebase Config JSON (alleen lokaal opgeslagen)</label>
+          <textarea id="input-firebase-json" rows="4" placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","firestoreDatabaseId":"..."}' class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-[11px] font-mono text-slate-200 focus:outline-none focus:border-blue-500"></textarea>
+          <button onclick="saveManualFirebaseConfig()" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 font-bold text-xs transition">
+            💾 Configuratie Opslaan &amp; Verbinden
+          </button>
+        </div>
         <div class="flex gap-2 pt-2">
           <button onclick="forceRefreshCloud()" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition">
             🔄 Nu Synchroniseren
@@ -657,20 +682,9 @@
       runTransaction
     } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
 
-    const FIREBASE_CONFIG = {
-      apiKey: "AIzaSyD9k7jmxRN-Xs2vX598yaUKhUAijPPA9fg",
-      authDomain: "gen-lang-client-0031413083.firebaseapp.com",
-      projectId: "gen-lang-client-0031413083",
-      storageBucket: "gen-lang-client-0031413083.firebasestorage.app",
-      messagingSenderId: "289739546372",
-      appId: "1:289739546372:web:9bed8253a8d3f22b85ba51"
-    };
-    const FIRESTORE_DATABASE_ID = "ai-studio-werkpayposwe-c139ebd2-3939-4781-ab60-f1b99421ae53";
-
-    const INITIAL_ACCOUNTS = [
-      { id: 1, username: 'joas', password: 'admin123', account_holder: 'Joas Thorig', card_uid: '4129 8831 5504 9012', pin_code: '0000', balance: 999999.00, is_admin: true }
-    ];
-
+    let activeFirebaseConfig = null;
+    let activeFirestoreDbId = '';
+    const INITIAL_ACCOUNTS = [];
     const INITIAL_TRANSACTIONS = [];
 
     let accounts = [];
@@ -679,6 +693,46 @@
     let db = null;
     let activeTab = 'wallet';
     let audioEnabled = true;
+
+    const bytesToHex = (bytes) => Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    const hexToBytes = (hex) => {
+      const clean = String(hex || '').replace(/[^0-9a-f]/gi, '');
+      const out = new Uint8Array(Math.floor(clean.length / 2));
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      return out;
+    };
+
+    function constantTimeEqual(a, b) {
+      if (typeof a !== 'string' || typeof b !== 'string') return false;
+      const maxLen = Math.max(a.length, b.length);
+      let diff = a.length ^ b.length;
+      for (let i = 0; i < maxLen; i++) {
+        diff |= (i < a.length ? a.charCodeAt(i) : 0) ^ (i < b.length ? b.charCodeAt(i) : 0);
+      }
+      return diff === 0;
+    }
+
+    async function hashSecretPbkdf2(plain, existingSalt) {
+      const saltBytes = existingSalt && /^[0-9a-f]{16,64}$/i.test(existingSalt)
+        ? hexToBytes(existingSalt)
+        : crypto.getRandomValues(new Uint8Array(16));
+      const salt = bytesToHex(saltBytes);
+      const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(plain), 'PBKDF2', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' }, km, 256);
+      return { hash: bytesToHex(new Uint8Array(bits)), salt, algo: 'pbkdf2-sha256' };
+    }
+
+    async function verifySecretValue(plain, { hash, salt, legacyPlain }) {
+      const clean = String(plain || '');
+      if (!clean) return { valid: false, needsMigration: false };
+      if (hash && salt) {
+        const d = await hashSecretPbkdf2(clean, salt);
+        return { valid: constantTimeEqual(d.hash, String(hash).toLowerCase()), needsMigration: false };
+      }
+      const leg = String(legacyPlain || '');
+      if (!leg) return { valid: false, needsMigration: false };
+      return { valid: constantTimeEqual(clean, leg) || constantTimeEqual(clean.trim(), leg.trim()), needsMigration: true };
+    }
 
     function sanitizeId(raw) {
       const cleaned = String(raw || '').trim().replace(/[^a-zA-Z0-9_\-]/g, '_');
@@ -707,11 +761,16 @@
       return {
         id: raw.id ?? Date.now(),
         username: String(raw.username || '').trim().toLowerCase(),
-        password: raw.password ? String(raw.password) : '',
+        password: raw.password ? String(raw.password) : undefined,
+        password_hash: raw.password_hash ? String(raw.password_hash) : undefined,
+        password_salt: raw.password_salt ? String(raw.password_salt) : undefined,
         account_holder: String(raw.account_holder || raw.username || ''),
         card_uid: raw.card_uid ? formatCardUid(raw.card_uid) : '',
         linked_uids: Array.isArray(raw.linked_uids) ? raw.linked_uids : [],
-        pin_code: raw.pin_code ? String(raw.pin_code) : '1234',
+        pin_code: raw.pin_code ? String(raw.pin_code) : undefined,
+        pin_hash: raw.pin_hash ? String(raw.pin_hash) : undefined,
+        pin_salt: raw.pin_salt ? String(raw.pin_salt) : undefined,
+        hash_algo: raw.hash_algo === 'pbkdf2-sha256' ? 'pbkdf2-sha256' : undefined,
         balance: Number(raw.balance ?? 0),
         is_admin: Boolean(raw.is_admin),
         is_banned: Boolean(raw.is_banned),
@@ -731,9 +790,21 @@
         linked_uids: Array.isArray(acc.linked_uids) ? acc.linked_uids.slice(0, 50) : [],
         updated_at: new Date().toISOString()
       };
-      if (acc.password) payload.password = String(acc.password).slice(0, 128);
+      if (acc.password_hash && acc.password_salt) {
+        payload.password_hash = String(acc.password_hash).slice(0, 128);
+        payload.password_salt = String(acc.password_salt).slice(0, 64);
+        payload.hash_algo = 'pbkdf2-sha256';
+      } else if (acc.password) {
+        payload.password = String(acc.password).slice(0, 128);
+      }
       if (acc.card_uid) payload.card_uid = String(acc.card_uid).slice(0, 64);
-      if (acc.pin_code) payload.pin_code = String(acc.pin_code).slice(0, 32);
+      if (acc.pin_hash && acc.pin_salt) {
+        payload.pin_hash = String(acc.pin_hash).slice(0, 128);
+        payload.pin_salt = String(acc.pin_salt).slice(0, 64);
+        payload.hash_algo = 'pbkdf2-sha256';
+      } else if (acc.pin_code) {
+        payload.pin_code = String(acc.pin_code).slice(0, 32);
+      }
       return payload;
     }
 
@@ -858,13 +929,12 @@
       }
     }
 
-    function init() {
+    async function init() {
       const savedAccounts = localStorage.getItem('wp_bank_accounts');
       if (savedAccounts) {
-        try { accounts = JSON.parse(savedAccounts).map(normalizeAccount); } catch { accounts = [...INITIAL_ACCOUNTS]; }
+        try { accounts = JSON.parse(savedAccounts).map(normalizeAccount); } catch { accounts = []; }
       } else {
-        accounts = [...INITIAL_ACCOUNTS];
-        localStorage.setItem('wp_bank_accounts', JSON.stringify(accounts));
+        accounts = [];
       }
 
       const savedTx = localStorage.getItem('wp_bank_transactions');
@@ -872,8 +942,9 @@
         try { transactions = JSON.parse(savedTx); } catch { transactions = [...INITIAL_TRANSACTIONS]; }
       } else {
         transactions = [...INITIAL_TRANSACTIONS];
-        localStorage.setItem('wp_bank_transactions', JSON.stringify(transactions));
       }
+
+      await loadFirebaseConfigAndInit();
 
       const activeUsername = localStorage.getItem('wp_active_user');
       if (activeUsername) {
@@ -881,23 +952,84 @@
         if (found) currentUser = found;
       }
 
-      initFirebase();
-
       if (currentUser) {
         onUserLoggedIn();
       } else {
         onUserLoggedOut();
       }
+      updateFirstAdminVisibility();
+    }
+
+    function updateFirstAdminVisibility() {
+      const setupForm = document.getElementById('form-first-admin');
+      if (!setupForm) return;
+      if (accounts.length === 0) setupForm.classList.remove('hidden');
+      else setupForm.classList.add('hidden');
+    }
+
+    async function loadFirebaseConfigAndInit() {
+      try {
+        const res = await fetch('/api/public-config');
+        if (res.ok) {
+          const cfg = await res.json();
+          if (cfg && cfg.firebase && cfg.firebase.projectId) {
+            activeFirebaseConfig = cfg.firebase;
+            activeFirestoreDbId = cfg.firebase.firestoreDatabaseId || '';
+          }
+        }
+      } catch {}
+
+      if (!activeFirebaseConfig) {
+        try {
+          const rawLocal = localStorage.getItem('wp_firebase_config_v1');
+          if (rawLocal) {
+            const parsed = JSON.parse(rawLocal);
+            if (parsed && parsed.projectId && parsed.apiKey) {
+              activeFirebaseConfig = parsed;
+              activeFirestoreDbId = parsed.firestoreDatabaseId || '';
+            }
+          }
+        } catch {}
+      }
+
+      const projEl = document.getElementById('modal-cloud-project');
+      if (projEl) projEl.innerText = activeFirebaseConfig?.projectId || 'Niet geconfigureerd';
+      if (activeFirebaseConfig) {
+        initFirebase();
+      } else {
+        setCloudStatus(false);
+      }
+    }
+
+    function saveManualFirebaseConfig() {
+      try {
+        const raw = document.getElementById('input-firebase-json').value.trim();
+        const parsed = JSON.parse(raw);
+        if (!parsed.projectId || !parsed.apiKey) {
+          showToast('Vul minimaal apiKey en projectId in.', 'error');
+          return;
+        }
+        localStorage.setItem('wp_firebase_config_v1', JSON.stringify(parsed));
+        activeFirebaseConfig = parsed;
+        activeFirestoreDbId = parsed.firestoreDatabaseId || '';
+        const projEl = document.getElementById('modal-cloud-project');
+        if (projEl) projEl.innerText = parsed.projectId;
+        initFirebase();
+        showToast('Firebase configuratie opgeslagen en verbonden!', 'success');
+      } catch {
+        showToast('Ongeldige JSON opgegeven.', 'error');
+      }
     }
 
     function applyCloudAccounts(rawList) {
-      if (!Array.isArray(rawList) || rawList.length === 0) return;
+      if (!Array.isArray(rawList)) return;
       accounts = rawList.map(normalizeAccount);
       localStorage.setItem('wp_bank_accounts', JSON.stringify(accounts));
       if (currentUser) {
         const updated = accounts.find(a => a.username.toLowerCase() === currentUser.username.toLowerCase());
         if (updated) currentUser = updated;
       }
+      updateFirstAdminVisibility();
       renderDashboard();
       if (activeTab === 'manager') renderManagerAccounts();
       if (activeTab === 'transfer') renderTransferTab();
@@ -924,9 +1056,13 @@
     }
 
     function initFirebase() {
+      if (!activeFirebaseConfig) {
+        setCloudStatus(false);
+        return;
+      }
       try {
-        const app = initializeApp(FIREBASE_CONFIG);
-        db = getFirestore(app, FIRESTORE_DATABASE_ID);
+        const app = initializeApp(activeFirebaseConfig);
+        db = activeFirestoreDbId ? getFirestore(app, activeFirestoreDbId) : getFirestore(app);
         setCloudStatus(true);
         loadFromCloud();
 
@@ -1030,26 +1166,108 @@
       document.getElementById('login-error-msg').classList.add('hidden');
     }
 
+    async function verifyAccountCredentials(acc, secret, preferPin) {
+      const checks = preferPin
+        ? [
+            { hash: acc.pin_hash, salt: acc.pin_salt, legacyPlain: acc.pin_code, kind: 'pin' },
+            { hash: acc.password_hash, salt: acc.password_salt, legacyPlain: acc.password, kind: 'pwd' }
+          ]
+        : [
+            { hash: acc.password_hash, salt: acc.password_salt, legacyPlain: acc.password, kind: 'pwd' },
+            { hash: acc.pin_hash, salt: acc.pin_salt, legacyPlain: acc.pin_code, kind: 'pin' }
+          ];
+      for (const c of checks) {
+        const res = await verifySecretValue(secret, c);
+        if (res.valid) return res;
+      }
+      return { valid: false, needsMigration: false };
+    }
+
+    async function migrateAccountSecrets(acc, rawSecret, isPin) {
+      const updated = { ...acc };
+      if (!updated.password_hash && (updated.password || !isPin)) {
+        const hp = await hashSecretPbkdf2(updated.password || rawSecret);
+        updated.password_hash = hp.hash;
+        updated.password_salt = hp.salt;
+        delete updated.password;
+      }
+      if (!updated.pin_hash && (updated.pin_code || isPin)) {
+        const hpin = await hashSecretPbkdf2(updated.pin_code || rawSecret);
+        updated.pin_hash = hpin.hash;
+        updated.pin_salt = hpin.salt;
+        delete updated.pin_code;
+      }
+      updated.hash_algo = 'pbkdf2-sha256';
+      const idx = accounts.findIndex(a => a.username === updated.username);
+      if (idx !== -1) accounts[idx] = updated;
+      saveLocal();
+      if (db) {
+        try {
+          await setDoc(doc(db, 'bank_accounts', bankAccountDocId(updated.username)), toFirestoreBankAccount(updated));
+        } catch {}
+      }
+      return updated;
+    }
+
+    async function handleFirstAdminSetup(event) {
+      event.preventDefault();
+      if (accounts.length > 0) return;
+      const holder = document.getElementById('setup-admin-holder').value.trim();
+      const user = document.getElementById('setup-admin-user').value.trim().toLowerCase();
+      const pwd = document.getElementById('setup-admin-pwd').value;
+      const pin = document.getElementById('setup-admin-pin').value.trim();
+      if (!holder || !user || pwd.length < 4 || !/^\d{4}$/.test(pin)) {
+        showToast('Vul geldige naam, gebruikersnaam, wachtwoord en 4-cijferige PIN in.', 'error');
+        return;
+      }
+      const hp = await hashSecretPbkdf2(pwd);
+      const hpin = await hashSecretPbkdf2(pin);
+      const rand4 = () => Math.floor(1000 + Math.random() * 9000);
+      const newAdmin = {
+        id: Date.now(),
+        username: user,
+        account_holder: holder,
+        card_uid: `${rand4()} ${rand4()} ${rand4()} ${rand4()}`,
+        linked_uids: [],
+        password_hash: hp.hash,
+        password_salt: hp.salt,
+        pin_hash: hpin.hash,
+        pin_salt: hpin.salt,
+        hash_algo: 'pbkdf2-sha256',
+        balance: 999999,
+        is_admin: true
+      };
+      accounts.push(newAdmin);
+      saveLocal();
+      if (db) {
+        try { await setDoc(doc(db, 'bank_accounts', bankAccountDocId(newAdmin.username)), toFirestoreBankAccount(newAdmin)); } catch {}
+      }
+      updateFirstAdminVisibility();
+      loginSuccess(newAdmin);
+    }
+
     async function submitLogin(event, type) {
       event.preventDefault();
       const errBox = document.getElementById('login-error-msg');
       errBox.classList.add('hidden');
 
-      if (db && accounts.length <= 1) {
+      if (db && accounts.length === 0) {
         await loadFromCloud();
       }
 
       if (type === 'pwd') {
         const user = document.getElementById('login-input-user').value.trim().toLowerCase();
         const pwd = document.getElementById('login-input-pwd').value;
-        const acc = accounts.find(a => a.username.toLowerCase() === user && (a.password === pwd || a.pin_code === pwd));
-        if (acc) {
-          if (acc.is_banned || acc.is_suspended) {
+        const candidate = accounts.find(a => a.username.toLowerCase() === user);
+        const match = candidate ? await verifyAccountCredentials(candidate, pwd, false) : { valid: false, needsMigration: false };
+        if (candidate && match.valid) {
+          if (candidate.is_banned || candidate.is_suspended) {
             errBox.innerText = '⛔ Dit account is geblokkeerd door de beheerder.';
             errBox.classList.remove('hidden');
             return;
           }
-          loginSuccess(acc);
+          const finalAcc = match.needsMigration ? await migrateAccountSecrets(candidate, pwd, false) : candidate;
+          loginSuccess(finalAcc);
         } else {
           errBox.innerText = '❌ Onjuiste gebruikersnaam of wachtwoord. Probeer opnieuw.';
           errBox.classList.remove('hidden');
@@ -1057,14 +1275,16 @@
       } else {
         const rawCard = document.getElementById('login-input-card-uid').value.replace(/\s+/g, '').toLowerCase();
         const pin = document.getElementById('login-input-pincode').value.trim();
-        const acc = accounts.find(a => accountMatchesQuery(a, rawCard) && (a.pin_code === pin || a.password === pin));
-        if (acc) {
-          if (acc.is_banned || acc.is_suspended) {
+        const candidate = accounts.find(a => accountMatchesQuery(a, rawCard));
+        const match = candidate ? await verifyAccountCredentials(candidate, pin, true) : { valid: false, needsMigration: false };
+        if (candidate && match.valid) {
+          if (candidate.is_banned || candidate.is_suspended) {
             errBox.innerText = '⛔ Dit account is geblokkeerd door de beheerder.';
             errBox.classList.remove('hidden');
             return;
           }
-          loginSuccess(acc);
+          const finalAcc = match.needsMigration ? await migrateAccountSecrets(candidate, pin, true) : candidate;
+          loginSuccess(finalAcc);
         } else {
           errBox.innerText = '❌ Onjuiste kaart UID of pincode.';
           errBox.classList.remove('hidden');
@@ -1148,7 +1368,7 @@
       document.getElementById('card-uid-display').innerText = formatCardUid(currentUser.card_uid);
       document.getElementById('card-holder-display').innerText = currentUser.account_holder;
       document.getElementById('card-balance-display').innerText = euro(currentUser.balance);
-      document.getElementById('current-pin-masked').innerText = `PIN: ${currentUser.pin_code}`;
+      document.getElementById('current-pin-masked').innerText = 'PIN: •••• (Versleuteld)';
 
       const uname = currentUser.username.toLowerCase();
       const userTx = transactions.filter(t =>
@@ -1290,7 +1510,15 @@
         showToast('Pincode moet exact 4 cijfers bevatten.', 'error');
         return;
       }
-      currentUser = { ...currentUser, pin_code: pin };
+      const hashedPin = await hashSecretPbkdf2(pin);
+      const nextUser = {
+        ...currentUser,
+        pin_hash: hashedPin.hash,
+        pin_salt: hashedPin.salt,
+        hash_algo: 'pbkdf2-sha256'
+      };
+      delete nextUser.pin_code;
+      currentUser = nextUser;
       const idx = accounts.findIndex(a => a.username === currentUser.username);
       if (idx !== -1) accounts[idx] = currentUser;
       saveLocal();
@@ -1306,7 +1534,7 @@
       document.getElementById('input-new-pin').value = '';
       Sound.successChime();
       renderDashboard();
-      showToast(`Pincode succesvol gewijzigd naar ${pin}`, 'success');
+      showToast('Pincode succesvol bijgewerkt en versleuteld opgeslagen.', 'success');
     }
 
     // --- 10. OVERBOEKEN LOGICA ---
@@ -1470,7 +1698,10 @@
       const bal = parseFloat(document.getElementById('new-acc-balance').value) || 0;
       const isAdmin = document.getElementById('new-acc-admin').checked;
 
-      if (!holder || !user) return;
+      if (!holder || !user || pwd.length < 4 || !/^\d{4}$/.test(pin)) {
+        showToast('Vul naam, gebruikersnaam, wachtwoord (min. 4) en 4-cijferige PIN in.', 'error');
+        return;
+      }
       if (accounts.some(a => a.username.toLowerCase() === user)) {
         showToast('Er bestaat al een account met deze gebruikersnaam!', 'error');
         return;
@@ -1482,14 +1713,20 @@
       const r4 = Math.floor(1000 + Math.random() * 9000);
       const newUid = `${r1} ${r2} ${r3} ${r4}`;
 
+      const hashedPwd = await hashSecretPbkdf2(pwd);
+      const hashedPin = await hashSecretPbkdf2(pin);
+
       const newAcc = {
         id: Date.now(),
         username: user,
-        password: pwd,
+        password_hash: hashedPwd.hash,
+        password_salt: hashedPwd.salt,
         account_holder: holder,
         card_uid: newUid,
         linked_uids: [],
-        pin_code: pin,
+        pin_hash: hashedPin.hash,
+        pin_salt: hashedPin.salt,
+        hash_algo: 'pbkdf2-sha256',
         balance: bal,
         is_admin: isAdmin
       };
@@ -1562,7 +1799,9 @@
       toggleAudio,
       openConfigModal,
       closeConfigModal,
+      saveManualFirebaseConfig,
       forceRefreshCloud,
+      handleFirstAdminSetup,
       handleLogout,
       openLoginModal,
       closeLoginModal,

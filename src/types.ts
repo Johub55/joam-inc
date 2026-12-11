@@ -131,11 +131,16 @@ export interface BankAccount {
   id: number | string;
   username: string;
   password?: string;
+  password_hash?: string;
+  password_salt?: string;
   account_holder: string;
   card_uid: string;
   linked_uids?: LinkedNfcTag[];
   card_uids?: string[];
   pin_code?: string;
+  pin_hash?: string;
+  pin_salt?: string;
+  hash_algo?: 'pbkdf2-sha256';
   balance: number;
   is_admin: boolean;
   is_banned?: boolean;
@@ -219,6 +224,11 @@ export interface PosUser {
   name: string;
   username: string;
   password?: string;
+  password_hash?: string;
+  password_salt?: string;
+  pin_hash?: string;
+  pin_salt?: string;
+  hash_algo?: 'pbkdf2-sha256';
   perms: string[];
   is_admin?: boolean;
   is_banned?: boolean;
@@ -392,4 +402,14 @@ export interface RemotePrintJob {
   errorMessage?: string;
 }
 
+export type HardwareBoardType = 'v1_picow' | 'v2_esp32_cyd';
 
+export interface OtaReleaseRecord {
+  hwType: HardwareBoardType;
+  version: string;
+  changelog: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  publishedAt: string;
+}

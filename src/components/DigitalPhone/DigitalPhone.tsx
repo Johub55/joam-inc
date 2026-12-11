@@ -92,7 +92,10 @@ export const DigitalPhone: React.FC = () => {
     posUsers,
     createCashRequest,
     saveBankAccount,
-    isCashStaffAvailable
+    isCashStaffAvailable,
+    verifyBankAccountSecretAsync,
+    verifyPosUserSecretAsync,
+    verifyMasterPin
   } = useApp();
 
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -239,12 +242,11 @@ export const DigitalPhone: React.FC = () => {
     }
   };
 
-  const verifyWpPin = (pin: string) => {
+  const verifyWpPin = async (pin: string) => {
     if (!wpAuthPendingAccount) return;
-    const correctPin = wpAuthPendingAccount.pin_code || '1234';
-    const correctPass = wpAuthPendingAccount.password || '1234';
+    const valid = await verifyBankAccountSecretAsync(wpAuthPendingAccount, pin, 'both');
 
-    if (pin === correctPin || pin === correctPass) {
+    if (valid) {
       // Success!
       setWpAccount(wpAuthPendingAccount);
       setWpIsLoggedIn(true);
@@ -271,7 +273,7 @@ export const DigitalPhone: React.FC = () => {
   const [callPartnerId, setCallPartnerId] = useState<string | null>(null);
   const [showNewCallList, setShowNewCallList] = useState<boolean>(false);
   const [showIdentityModal, setShowIdentityModal] = useState<boolean>(false);
-  const [pendingIdentity, setPendingIdentity] = useState<{ id: string; name: string; avatar: string; role: string; phone: string; password?: string } | null>(null);
+  const [pendingIdentity, setPendingIdentity] = useState<{ id: string; name: string; avatar: string; role: string; phone: string; identityType?: 'system' | 'pos' | 'bank' } | null>(null);
   const [identityInputPass, setIdentityInputPass] = useState<string>('');
   const [identityAuthError, setIdentityAuthError] = useState<string | null>(null);
 
@@ -305,7 +307,7 @@ export const DigitalPhone: React.FC = () => {
     try { AudioFX.bell(); } catch {}
   };
 
-  const handleConfirmIdentityLogin = () => {
+  const handleConfirmIdentityLogin = async () => {
     if (!pendingIdentity) return;
     const entered = identityInputPass.trim();
     if (!entered) {
@@ -313,8 +315,22 @@ export const DigitalPhone: React.FC = () => {
       return;
     }
 
-    const expectedPass = pendingIdentity.password || '1234';
-    const isValid = entered === expectedPass || entered === '1234' || entered === 'admin123';
+    let isValid = verifyMasterPin(entered);
+    if (!isValid && pendingIdentity.identityType === 'pos') {
+      const matchedPos = posUsers.find((u) => u.username.toLowerCase() === pendingIdentity.id.toLowerCase());
+      if (matchedPos) isValid = await verifyPosUserSecretAsync(matchedPos, entered);
+    } else if (!isValid && pendingIdentity.identityType === 'bank') {
+      const matchedAcc = bankAccounts.find((a) => a.username.toLowerCase() === pendingIdentity.id.toLowerCase());
+      if (matchedAcc) isValid = await verifyBankAccountSecretAsync(matchedAcc, entered, 'both');
+    } else if (!isValid && pendingIdentity.identityType === 'system') {
+      const staff = posUsers.filter((u) => u.is_admin || u.perms?.includes('pos'));
+      for (const u of staff) {
+        if (await verifyPosUserSecretAsync(u, entered)) {
+          isValid = true;
+          break;
+        }
+      }
+    }
 
     if (isValid) {
       handleSelectPhoneIdentity(
@@ -325,7 +341,7 @@ export const DigitalPhone: React.FC = () => {
         pendingIdentity.phone
       );
     } else {
-      setIdentityAuthError('Onjuist wachtwoord!');
+      setIdentityAuthError('Onjuist wachtwoord of Master PIN!');
       try { AudioFX.beep(); } catch {}
     }
   };
@@ -3309,7 +3325,7 @@ export const DigitalPhone: React.FC = () => {
                               avatar: sys.avatar,
                               role: sys.role,
                               phone: sys.phone,
-                              password: '1234'
+                              identityType: 'system'
                             });
                             setIdentityInputPass('');
                             setIdentityAuthError(null);
@@ -3347,7 +3363,7 @@ export const DigitalPhone: React.FC = () => {
                               avatar: '👨‍🍳',
                               role: u.is_admin ? 'Hoofdbeheerder' : 'Medewerker',
                               phone: '06-POS-' + u.username,
-                              password: u.password || 'admin123'
+                              identityType: 'pos'
                             });
                             setIdentityInputPass('');
                             setIdentityAuthError(null);
@@ -3385,7 +3401,7 @@ export const DigitalPhone: React.FC = () => {
                               avatar: '💳',
                               role: 'Bankrekening',
                               phone: '06-PAY-' + acc.username,
-                              password: acc.password || acc.pin_code || '1234'
+                              identityType: 'bank'
                             });
                             setIdentityInputPass('');
                             setIdentityAuthError(null);

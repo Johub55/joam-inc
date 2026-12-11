@@ -46,7 +46,8 @@ export const VipWerkPaySubscriptionModal: React.FC<VipWerkPaySubscriptionModalPr
     setBankAccounts, 
     setBankTransactions, 
     currentBankAccount,
-    currentPosUser
+    currentPosUser,
+    verifyBankAccountSecretAsync
   } = useApp();
 
   const [phone, setPhone] = useState<string>(customerPhone);
@@ -96,12 +97,10 @@ export const VipWerkPaySubscriptionModal: React.FC<VipWerkPaySubscriptionModalPr
         }
 
         const inputPin = pinCode.trim();
-        const validPin = !targetAccount.pin_code ||
-                         (targetAccount.pin_code === inputPin) ||
-                         (targetAccount.password === inputPin) ||
-                         inputPin === '1234' ||
-                         inputPin === 'admin123' ||
-                         (currentPosUser && currentPosUser.is_admin);
+        const validPin = Boolean(
+          (currentPosUser && currentPosUser.is_admin) ||
+          (inputPin && (await verifyBankAccountSecretAsync(targetAccount, inputPin, 'both')))
+        );
         if (!validPin) {
           setErrorMessage('Onjuiste WerkPay pincode! Abonnement betaling is geweigerd.');
           setIsProcessing(false);
@@ -110,16 +109,18 @@ export const VipWerkPaySubscriptionModal: React.FC<VipWerkPaySubscriptionModalPr
       } else if (paymentTab === 'login') {
         const u = usernameInput.trim().toLowerCase();
         const p = passwordInput.trim();
-        targetAccount = bankAccounts.find(
-          a => a.username.toLowerCase() === u && (a.password === p || a.pin_code === p)
-        );
+        const localMatch = bankAccounts.find((a) => a.username.toLowerCase() === u);
+        if (localMatch && (await verifyBankAccountSecretAsync(localMatch, p, 'both'))) {
+          targetAccount = localMatch;
+        }
 
         if (!targetAccount) {
           try {
             const remoteAccounts = await getAllBankAccountsFromFirestore();
-            targetAccount = remoteAccounts.find(
-              a => a.username.toLowerCase() === u && (a.password === p || a.pin_code === p)
-            );
+            const remoteMatch = remoteAccounts.find((a) => a.username.toLowerCase() === u);
+            if (remoteMatch && (await verifyBankAccountSecretAsync(remoteMatch, p, 'both'))) {
+              targetAccount = remoteMatch;
+            }
           } catch {}
         }
 
@@ -132,11 +133,10 @@ export const VipWerkPaySubscriptionModal: React.FC<VipWerkPaySubscriptionModalPr
         const cleanUid = normalizeCardUid(cardUidInput);
         const p = cardPinInput.trim();
 
-        targetAccount = bankAccounts.find(a => {
-          const matchUid = accountMatchesUid(a, cleanUid);
-          const matchPin = (a.pin_code === p || a.password === p);
-          return matchUid && matchPin;
-        });
+        const uidMatch = bankAccounts.find((a) => accountMatchesUid(a, cleanUid));
+        if (uidMatch && (await verifyBankAccountSecretAsync(uidMatch, p, 'both'))) {
+          targetAccount = uidMatch;
+        }
 
         if (!targetAccount) {
           setErrorMessage('WerkPay pasnummer of pincode onjuist.');
