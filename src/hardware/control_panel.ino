@@ -191,7 +191,7 @@ bool localBacklightState = true;
 String cfgKeyActionA = "cancel";
 String cfgKeyActionB = "balance_check";
 String cfgKeyActionC = "clear";
-String cfgKeyActionD = "receipt";
+String cfgKeyActionD = "beep";
 String cfgKeyActionStar = "clear";
 String cfgKeyActionHash = "none";
 
@@ -2392,7 +2392,7 @@ void applyCustomizationFromFields(JsonObject fields) {
   String nextA = fields["keyActionA"]["stringValue"] | "cancel";
   String nextB = fields["keyActionB"]["stringValue"] | "balance_check";
   String nextC = fields["keyActionC"]["stringValue"] | "clear";
-  String nextD = fields["keyActionD"]["stringValue"] | "receipt";
+  String nextD = fields["keyActionD"]["stringValue"] | "beep";
   String nextStar = fields["keyActionStar"]["stringValue"] | "clear";
   String nextHash = fields["keyActionHash"]["stringValue"] | "none";
 

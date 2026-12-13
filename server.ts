@@ -809,7 +809,7 @@ async function startServer() {
         keyActionA: state.keyActionA || "cancel",
         keyActionB: state.keyActionB || "balance_check",
         keyActionC: state.keyActionC || "clear",
-        keyActionD: state.keyActionD || "receipt",
+        keyActionD: state.keyActionD || "beep",
         keyActionStar: state.keyActionStar || "clear",
         keyActionHash: state.keyActionHash || "none",
         statusKeyActions: state.statusKeyActions || {},

@@ -58,6 +58,8 @@ import {
   SlidersHorizontal,
   Wifi,
   RefreshCw,
+  HardDrive,
+  Upload,
 } from 'lucide-react';
 
 interface DiyTerminalModalProps {
@@ -96,6 +98,9 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   );
   const [pairedDeviceToken, setPairedDeviceToken] = useState<string>('');
   const [pairingBusy, setPairingBusy] = useState<boolean>(false);
+  const [usbConfigBusy, setUsbConfigBusy] = useState<boolean>(false);
+  const [uf2FlashBusy, setUf2FlashBusy] = useState<boolean>(false);
+  const uf2InputRef = useRef<HTMLInputElement | null>(null);
   const [showServerAuthPrompt, setShowServerAuthPrompt] = useState<boolean>(false);
   const [serverAuthSecret, setServerAuthSecret] = useState<string>('');
   const [serverOriginUrl, setServerOriginUrl] = useState<string>(() =>
@@ -566,6 +571,76 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     downloadPlainFile(secretsJsonCode, 'secrets.json', 'application/json;charset=utf-8');
     setSecretsJsonDownloaded(true);
     setTimeout(() => setSecretsJsonDownloaded(false), 2000);
+  };
+
+  const handlePushSecretsViaUsb = async () => {
+    if (selectedBoard === 'arduino') {
+      showToast('Kies eerst Pinapparaat v1 (Pico W) of v2 (ESP32) om instellingen via USB te sturen.', 'info');
+      return;
+    }
+    setUsbConfigBusy(true);
+    try {
+      if (!terminalManager.getIsConnected()) {
+        const res = await terminalManager.connect();
+        setIsConnected(terminalManager.getIsConnected());
+        if (!res.success) {
+          showToast(res.message, 'error');
+          return;
+        }
+      }
+      const cleanWifi = wifiSlots
+        .map((w) => ({ ssid: w.ssid.trim(), password: w.password }))
+        .filter((w) => w.ssid.length > 0 && w.ssid !== 'JOUW_WIFI_NAAM');
+      const payload = {
+        terminalId: (activeTerminalId || 'pin01').trim(),
+        serverUrl: isGithubFirestoreMode ? '' : serverOriginUrl.trim(),
+        deviceToken: isGithubFirestoreMode ? '' : pairedDeviceToken.trim(),
+        firestoreDocBase: isGithubFirestoreMode ? `${FIREBASE_REST_BASE}/hardware_terminals` : '',
+        firebaseApiKey: isGithubFirestoreMode ? FIREBASE_WEB_API_KEY : '',
+        ...(cleanWifi.length > 0 ? { wifiList: cleanWifi } : {}),
+      };
+      const ok = await terminalManager.sendLine(`SET_CONFIG:${JSON.stringify(payload)}`);
+      if (!ok) {
+        showToast('Kon instellingen niet via USB versturen. Controleer de COM-poort.', 'error');
+        return;
+      }
+      showToast(
+        `Instellingen (${payload.terminalId}) via USB verstuurd! Je pinapparaat slaat ze op en herstart.`,
+        'success'
+      );
+    } finally {
+      setUsbConfigBusy(false);
+    }
+  };
+
+  const handleUf2FileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.uf2')) {
+      showToast('Kies een geldig .uf2 bestand (geëxporteerd uit Arduino IDE).', 'error');
+      return;
+    }
+    const picker = (window as any)?.showDirectoryPicker;
+    if (typeof picker !== 'function') {
+      showToast('Sleep dit .uf2 bestand handmatig naar de RPI-RP2 USB-schijf op je computer.', 'info');
+      return;
+    }
+    setUf2FlashBusy(true);
+    try {
+      const dirHandle = await picker({ mode: 'readwrite' });
+      const targetHandle = await dirHandle.getFileHandle(file.name, { create: true });
+      const writable = await targetHandle.createWritable();
+      await writable.write(file);
+      await writable.close();
+      showToast(`"${file.name}" naar USB-schijf geschreven! De Pico W herstart nu automatisch.`, 'success');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        showToast('Kon niet naar de RPI-RP2 map schrijven. Sleep het .uf2 bestand handmatig naar RPI-RP2.', 'error');
+      }
+    } finally {
+      setUf2FlashBusy(false);
+    }
   };
 
   // Simulator actions
@@ -1595,6 +1670,16 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                         {secretsJsonCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                         <span>Kopieer JSON</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={handlePushSecretsViaUsb}
+                        disabled={usbConfigBusy}
+                        className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-black bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white transition shadow"
+                        title="Stuur Terminal ID, Wi-Fi en GitHub/Firestore direct via USB naar v4.0.1+ zonder secrets.h opnieuw te flashen"
+                      >
+                        <Usb className="w-3 h-3" />
+                        <span>{usbConfigBusy ? 'Versturen...' : 'Stuur Secrets via USB'}</span>
+                      </button>
                     </div>
                   </div>
 
@@ -1823,6 +1908,63 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                   </button>
                 )}
               </div>
+
+              {selectedBoard !== 'arduino' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="p-4 rounded-2xl bg-indigo-950/30 border border-indigo-500/35 space-y-2.5">
+                    <h4 className="font-extrabold text-xs text-indigo-200 flex items-center gap-2">
+                      <Key className="w-4 h-4 text-indigo-400" />
+                      <span>Secrets &amp; Wi-Fi via USB instellen (zonder secrets.h)</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      Staat de firmware (<code className="text-indigo-200">v4.0.1+</code>) al 1× op je pinapparaat? Dan hoef je <code className="text-emerald-300">secrets.h</code> <strong>nooit meer aan te passen</strong>. Vul op het tabblad <strong>Code</strong> je Terminal ID, WerkPay-modus en Wi-Fi in en stuur alles via USB rechtstreeks naar het geheugen van het apparaat.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handlePushSecretsViaUsb}
+                      disabled={usbConfigBusy}
+                      className="w-full py-2 px-3 rounded-xl font-black text-xs bg-indigo-500 hover:bg-indigo-400 disabled:opacity-60 text-white transition flex items-center justify-center gap-2"
+                    >
+                      <Usb className="w-4 h-4" />
+                      <span>
+                        {usbConfigBusy
+                          ? 'Bezig met versturen...'
+                          : isConnected
+                          ? `Stuur Instellingen (${activeTerminalId || 'pin01'}) via USB`
+                          : 'Verbind & Stuur Instellingen via USB'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {selectedBoard === 'pico_w' && (
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                      <h4 className="font-extrabold text-xs text-amber-300 flex items-center gap-2">
+                        <HardDrive className="w-4 h-4 text-amber-400" />
+                        <span>Pico W USB-opslag modus (BOOTSEL / RPI-RP2)</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        In BOOTSEL-modus (<code className="text-amber-200">RPI-RP2</code> USB-schijf) werkt <strong>alleen een gecompileerd <code>.uf2</code>-bestand</strong> (geen losse <code>.ino</code> of <code>secrets.h</code>, want GitHub Pages kan geen C++ compileren). Exporteer 1× een <code>.uf2</code> in Arduino IDE (<em>Schets &gt; Gecompileerd binair bestand exporteren</em>); daarna schrijf je dat <code>.uf2</code> hier direct naar <code>RPI-RP2</code>.
+                      </p>
+                      <input
+                        ref={uf2InputRef}
+                        type="file"
+                        accept=".uf2"
+                        onChange={handleUf2FileSelected}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uf2FlashBusy}
+                        onClick={() => uf2InputRef.current?.click()}
+                        className="w-full py-2 px-3 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-amber-200 border border-amber-500/35 transition flex items-center justify-center gap-2"
+                      >
+                        <Upload className="w-4 h-4" />
+                        <span>{uf2FlashBusy ? 'Schrijven naar RPI-RP2...' : 'Kies .uf2 & schrijf naar RPI-RP2 schijf'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Status and logs */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-2">

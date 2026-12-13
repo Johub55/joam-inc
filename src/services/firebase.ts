@@ -567,7 +567,7 @@ export const DEFAULT_TERMINAL_KEY_ACTIONS: {
   keyActionA: 'cancel',
   keyActionB: 'balance_check',
   keyActionC: 'clear',
-  keyActionD: 'receipt',
+  keyActionD: 'beep',
   keyActionStar: 'clear',
   keyActionHash: 'none',
 };

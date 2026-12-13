@@ -164,7 +164,7 @@ export const PICO_W_V4_SKETCH_CODE = `/*
 #define BUZZER_PIN  14
 #define PN532_I2C_ADDR 0x24
 
-#define FIRMWARE_VERSION "4.0.0"
+#define FIRMWARE_VERSION "4.0.1"
 #define HW_TYPE "v1_picow"
 #define MAX_WIFI_SLOTS 4
 
@@ -297,7 +297,7 @@ bool localBacklightState = true;
 String cfgKeyActionA = "cancel";
 String cfgKeyActionB = "balance_check";
 String cfgKeyActionC = "clear";
-String cfgKeyActionD = "receipt";
+String cfgKeyActionD = "beep";
 String cfgKeyActionStar = "clear";
 String cfgKeyActionHash = "none";
 
@@ -593,6 +593,7 @@ void saveAllSecrets() {
       }
       doc["firestoreDocBase"] = activeFirestoreDocBase;
       doc["firebaseApiKey"] = activeFirestoreApiKey;
+      doc["userSaved"] = true;
       serializeJsonPretty(doc, f);
       f.close();
     }
@@ -631,19 +632,31 @@ void loadWifiConfig() {
     if (f) {
       JsonDocument doc;
       if (!deserializeJson(doc, f)) {
+        bool fsUserSaved = doc["userSaved"] | false;
         String fsTid = sanitizeTerminalId(doc["terminalId"] | "");
         String fsSrv = doc["serverUrl"] | "";
         String fsTok = doc["deviceToken"] | "";
         String fsBase = doc["firestoreDocBase"] | "";
         String fsKey = doc["firebaseApiKey"] | "";
-        if (fsTid.length() > 0 && activeTerminalId.length() == 0) activeTerminalId = fsTid;
-        if (fsSrv.length() > 0 && activeServerUrl.length() == 0) activeServerUrl = fsSrv;
-        if (fsTok.length() > 0 && activeDeviceToken.length() == 0) activeDeviceToken = fsTok;
-        if (fsBase.length() > 0 && activeFirestoreDocBase.length() == 0) activeFirestoreDocBase = fsBase;
-        if (fsKey.length() > 0 && activeFirestoreApiKey.length() == 0) activeFirestoreApiKey = fsKey;
+        if (fsUserSaved) {
+          if (fsTid.length() > 0) activeTerminalId = fsTid;
+          activeServerUrl = fsSrv;
+          activeDeviceToken = fsTok;
+          activeFirestoreDocBase = fsBase;
+          activeFirestoreApiKey = fsKey;
+        } else {
+          if (fsTid.length() > 0 && activeTerminalId.length() == 0) activeTerminalId = fsTid;
+          if (fsSrv.length() > 0 && activeServerUrl.length() == 0) activeServerUrl = fsSrv;
+          if (fsTok.length() > 0 && activeDeviceToken.length() == 0) activeDeviceToken = fsTok;
+          if (fsBase.length() > 0 && activeFirestoreDocBase.length() == 0) activeFirestoreDocBase = fsBase;
+          if (fsKey.length() > 0 && activeFirestoreApiKey.length() == 0) activeFirestoreApiKey = fsKey;
+        }
 
         if (doc["wifiList"].is<JsonArray>()) {
           JsonArray arr = doc["wifiList"].as<JsonArray>();
+          if (fsUserSaved) {
+            for (int i = 0; i < MAX_WIFI_SLOTS; i++) memset(&wifiSlots[i], 0, sizeof(WifiSlot));
+          }
           int idx = 0;
           for (JsonObject item : arr) {
             if (idx >= MAX_WIFI_SLOTS) break;
@@ -656,7 +669,7 @@ void loadWifiConfig() {
           String fsSsid = doc["ssid"] | "";
           String fsPass = doc["password"] | "";
           fsSsid.trim();
-          if (fsSsid.length() > 0 && strlen(wifiSlots[0].ssid) == 0) {
+          if (fsSsid.length() > 0 && (fsUserSaved || strlen(wifiSlots[0].ssid) == 0)) {
             setWifiSlot(0, fsSsid, fsPass);
           }
         }
@@ -987,7 +1000,9 @@ void handleSerialCommands() {
       } else if (cmd == "CLEAR_WIFI") {
         for (int i = 0; i < MAX_WIFI_SLOTS; i++) memset(&wifiSlots[i], 0, sizeof(WifiSlot));
         activeTerminalId = ""; activeServerUrl = ""; activeDeviceToken = "";
-        saveAllSecrets();
+        activeFirestoreDocBase = ""; activeFirestoreApiKey = "";
+        if (littleFsReady && LittleFS.exists("/secrets.json")) LittleFS.remove("/secrets.json");
+        EEPROM.write(0, 0); EEPROM.commit();
         Serial.println("SECRETS_CLEARED");
       } else if (cmd.startsWith("SET_SERVER:")) {
         // SET_SERVER:url|token|termId
@@ -1002,8 +1017,44 @@ void handleSerialCommands() {
           Serial.println("SERVER_SAVED:" + activeTerminalId);
           setIdleScreen();
         }
+      } else if (cmd.startsWith("SET_CONFIG:")) {
+        String jsonStr = cmd.substring(11);
+        JsonDocument doc;
+        if (!deserializeJson(doc, jsonStr)) {
+          String tid = sanitizeTerminalId(doc["terminalId"] | "");
+          if (tid.length() > 0) activeTerminalId = tid;
+          if (!doc["serverUrl"].isNull()) activeServerUrl = String(doc["serverUrl"] | "");
+          if (!doc["deviceToken"].isNull()) activeDeviceToken = String(doc["deviceToken"] | "");
+          if (!doc["firestoreDocBase"].isNull()) activeFirestoreDocBase = String(doc["firestoreDocBase"] | "");
+          if (!doc["firebaseApiKey"].isNull()) activeFirestoreApiKey = String(doc["firebaseApiKey"] | "");
+          activeServerUrl.trim();
+          while (activeServerUrl.endsWith("/")) activeServerUrl.remove(activeServerUrl.length() - 1);
+          activeDeviceToken.trim();
+          activeFirestoreDocBase.trim();
+          while (activeFirestoreDocBase.endsWith("/")) activeFirestoreDocBase.remove(activeFirestoreDocBase.length() - 1);
+          activeFirestoreApiKey.trim();
+
+          if (doc["wifiList"].is<JsonArray>()) {
+            for (int i = 0; i < MAX_WIFI_SLOTS; i++) memset(&wifiSlots[i], 0, sizeof(WifiSlot));
+            int idx = 0;
+            for (JsonObject item : doc["wifiList"].as<JsonArray>()) {
+              if (idx >= MAX_WIFI_SLOTS) break;
+              String s = item["ssid"] | "";
+              String p = item["password"] | "";
+              s.trim();
+              if (s.length() > 0) setWifiSlot(idx++, s, p);
+            }
+          }
+          saveAllSecrets();
+          Serial.println("CONFIG_SAVED:" + activeTerminalId);
+          lcdShow("USB Config OK!", activeTerminalId.length() ? activeTerminalId : String("Herstarten..."));
+          delay(450);
+          rp2040.reboot();
+        } else {
+          Serial.println("ERR:CONFIG_JSON");
+        }
       }
-    } else if (serialRxBuffer.length() < 240) {
+    } else if (serialRxBuffer.length() < 1024) {
       serialRxBuffer += ch;
     }
   }
@@ -1521,7 +1572,26 @@ bool patchPaymentSubmitted(const String& uid, const String& pin) {
 
 bool patchBalieBel() {
   if (isServerRelayMode()) return sendTerminalEvent("BELL", "", "", "", "Balie Bel", true, "");
-  return false;
+  if (activeTerminalId.length() == 0 || WiFi.status() != WL_CONNECTED) return false;
+  JsonDocument doc;
+  JsonObject fields = doc["fields"].to<JsonObject>();
+  String nowIso = hasServerEpoch ? formatIsoUtc(getCurrentUtcEpoch()) : ("pico-" + String(millis()));
+  String bId = hasServerEpoch
+    ? ("bell_" + String((unsigned long)getCurrentUtcEpoch()) + "_" + String(millis() % 1000UL))
+    : ("bell_" + String(millis()));
+  fields["bellActive"]["booleanValue"] = true;
+  fields["bellId"]["stringValue"] = bId;
+  fields["bellAt"]["stringValue"] = nowIso;
+  fields["updatedAt"]["stringValue"] = nowIso;
+  String mask = "&updateMask.fieldPaths=bellActive&updateMask.fieldPaths=bellId&updateMask.fieldPaths=bellAt&updateMask.fieldPaths=updatedAt";
+  if (hasServerEpoch) {
+    fields["picoLastSeen"]["stringValue"] = nowIso;
+    fields["picoFw"]["stringValue"] = String(FIRMWARE_VERSION);
+    fields["picoIp"]["stringValue"] = WiFi.localIP().toString();
+    fields["picoNfcReady"]["booleanValue"] = nfcReady;
+    mask += "&updateMask.fieldPaths=picoLastSeen&updateMask.fieldPaths=picoFw&updateMask.fieldPaths=picoIp&updateMask.fieldPaths=picoNfcReady";
+  }
+  return patchFirestore(mask, doc);
 }
 
 void annuleerDirect() {
@@ -1687,7 +1757,7 @@ void applyConfigFromRelayJson(JsonObject c) {
   cfgKeyActionA = c["keyActionA"] | "cancel";
   cfgKeyActionB = c["keyActionB"] | "balance_check";
   cfgKeyActionC = c["keyActionC"] | "clear";
-  cfgKeyActionD = c["keyActionD"] | "receipt";
+  cfgKeyActionD = c["keyActionD"] | "beep";
   cfgKeyActionStar = c["keyActionStar"] | "clear";
   cfgKeyActionHash = c["keyActionHash"] | "none";
 
@@ -1742,13 +1812,159 @@ void applyConfigFromRelayJson(JsonObject c) {
 }
 
 void applyCustomizationFromFields(JsonObject fields) {
-  // Alleen voor optionele handmatige Firestore fallback
-  String nextC1 = fields["customLine1"]["stringValue"] | "";
-  String nextC2 = fields["customLine2"]["stringValue"] | "";
-  if (nextC1 != cfgCustomLine1 || nextC2 != cfgCustomLine2) {
-    cfgCustomLine1 = nextC1.substring(0, 16); cfgCustomLine2 = nextC2.substring(0, 16);
-    if (currentState == STATE_IDLE) setIdleScreen();
+  String nextCustom1 = fields["customLine1"]["stringValue"] | "";
+  String nextCustom2 = fields["customLine2"]["stringValue"] | "";
+  bool nextNfc = fields["nfcEnabled"]["booleanValue"].is<bool>() ? fields["nfcEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextKeypad = fields["keypadEnabled"]["booleanValue"].is<bool>() ? fields["keypadEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextScreen = fields["screenEnabled"]["booleanValue"].is<bool>() ? fields["screenEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextDisplayText = fields["displayTextEnabled"]["booleanValue"].is<bool>() ? fields["displayTextEnabled"]["booleanValue"].as<bool>() : true;
+  bool nextBacklight = fields["backlightEnabled"]["booleanValue"].is<bool>() ? fields["backlightEnabled"]["booleanValue"].as<bool>() : true;
+
+  String nextA = fields["keyActionA"]["stringValue"] | "cancel";
+  String nextB = fields["keyActionB"]["stringValue"] | "balance_check";
+  String nextC = fields["keyActionC"]["stringValue"] | "clear";
+  String nextD = fields["keyActionD"]["stringValue"] | "beep";
+  String nextStar = fields["keyActionStar"]["stringValue"] | "clear";
+  String nextHash = fields["keyActionHash"]["stringValue"] | "none";
+
+  JsonObject skaFields = fields["statusKeyActions"]["mapValue"]["fields"];
+  JsonObject scanKeys = skaFields["scan"]["mapValue"]["fields"];
+  JsonObject pinKeys = skaFields["pin"]["mapValue"]["fields"];
+  cfgScanKeyA = scanKeys["A"]["stringValue"] | "cancel";
+  cfgScanKeyB = scanKeys["B"]["stringValue"] | "none";
+  cfgScanKeyC = scanKeys["C"]["stringValue"] | "none";
+  cfgScanKeyD = scanKeys["D"]["stringValue"] | "none";
+  cfgPinKeyA = pinKeys["A"]["stringValue"] | "cancel";
+  cfgPinKeyB = pinKeys["B"]["stringValue"] | "none";
+  cfgPinKeyC = pinKeys["C"]["stringValue"] | "clear";
+  cfgPinKeyD = pinKeys["D"]["stringValue"] | "confirm";
+
+  JsonObject stFields = fields["statusTexts"]["mapValue"]["fields"];
+  String nextIdle1 = stFields["idle"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  String nextIdle2 = stFields["idle"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextPayCard1 = stFields["payCard"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextPayCard2 = stFields["payCard"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextPayPin1 = stFields["payPin"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextPayPin2 = stFields["payPin"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextLink1 = stFields["link"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextLink2 = stFields["link"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextCheck1 = stFields["check"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextCheck2 = stFields["check"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextApproved1 = stFields["approved"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextApproved2 = stFields["approved"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextDeclined1 = stFields["declined"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextDeclined2 = stFields["declined"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+
+  String nextTemp1 = fields["tempLine1"]["stringValue"] | "";
+  String nextTemp2 = fields["tempLine2"]["stringValue"] | "";
+  String nextTempId = fields["tempMsgId"]["stringValue"] | "";
+  unsigned long nextTempDur = 0;
+  if (fields["tempDurationSec"]["integerValue"].is<const char*>()) {
+    long dVal = atol(fields["tempDurationSec"]["integerValue"].as<const char*>());
+    if (dVal > 0) nextTempDur = (unsigned long)dVal;
+  } else if (fields["tempDurationSec"]["doubleValue"].is<double>()) {
+    double dVal = fields["tempDurationSec"]["doubleValue"].as<double>();
+    if (dVal > 0) nextTempDur = (unsigned long)dVal;
   }
+
+  String nextBellReplyId = fields["bellReplyId"]["stringValue"] | "";
+  String nextBellReply1 = fields["bellReplyLine1"]["stringValue"] | "";
+  String nextBellReply2 = fields["bellReplyLine2"]["stringValue"] | "";
+  unsigned long nextBellReplyDur = 8;
+  if (fields["bellReplyDurationSec"]["integerValue"].is<const char*>()) {
+    long dVal = atol(fields["bellReplyDurationSec"]["integerValue"].as<const char*>());
+    if (dVal >= 0) nextBellReplyDur = (unsigned long)dVal;
+  } else if (fields["bellReplyDurationSec"]["doubleValue"].is<double>()) {
+    double dVal = fields["bellReplyDurationSec"]["doubleValue"].as<double>();
+    if (dVal >= 0) nextBellReplyDur = (unsigned long)dVal;
+  }
+
+  bool idleNeedsRedraw = (
+    nextCustom1 != cfgCustomLine1 ||
+    nextCustom2 != cfgCustomLine2 ||
+    nextIdle1 != cfgTextIdle1 ||
+    nextIdle2 != cfgTextIdle2
+  );
+
+  cfgCustomLine1 = nextCustom1.substring(0, 16);
+  cfgCustomLine2 = nextCustom2.substring(0, 16);
+  cfgTextIdle1 = nextIdle1.substring(0, 16);
+  cfgTextIdle2 = nextIdle2.substring(0, 16);
+  cfgNfcEnabled = nextNfc;
+  cfgKeypadEnabled = nextKeypad;
+
+  if (!hasAppliedInitialDisplayPower || nextScreen != cfgScreenEnabled || nextDisplayText != cfgDisplayTextEnabled || nextBacklight != cfgBacklightEnabled) {
+    hasAppliedInitialDisplayPower = true;
+    cfgScreenEnabled = nextScreen;
+    cfgDisplayTextEnabled = nextDisplayText;
+    cfgBacklightEnabled = nextBacklight;
+    localScreenState = nextScreen;
+    localDisplayTextState = nextDisplayText;
+    localBacklightState = nextBacklight;
+    applyScreenPowerState();
+  }
+
+  cfgKeyActionA = nextA;
+  cfgKeyActionB = nextB;
+  cfgKeyActionC = nextC;
+  cfgKeyActionD = nextD;
+  cfgKeyActionStar = nextStar;
+  cfgKeyActionHash = nextHash;
+
+  if (nextTempId.length() == 0) {
+    if (tempMsgActive || cfgTempMsgId.length() > 0) {
+      tempMsgActive = false; cfgTempMsgId = ""; dismissedTempMsgId = "";
+      cfgTempLine1 = ""; cfgTempLine2 = ""; cfgTempDurationSec = 0;
+      idleNeedsRedraw = true;
+    }
+  } else if (nextTempId != cfgTempMsgId && nextTempId != dismissedTempMsgId) {
+    bool expiredAlready = false;
+    if (nextTempDur > 0 && nextTempId.startsWith("tm_") && hasServerEpoch) {
+      int64_t msgEpochSec = atoll(nextTempId.substring(3).c_str()) / 1000LL;
+      int64_t nowSec = getCurrentUtcEpoch();
+      if (msgEpochSec > 1700000000LL && nowSec > msgEpochSec + (int64_t)nextTempDur + 5LL) expiredAlready = true;
+    }
+    cfgTempMsgId = nextTempId;
+    cfgTempLine1 = nextTemp1.substring(0, 16);
+    cfgTempLine2 = nextTemp2.substring(0, 16);
+    cfgTempDurationSec = nextTempDur;
+    if (expiredAlready) {
+      tempMsgActive = false; dismissedTempMsgId = nextTempId;
+    } else if (cfgTempLine1.length() > 0 || cfgTempLine2.length() > 0) {
+      tempMsgActive = true; tempMsgStartedMs = millis(); idleNeedsRedraw = true; beepAsync(2200, 50);
+    }
+  } else if (tempMsgActive && (nextTemp1 != cfgTempLine1 || nextTemp2 != cfgTempLine2)) {
+    cfgTempLine1 = nextTemp1.substring(0, 16); cfgTempLine2 = nextTemp2.substring(0, 16); idleNeedsRedraw = true;
+  }
+
+  if (nextBellReplyId.length() == 0) {
+    if (bellReplyActive || cfgBellReplyId.length() > 0) {
+      bellReplyActive = false; cfgBellReplyId = ""; dismissedBellReplyId = "";
+      cfgBellReplyLine1 = ""; cfgBellReplyLine2 = ""; cfgBellReplyDurationSec = 0;
+      idleNeedsRedraw = true;
+    }
+  } else if (nextBellReplyId != cfgBellReplyId && nextBellReplyId != dismissedBellReplyId) {
+    bool expiredAlready = false;
+    if (nextBellReplyDur > 0 && nextBellReplyId.startsWith("br_") && hasServerEpoch) {
+      int64_t msgEpochSec = atoll(nextBellReplyId.substring(3).c_str()) / 1000LL;
+      int64_t nowSec = getCurrentUtcEpoch();
+      if (msgEpochSec > 1700000000LL && nowSec > msgEpochSec + (int64_t)nextBellReplyDur + 5LL) expiredAlready = true;
+    }
+    cfgBellReplyId = nextBellReplyId;
+    cfgBellReplyLine1 = nextBellReply1.substring(0, 16);
+    cfgBellReplyLine2 = nextBellReply2.substring(0, 16);
+    cfgBellReplyDurationSec = nextBellReplyDur;
+    if (expiredAlready) {
+      bellReplyActive = false; dismissedBellReplyId = nextBellReplyId;
+    } else if (cfgBellReplyLine1.length() > 0 || cfgBellReplyLine2.length() > 0) {
+      bellReplyActive = true; bellReplyStartedMs = millis(); idleNeedsRedraw = true;
+      beep(2400, 70); delay(40); beep(3000, 100);
+    }
+  } else if (bellReplyActive && (nextBellReply1 != cfgBellReplyLine1 || nextBellReply2 != cfgBellReplyLine2)) {
+    cfgBellReplyLine1 = nextBellReply1.substring(0, 16); cfgBellReplyLine2 = nextBellReply2.substring(0, 16); idleNeedsRedraw = true;
+  }
+
+  if (idleNeedsRedraw && currentState == STATE_IDLE) setIdleScreen();
 }
 
 void handleIncomingTerminalState(const String& status, const String& username, double amt, const String& ordNo, const String& reason) {
@@ -2109,7 +2325,7 @@ export const ESP32_CYD_V2_SKETCH_CODE = `/*
   #define SECRET_FIRESTORE_API_KEY ""
 #endif
 
-#define FIRMWARE_VERSION "4.0.0"
+#define FIRMWARE_VERSION "4.0.1"
 #define HW_TYPE "v2_esp32_cyd"
 #define MAX_WIFI_SLOTS 4
 
@@ -2218,7 +2434,7 @@ bool cfgBacklightEnabled = true;
 String cfgKeyActionA = "cancel";
 String cfgKeyActionB = "balance_check";
 String cfgKeyActionC = "clear";
-String cfgKeyActionD = "receipt";
+String cfgKeyActionD = "beep";
 String cfgKeyActionStar = "clear";
 String cfgKeyActionHash = "none";
 
@@ -2349,9 +2565,14 @@ void loadNvsSecrets() {
   while (activeFirestoreDocBase.endsWith("/")) activeFirestoreDocBase.remove(activeFirestoreDocBase.length() - 1);
   activeFirestoreApiKey.trim();
 
-  // Compile-time secrets voorrang geven als een nieuw secrets.h is geflasht
-  if (String(SECRET_FIRESTORE_DOC_BASE).length() > 0 && activeFirestoreDocBase.length() == 0) activeFirestoreDocBase = String(SECRET_FIRESTORE_DOC_BASE);
-  if (String(SECRET_FIRESTORE_API_KEY).length() > 0 && activeFirestoreApiKey.length() == 0) activeFirestoreApiKey = String(SECRET_FIRESTORE_API_KEY);
+  bool userSaved = prefs.getBool("userSaved", false);
+  if (!userSaved) {
+    if (String(SECRET_TERMINAL_ID).length() > 0) activeTerminalId = sanitizeTerminalId(String(SECRET_TERMINAL_ID));
+    if (String(SECRET_SERVER_URL).length() > 0) activeServerUrl = String(SECRET_SERVER_URL);
+    if (String(SECRET_DEVICE_TOKEN).length() > 0) activeDeviceToken = String(SECRET_DEVICE_TOKEN);
+    if (String(SECRET_FIRESTORE_DOC_BASE).length() > 0 && activeFirestoreDocBase.length() == 0) activeFirestoreDocBase = String(SECRET_FIRESTORE_DOC_BASE);
+    if (String(SECRET_FIRESTORE_API_KEY).length() > 0 && activeFirestoreApiKey.length() == 0) activeFirestoreApiKey = String(SECRET_FIRESTORE_API_KEY);
+  }
 
   const char* compSsids[4] = { SECRET_WIFI_1_SSID, SECRET_WIFI_2_SSID, SECRET_WIFI_3_SSID, SECRET_WIFI_4_SSID };
   const char* compPass[4]  = { SECRET_WIFI_1_PASS, SECRET_WIFI_2_PASS, SECRET_WIFI_3_PASS, SECRET_WIFI_4_PASS };
@@ -2373,6 +2594,7 @@ void saveNvsSecrets() {
   activeFirestoreApiKey.trim();
 
   prefs.begin("werkpay", false);
+  prefs.putBool("userSaved", true);
   prefs.putString("termId", activeTerminalId);
   prefs.putString("srvUrl", activeServerUrl);
   prefs.putString("devTok", activeDeviceToken);
@@ -2383,6 +2605,56 @@ void saveNvsSecrets() {
     prefs.putString(("wp" + String(i)).c_str(), wifiList[i].pass);
   }
   prefs.end();
+}
+
+void handleSerialCommands() {
+  while (Serial.available() > 0) {
+    char ch = (char)Serial.read();
+    if (ch == '\\r') continue;
+    if (ch == '\\n') {
+      String cmd = serialRxBuffer;
+      serialRxBuffer = "";
+      cmd.trim();
+      if (cmd == "PING") {
+        Serial.println("PONG:WERKPAY_V2:" + activeTerminalId + ":" + String(FIRMWARE_VERSION));
+      } else if (cmd == "CLEAR_WIFI") {
+        prefs.begin("werkpay", false); prefs.clear(); prefs.end();
+        Serial.println("SECRETS_CLEARED");
+        delay(300); ESP.restart();
+      } else if (cmd.startsWith("SET_CONFIG:")) {
+        String jsonStr = cmd.substring(11);
+        JsonDocument doc;
+        if (!deserializeJson(doc, jsonStr)) {
+          String tid = sanitizeTerminalId(doc["terminalId"] | "");
+          if (tid.length() > 0) activeTerminalId = tid;
+          if (!doc["serverUrl"].isNull()) activeServerUrl = String(doc["serverUrl"] | "");
+          if (!doc["deviceToken"].isNull()) activeDeviceToken = String(doc["deviceToken"] | "");
+          if (!doc["firestoreDocBase"].isNull()) activeFirestoreDocBase = String(doc["firestoreDocBase"] | "");
+          if (!doc["firebaseApiKey"].isNull()) activeFirestoreApiKey = String(doc["firebaseApiKey"] | "");
+          if (doc["wifiList"].is<JsonArray>()) {
+            for (int i = 0; i < MAX_WIFI_SLOTS; i++) { wifiList[i].ssid = ""; wifiList[i].pass = ""; }
+            int idx = 0;
+            for (JsonObject item : doc["wifiList"].as<JsonArray>()) {
+              if (idx >= MAX_WIFI_SLOTS) break;
+              String s = item["ssid"] | "";
+              String p = item["password"] | "";
+              s.trim();
+              if (s.length() > 0) { wifiList[idx].ssid = s; wifiList[idx].pass = p; idx++; }
+            }
+          }
+          saveNvsSecrets();
+          Serial.println("CONFIG_SAVED:" + activeTerminalId);
+          resultTitle = "USB Config OK!"; resultSubtitle = activeTerminalId; resultColor565 = COL_EMERALD;
+          currentState = STATE_SHOW_RESULT; drawPosScreen();
+          delay(450); ESP.restart();
+        } else {
+          Serial.println("ERR:CONFIG_JSON");
+        }
+      }
+    } else if (serialRxBuffer.length() < 1024) {
+      serialRxBuffer += ch;
+    }
+  }
 }
 
 String renderTpl(const String& tpl, const String& fallback) {
@@ -2460,7 +2732,9 @@ void drawPosScreen() {
     tft.drawString(l2, 160, 134, 2);
     tft.setTextColor(COL_MUTED, COL_CARD);
     tft.drawString("v" + String(FIRMWARE_VERSION) + "  |  " + ((WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("Offline")), 160, 174, 1);
-    drawFooterBar("[B] Saldo Check   [D] Bon   [A] Reset");
+    String bLbl = (cfgKeyActionB == "balance_check") ? "Saldo" : (cfgKeyActionB == "beep" ? "Bel" : (cfgKeyActionB == "receipt" ? "Bon" : "Actie"));
+    String dLbl = (cfgKeyActionD == "beep") ? "Bel" : (cfgKeyActionD == "receipt" ? "Bon" : (cfgKeyActionD == "balance_check" ? "Saldo" : "Actie"));
+    drawFooterBar("[B] " + bLbl + "   [D] " + dLbl + "   [A] Reset");
   } else if (currentState == STATE_WAITING_CARD || currentState == STATE_LINKING || currentState == STATE_CHECK_CARD) {
     String top = (currentState == STATE_CHECK_CARD) ? String("SALDO & COINS CHECK")
       : (currentState == STATE_LINKING ? (isLoginSession ? String("WERKPAY LOGIN") : ("KOPPEL: " + activeUsername))
@@ -2836,8 +3110,27 @@ bool patchFirestoreFallback(const String& statusStr, const String& uid, const St
   return httpRequestEx("PATCH", url, body, false, code, resp, 2400) && code >= 200 && code < 300;
 }
 
+bool patchFirestoreBell() {
+  String url = getFirestoreDocUrl();
+  if (url.length() == 0 || WiFi.status() != WL_CONNECTED) return false;
+  String mask = "&updateMask.fieldPaths=bellActive&updateMask.fieldPaths=bellId&updateMask.fieldPaths=bellAt&updateMask.fieldPaths=updatedAt";
+  url += (url.indexOf('?') >= 0 ? mask : ("?" + mask.substring(1)));
+  JsonDocument doc;
+  JsonObject f = doc["fields"].to<JsonObject>();
+  String bId = String("bell_") + String(millis());
+  String nowIso = String("cyd-") + String(millis());
+  f["bellActive"]["booleanValue"] = true;
+  f["bellId"]["stringValue"] = bId;
+  f["bellAt"]["stringValue"] = nowIso;
+  f["updatedAt"]["stringValue"] = nowIso;
+  String body; serializeJson(doc, body);
+  int code = 0; String resp;
+  return httpRequestEx("PATCH", url, body, false, code, resp, 2400) && code >= 200 && code < 300;
+}
+
 bool sendTerminalEvent(const String& evType, const String& statusStr, const String& uid, const String& pin, const String& reason, bool bellActive, const String& otaStatus) {
   if (!isServerRelayMode()) {
+    if (evType == "BELL" || bellActive) return patchFirestoreBell();
     return patchFirestoreFallback(statusStr.length() ? statusStr : evType, uid, pin, reason);
   }
   JsonDocument doc;
@@ -2947,7 +3240,14 @@ void pollServerRelay() {
     bool ns = c["screenEnabled"] | true; bool nb = c["backlightEnabled"] | true;
     if (ns != cfgScreenEnabled || nb != cfgBacklightEnabled) { cfgScreenEnabled = ns; cfgBacklightEnabled = nb; applyBacklight(); }
     cfgKeyActionA = c["keyActionA"] | "cancel"; cfgKeyActionB = c["keyActionB"] | "balance_check";
-    cfgKeyActionC = c["keyActionC"] | "clear";  cfgKeyActionD = c["keyActionD"] | "receipt";
+    cfgKeyActionC = c["keyActionC"] | "clear";  cfgKeyActionD = c["keyActionD"] | "beep";
+    cfgKeyActionStar = c["keyActionStar"] | "clear"; cfgKeyActionHash = c["keyActionHash"] | "none";
+    JsonObject ska = c["statusKeyActions"];
+    cfgScanKeyA = ska["scan"]["A"] | "cancel"; cfgScanKeyB = ska["scan"]["B"] | "none";
+    cfgScanKeyC = ska["scan"]["C"] | "none";   cfgScanKeyD = ska["scan"]["D"] | "none";
+    cfgPinKeyA = ska["pin"]["A"] | "cancel";   cfgPinKeyB = ska["pin"]["B"] | "none";
+    cfgPinKeyC = ska["pin"]["C"] | "clear";    cfgPinKeyD = ska["pin"]["D"] | "confirm";
+    if (currentState == STATE_IDLE) needRedraw = true;
     JsonObject st = c["statusTexts"];
     String i1 = st["idle"]["line1"] | ""; String i2 = st["idle"]["line2"] | "";
     if (i1 != cfgTextIdle1 || i2 != cfgTextIdle2) { cfgTextIdle1 = i1; cfgTextIdle2 = i2; if (currentState == STATE_IDLE) needRedraw = true; }
@@ -3007,6 +3307,61 @@ void pollFirestore() {
   String nc1 = fields["customLine1"]["stringValue"] | "";
   String nc2 = fields["customLine2"]["stringValue"] | "";
   if (nc1 != cfgCustomLine1 || nc2 != cfgCustomLine2) { cfgCustomLine1 = nc1; cfgCustomLine2 = nc2; if (currentState == STATE_IDLE) needRedraw = true; }
+
+  cfgNfcEnabled = fields["nfcEnabled"]["booleanValue"].is<bool>() ? fields["nfcEnabled"]["booleanValue"].as<bool>() : true;
+  cfgKeypadEnabled = fields["keypadEnabled"]["booleanValue"].is<bool>() ? fields["keypadEnabled"]["booleanValue"].as<bool>() : true;
+  bool ns = fields["screenEnabled"]["booleanValue"].is<bool>() ? fields["screenEnabled"]["booleanValue"].as<bool>() : true;
+  bool nb = fields["backlightEnabled"]["booleanValue"].is<bool>() ? fields["backlightEnabled"]["booleanValue"].as<bool>() : true;
+  if (ns != cfgScreenEnabled || nb != cfgBacklightEnabled) { cfgScreenEnabled = ns; cfgBacklightEnabled = nb; applyBacklight(); }
+
+  String nextA = fields["keyActionA"]["stringValue"] | "cancel";
+  String nextB = fields["keyActionB"]["stringValue"] | "balance_check";
+  String nextC = fields["keyActionC"]["stringValue"] | "clear";
+  String nextD = fields["keyActionD"]["stringValue"] | "beep";
+  String nextStar = fields["keyActionStar"]["stringValue"] | "clear";
+  String nextHash = fields["keyActionHash"]["stringValue"] | "none";
+  if (nextA != cfgKeyActionA || nextB != cfgKeyActionB || nextC != cfgKeyActionC || nextD != cfgKeyActionD || nextStar != cfgKeyActionStar || nextHash != cfgKeyActionHash) {
+    cfgKeyActionA = nextA; cfgKeyActionB = nextB; cfgKeyActionC = nextC; cfgKeyActionD = nextD; cfgKeyActionStar = nextStar; cfgKeyActionHash = nextHash;
+    if (currentState == STATE_IDLE) needRedraw = true;
+  }
+
+  JsonObject skaFields = fields["statusKeyActions"]["mapValue"]["fields"];
+  JsonObject scanKeys = skaFields["scan"]["mapValue"]["fields"];
+  JsonObject pinKeys = skaFields["pin"]["mapValue"]["fields"];
+  cfgScanKeyA = scanKeys["A"]["stringValue"] | "cancel"; cfgScanKeyB = scanKeys["B"]["stringValue"] | "none";
+  cfgScanKeyC = scanKeys["C"]["stringValue"] | "none";   cfgScanKeyD = scanKeys["D"]["stringValue"] | "none";
+  cfgPinKeyA = pinKeys["A"]["stringValue"] | "cancel";   cfgPinKeyB = pinKeys["B"]["stringValue"] | "none";
+  cfgPinKeyC = pinKeys["C"]["stringValue"] | "clear";    cfgPinKeyD = pinKeys["D"]["stringValue"] | "confirm";
+
+  JsonObject stFields = fields["statusTexts"]["mapValue"]["fields"];
+  String i1 = stFields["idle"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  String i2 = stFields["idle"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  if (i1 != cfgTextIdle1 || i2 != cfgTextIdle2) { cfgTextIdle1 = i1; cfgTextIdle2 = i2; if (currentState == STATE_IDLE) needRedraw = true; }
+  cfgTextApproved1 = stFields["approved"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextApproved2 = stFields["approved"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+  cfgTextDeclined1 = stFields["declined"]["mapValue"]["fields"]["line1"]["stringValue"] | "";
+  cfgTextDeclined2 = stFields["declined"]["mapValue"]["fields"]["line2"]["stringValue"] | "";
+
+  String nextTempId = fields["tempMsgId"]["stringValue"] | "";
+  unsigned long nextTempDur = 0;
+  if (fields["tempDurationSec"]["integerValue"].is<const char*>()) nextTempDur = (unsigned long)max(0L, atol(fields["tempDurationSec"]["integerValue"].as<const char*>()));
+  if (nextTempId.length() > 0 && nextTempId != cfgTempMsgId && nextTempId != dismissedTempMsgId) {
+    cfgTempMsgId = nextTempId;
+    cfgTempLine1 = fields["tempLine1"]["stringValue"] | "";
+    cfgTempLine2 = fields["tempLine2"]["stringValue"] | "";
+    cfgTempDurationSec = nextTempDur; tempMsgActive = true; tempMsgStartedMs = millis(); needRedraw = true; beepAsync(2200, 50);
+  } else if (nextTempId.length() == 0 && tempMsgActive) { tempMsgActive = false; cfgTempMsgId = ""; needRedraw = true; }
+
+  String nextBellId = fields["bellReplyId"]["stringValue"] | "";
+  unsigned long nextBellDur = 8;
+  if (fields["bellReplyDurationSec"]["integerValue"].is<const char*>()) nextBellDur = (unsigned long)max(0L, atol(fields["bellReplyDurationSec"]["integerValue"].as<const char*>()));
+  if (nextBellId.length() > 0 && nextBellId != cfgBellReplyId && nextBellId != dismissedBellReplyId) {
+    cfgBellReplyId = nextBellId;
+    cfgBellReplyLine1 = fields["bellReplyLine1"]["stringValue"] | "";
+    cfgBellReplyLine2 = fields["bellReplyLine2"]["stringValue"] | "";
+    cfgBellReplyDurationSec = nextBellDur; bellReplyActive = true; bellReplyStartedMs = millis(); needRedraw = true;
+    beep(2400, 70); delay(40); beep(3000, 100);
+  } else if (nextBellId.length() == 0 && bellReplyActive) { bellReplyActive = false; cfgBellReplyId = ""; needRedraw = true; }
 
   String status = fields["status"]["stringValue"] | "IDLE";
   String username = fields["username"]["stringValue"] | "";
@@ -3169,6 +3524,7 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   updateBuzzer();
+  handleSerialCommands();
   if (apPortalActive) dnsServer.processNextRequest();
   if (webServerStarted) setupPortalServer.handleClient();
 
@@ -3181,27 +3537,90 @@ void loop() {
 
   char key = scanKeypad();
   if (key != 0) {
-    if (key == 'A' && currentState != STATE_IDLE && currentState != STATE_SHOW_RESULT) {
+    String mapped = "none";
+    if (currentState == STATE_WAITING_PIN) {
+      if (key == 'A') mapped = cfgPinKeyA;
+      else if (key == 'B') mapped = cfgPinKeyB;
+      else if (key == 'C') mapped = cfgPinKeyC;
+      else if (key == 'D') mapped = cfgPinKeyD;
+    } else if (currentState == STATE_WAITING_CARD || currentState == STATE_LINKING || currentState == STATE_CHECK_CARD) {
+      if (key == 'A') mapped = cfgScanKeyA;
+      else if (key == 'B') mapped = cfgScanKeyB;
+      else if (key == 'C') mapped = cfgScanKeyC;
+      else if (key == 'D') mapped = cfgScanKeyD;
+    } else {
+      if (key == 'A') mapped = cfgKeyActionA;
+      else if (key == 'B') mapped = cfgKeyActionB;
+      else if (key == 'C') mapped = cfgKeyActionC;
+      else if (key == 'D') mapped = cfgKeyActionD;
+      else if (key == '*') mapped = cfgKeyActionStar;
+      else if (key == '#') mapped = cfgKeyActionHash;
+    }
+
+    if (mapped == "backlight") {
+      cfgBacklightEnabled = !cfgBacklightEnabled; applyBacklight(); beepAsync(2100, 40); return;
+    }
+    if (mapped == "cancel" && currentState != STATE_IDLE && currentState != STATE_SHOW_RESULT) {
       nfcPhase = NFC_IDLE; beep(800, 120);
       sendTerminalEvent("IDLE", "IDLE", "", "", "Geannuleerd op v2", false, "");
       currentState = STATE_IDLE; drawPosScreen(); return;
     }
-    if (currentState == STATE_IDLE) {
-      if (key == 'B') { currentState = STATE_CHECK_CARD; stateTimer = now; beep(2200, 75); drawPosScreen(); return; }
-      if (key == 'D') {
+    if (mapped == "beep") {
+      beep(2400, 80); delay(40); beep(2800, 110);
+      bool sentBell = sendTerminalEvent("BELL", "", "", "", "Balie Bel", true, "");
+      if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+        resultTitle = "Balie Bel!";
+        resultSubtitle = sentBell ? String("Hulp onderweg...") : String("Signaal actief");
+        resultColor565 = accentColor565; currentState = STATE_SHOW_RESULT; stateTimer = now; resultDurationMs = 2200; drawPosScreen();
+      }
+      return;
+    }
+    if (mapped == "clear") {
+      if (currentState == STATE_WAITING_PIN && enteredPin.length() > 0) {
+        enteredPin.remove(enteredPin.length() - 1); beepAsync(1500, 40); drawPosScreen(); return;
+      }
+      if (currentState == STATE_IDLE && (bellReplyActive || tempMsgActive)) {
+        bellReplyActive = false; tempMsgActive = false; dismissedBellReplyId = cfgBellReplyId; dismissedTempMsgId = cfgTempMsgId;
+        beepAsync(1600, 40); drawPosScreen(); return;
+      }
+    }
+    if (mapped == "confirm" && currentState == STATE_WAITING_PIN) {
+      if (enteredPin.length() >= 4) {
+        beep(2800, 110); currentState = STATE_WAITING_RESULT; stateTimer = now; drawPosScreen();
+        sendTerminalEvent("SUBMITTED", "SUBMITTED", scannedUid, enteredPin, "", false, "");
+      } else { beepAsync(600, 180); }
+      return;
+    }
+
+    if (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) {
+      if (mapped == "balance_check") { currentState = STATE_CHECK_CARD; stateTimer = now; beep(2200, 75); drawPosScreen(); return; }
+      if (mapped == "receipt") {
         resultTitle = betalingGeslaagd ? ("Bon: EUR " + lastReceiptAmount) : String("Geen recente bon");
         resultSubtitle = betalingGeslaagd ? String("Laatste transactie OK") : String("Nog niet afgerekend");
         resultColor565 = accentColor565; currentState = STATE_SHOW_RESULT; stateTimer = now; resultDurationMs = 2400; drawPosScreen(); return;
       }
-      if (key == '#') { startApPortal(); drawPosScreen(); return; }
+      if (mapped == "wifi_info") {
+        resultTitle = activeTerminalId + " v" + String(FIRMWARE_VERSION);
+        resultSubtitle = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("Offline");
+        resultColor565 = accentColor565; currentState = STATE_SHOW_RESULT; stateTimer = now; resultDurationMs = 3000; drawPosScreen(); return;
+      }
+      if (mapped == "custom_msg") {
+        resultTitle = renderTpl(cfgCustomLine1, "WerkPay POS");
+        resultSubtitle = renderTpl(cfgCustomLine2, "Klaar");
+        resultColor565 = accentColor565; currentState = STATE_SHOW_RESULT; stateTimer = now; resultDurationMs = 3000; drawPosScreen(); return;
+      }
+      if (key == '#' && mapped == "none") { startApPortal(); drawPosScreen(); return; }
     }
+
     if (currentState == STATE_WAITING_PIN) {
       stateTimer = now;
       if (key == '*' && enteredPin.length() > 0) { enteredPin.remove(enteredPin.length() - 1); beepAsync(1500, 40); drawPosScreen(); }
-      else if ((key == '#' || key == 'D') && enteredPin.length() >= 4) {
-        beep(2800, 110); currentState = STATE_WAITING_RESULT; stateTimer = now; drawPosScreen();
-        sendTerminalEvent("SUBMITTED", "SUBMITTED", scannedUid, enteredPin, "", false, "");
-        return;
+      else if (key == '#') {
+        if (enteredPin.length() >= 4) {
+          beep(2800, 110); currentState = STATE_WAITING_RESULT; stateTimer = now; drawPosScreen();
+          sendTerminalEvent("SUBMITTED", "SUBMITTED", scannedUid, enteredPin, "", false, "");
+          return;
+        } else { beepAsync(600, 180); }
       } else if (key >= '0' && key <= '9' && enteredPin.length() < 6) {
         enteredPin += key; beepAsync(2000, 35); drawPosScreen();
       }
