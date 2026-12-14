@@ -12,12 +12,16 @@ import {
   getCustomNewsItems, 
   REAL_NOS_FALLBACK_HEADLINES, 
   DEFAULT_TV_WIDGETS,
+  DEFAULT_TV_PERSONALIZATION,
   NewsTickerConfig, 
   NewsItem,
   TvWidgetKey,
   TvWidgetsConfig,
   TvViewMode,
-  TvClockStyle
+  TvClockStyle,
+  TvPersonalizationConfig,
+  TvScaleMode,
+  TvColorTheme
 } from '../../services/newsService';
 import { 
   Tv, 
@@ -238,6 +242,17 @@ export const PickupScreen: React.FC = () => {
       }
     };
   }, [isTvMode]);
+
+  useEffect(() => {
+    const handleRemoteTvMode = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (typeof detail?.tvMode === 'boolean') {
+        setIsTvMode(detail.tvMode);
+      }
+    };
+    window.addEventListener('wd_remote_tv_mode', handleRemoteTvMode);
+    return () => window.removeEventListener('wd_remote_tv_mode', handleRemoteTvMode);
+  }, []);
   const initialNewsCfg = React.useMemo(() => getNewsConfig(), []);
   const [tvView, setTvView] = useState<TvViewMode>(() =>
     embedOptions.hasExplicitViewParam ? embedOptions.initialView : (initialNewsCfg.tvView || 'split')
@@ -364,7 +379,16 @@ export const PickupScreen: React.FC = () => {
   }, [nosCategory, newsConfigState.isCustomAlertActive, newsConfigState.customAlertText, customNewsItems]);
 
   const [presetNameInput, setPresetNameInput] = useState<string>('');
-  const [savedPresets, setSavedPresets] = useState<Array<{ id: string; name: string; clockStyle: any; tvView: any; autoRotate: boolean; widgets: any; layoutRatio?: any }>>([
+  const [savedPresets, setSavedPresets] = useState<Array<{
+    id: string;
+    name: string;
+    clockStyle: any;
+    tvView: any;
+    autoRotate: boolean;
+    widgets: any;
+    layoutRatio?: any;
+    personalization?: Partial<TvPersonalizationConfig>;
+  }>>([
     {
       id: 'arcade_pixel',
       name: '👾 Arcade Pixel TV',
@@ -429,6 +453,11 @@ export const PickupScreen: React.FC = () => {
   const brandTagline = hasCustomBrand ? customBranding.tagline : (isKoekploeg ? 'Vers Bereid • Snelle Service' : 'Vers Bereid • Snelle Kassa & Keuken');
   const brandGradient = hasCustomBrand ? customBranding.headerGradient : (isKoekploeg ? 'from-amber-600 to-amber-400' : 'from-blue-700 to-blue-500');
 
+  const pers: TvPersonalizationConfig = {
+    ...DEFAULT_TV_PERSONALIZATION,
+    ...(newsConfigState.personalization || {}),
+  };
+
   // Real-time clock for fastfood TV screen
   useEffect(() => {
     const updateTime = () => {
@@ -453,7 +482,8 @@ export const PickupScreen: React.FC = () => {
             clockStyle: row.clock_style || 'pixel',
             tvView: row.view_mode || 'split',
             autoRotate: Boolean(row.auto_rotate),
-            widgets: typeof row.widgets === 'string' ? JSON.parse(row.widgets) : row.widgets || { prep: true, ready: true, menu: true, ticker: true }
+            widgets: typeof row.widgets === 'string' ? JSON.parse(row.widgets) : row.widgets || { prep: true, ready: true, menu: true, ticker: true },
+            personalization: row.personalization && typeof row.personalization === 'object' ? row.personalization : undefined,
           }));
           setSavedPresets(prev => {
             const existingIds = new Set(prev.map(p => p.id));
@@ -592,11 +622,25 @@ export const PickupScreen: React.FC = () => {
 
   const syncTvConfigUpdate = (updates: Partial<NewsTickerConfig>) => {
     const current = getNewsConfig();
-    saveNewsConfig({
+    const nextConfig: NewsTickerConfig = {
       ...current,
       ...updates,
       widgets: updates.widgets ? { ...current.widgets, ...updates.widgets } : current.widgets,
+      personalization: updates.personalization
+        ? { ...DEFAULT_TV_PERSONALIZATION, ...(current.personalization || {}), ...updates.personalization }
+        : current.personalization,
       lastUpdated: Date.now()
+    };
+    setNewsConfigState(nextConfig);
+    saveNewsConfig(nextConfig);
+  };
+
+  const handleUpdatePersonalization = (patch: Partial<TvPersonalizationConfig>) => {
+    syncTvConfigUpdate({
+      personalization: {
+        ...pers,
+        ...patch,
+      },
     });
   };
 
@@ -613,6 +657,7 @@ export const PickupScreen: React.FC = () => {
     autoRotate: boolean;
     layoutRatio?: 'split_50' | 'menu_focus' | 'pickup_focus';
     widgets: TvWidgetsConfig;
+    personalization?: Partial<TvPersonalizationConfig>;
   }) => {
     const nextWidgets: TvWidgetsConfig = {
       ...DEFAULT_TV_WIDGETS,
@@ -629,7 +674,10 @@ export const PickupScreen: React.FC = () => {
       tvView: preset.tvView,
       autoRotate: preset.autoRotate,
       layout: nextLayout,
-      widgets: nextWidgets
+      widgets: nextWidgets,
+      ...(preset.personalization
+        ? { personalization: { ...DEFAULT_TV_PERSONALIZATION, ...preset.personalization } }
+        : {})
     });
   };
 
@@ -649,7 +697,8 @@ export const PickupScreen: React.FC = () => {
       clockStyle,
       tvView,
       autoRotate,
-      widgets: activeWidgets
+      widgets: activeWidgets,
+      personalization: pers
     };
 
     setSavedPresets(prev => [newPreset, ...prev]);
@@ -667,6 +716,7 @@ export const PickupScreen: React.FC = () => {
         view_mode: String(newPreset.tvView).slice(0, 32),
         auto_rotate: Boolean(newPreset.autoRotate),
         widgets: newPreset.widgets,
+        personalization: pers,
         updated_at: new Date().toISOString()
       });
     } catch {
@@ -911,32 +961,198 @@ export const PickupScreen: React.FC = () => {
   if (isTvMode) {
     const isStopOrClosed = orderStopActive || pickupClosed;
 
+    const tvScaleMultiplier =
+      pers.tvScale === 'compact'
+        ? 0.88
+        : pers.tvScale === 'tv_large'
+        ? 1.24
+        : pers.tvScale === 'tv_xl'
+        ? 1.48
+        : 1;
+
+    const themePaletteMap: Record<
+      TvColorTheme,
+      {
+        rootBg: string;
+        headerBorder: string;
+        panelBg: string;
+        panelBorder: string;
+        accentText: string;
+        badgeBg: string;
+        glowShadow: string;
+        readyCard: string;
+        prepCard: string;
+        dealBox: string;
+        tickerHover: string;
+        radialColor: string;
+      }
+    > = {
+      midnight: {
+        rootBg: 'bg-slate-950',
+        headerBorder: 'border-slate-800/80',
+        panelBg: 'bg-slate-900/90',
+        panelBorder: 'border-slate-800',
+        accentText: 'text-cyan-300',
+        badgeBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+        glowShadow: 'shadow-[0_0_32px_rgba(34,211,238,0.18)]',
+        readyCard: 'from-emerald-950 to-slate-950 border-emerald-400/70',
+        prepCard: 'bg-slate-950 border-amber-500/40',
+        dealBox: 'from-amber-500/20 to-orange-500/20 border-amber-500/50 text-amber-200',
+        tickerHover: 'hover:border-rose-600/80',
+        radialColor: 'rgba(56,189,248,0.14)',
+      },
+      obsidian: {
+        rootBg: 'bg-neutral-950',
+        headerBorder: 'border-neutral-800',
+        panelBg: 'bg-neutral-900/95',
+        panelBorder: 'border-neutral-700/80',
+        accentText: 'text-white',
+        badgeBg: 'bg-white/15 text-white border-white/30',
+        glowShadow: 'shadow-[0_0_32px_rgba(255,255,255,0.12)]',
+        readyCard: 'from-emerald-950/90 to-neutral-950 border-emerald-400',
+        prepCard: 'bg-neutral-950 border-neutral-700',
+        dealBox: 'from-neutral-800 to-neutral-900 border-white/30 text-white',
+        tickerHover: 'hover:border-white/50',
+        radialColor: 'rgba(255,255,255,0.08)',
+      },
+      emerald: {
+        rootBg: 'bg-emerald-950',
+        headerBorder: 'border-emerald-800/70',
+        panelBg: 'bg-slate-950/85',
+        panelBorder: 'border-emerald-600/45',
+        accentText: 'text-emerald-300',
+        badgeBg: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50',
+        glowShadow: 'shadow-[0_0_36px_rgba(16,185,129,0.28)]',
+        readyCard: 'from-emerald-900 to-slate-950 border-emerald-300',
+        prepCard: 'bg-slate-950/90 border-emerald-500/40',
+        dealBox: 'from-emerald-600/25 to-teal-600/25 border-emerald-400/60 text-emerald-200',
+        tickerHover: 'hover:border-emerald-400',
+        radialColor: 'rgba(16,185,129,0.18)',
+      },
+      amber: {
+        rootBg: 'bg-stone-950',
+        headerBorder: 'border-amber-800/60',
+        panelBg: 'bg-stone-900/90',
+        panelBorder: 'border-amber-500/40',
+        accentText: 'text-amber-300',
+        badgeBg: 'bg-amber-500/25 text-amber-200 border-amber-400/50',
+        glowShadow: 'shadow-[0_0_36px_rgba(245,158,11,0.25)]',
+        readyCard: 'from-emerald-950 to-stone-950 border-emerald-400',
+        prepCard: 'bg-stone-950 border-amber-500/45',
+        dealBox: 'from-amber-500/30 to-yellow-500/20 border-amber-400 text-amber-200',
+        tickerHover: 'hover:border-amber-400',
+        radialColor: 'rgba(245,158,11,0.16)',
+      },
+      crimson: {
+        rootBg: 'bg-slate-950',
+        headerBorder: 'border-rose-900/70',
+        panelBg: 'bg-slate-900/90',
+        panelBorder: 'border-rose-500/40',
+        accentText: 'text-rose-300',
+        badgeBg: 'bg-rose-500/25 text-rose-200 border-rose-400/50',
+        glowShadow: 'shadow-[0_0_36px_rgba(244,63,94,0.25)]',
+        readyCard: 'from-emerald-950 to-slate-950 border-emerald-400',
+        prepCard: 'bg-slate-950 border-rose-500/40',
+        dealBox: 'from-rose-600/30 to-amber-500/20 border-rose-400 text-rose-100',
+        tickerHover: 'hover:border-rose-400',
+        radialColor: 'rgba(244,63,94,0.16)',
+      },
+      brand: {
+        rootBg: isKoekploeg ? 'bg-amber-950/95' : 'bg-slate-950',
+        headerBorder: isKoekploeg ? 'border-amber-500/40' : 'border-blue-500/40',
+        panelBg: 'bg-slate-900/90',
+        panelBorder: isKoekploeg ? 'border-amber-500/40' : 'border-blue-500/40',
+        accentText: isKoekploeg ? 'text-amber-300' : 'text-sky-300',
+        badgeBg: isKoekploeg
+          ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+          : 'bg-blue-500/20 text-blue-200 border-blue-400/50',
+        glowShadow: isKoekploeg
+          ? 'shadow-[0_0_36px_rgba(245,158,11,0.24)]'
+          : 'shadow-[0_0_36px_rgba(59,130,246,0.25)]',
+        readyCard: 'from-emerald-950 to-slate-950 border-emerald-400',
+        prepCard: isKoekploeg ? 'bg-slate-950 border-amber-500/45' : 'bg-slate-950 border-blue-500/45',
+        dealBox: isKoekploeg
+          ? 'from-amber-500/25 to-orange-500/20 border-amber-400 text-amber-200'
+          : 'from-blue-600/25 to-cyan-500/20 border-blue-400 text-sky-100',
+        tickerHover: isKoekploeg ? 'hover:border-amber-400' : 'hover:border-blue-400',
+        radialColor: isKoekploeg ? 'rgba(245,158,11,0.16)' : 'rgba(59,130,246,0.16)',
+      },
+    };
+    const activeTheme = themePaletteMap[pers.colorTheme] || themePaletteMap.midnight;
+
+    const renderBackgroundPattern = () => {
+      if (pers.backgroundStyle === 'minimal') return null;
+      if (pers.backgroundStyle === 'grid') {
+        return (
+          <div
+            className="absolute inset-0 pointer-events-none opacity-25"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(255,255,255,0.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.06) 1px, transparent 1px)',
+              backgroundSize: '44px 44px',
+            }}
+          />
+        );
+      }
+      if (pers.backgroundStyle === 'pixel_dots') {
+        return (
+          <div
+            className="absolute inset-0 pointer-events-none opacity-20"
+            style={{
+              backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.22) 1.5px, transparent 1.5px)',
+              backgroundSize: '18px 18px',
+            }}
+          />
+        );
+      }
+      return (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            backgroundImage: `radial-gradient(circle at 20% 15%, ${activeTheme.radialColor}, transparent 55%), radial-gradient(circle at 80% 85%, ${activeTheme.radialColor}, transparent 55%)`,
+          }}
+        />
+      );
+    };
+
+    const effectiveTvTitle = pers.customTitle.trim() || brandTitle;
+    const effectiveTvSubtitle =
+      pers.customSubtitle.trim() ||
+      (tvView === 'split' ? 'Vers bereid & Afhaalstatus' : tvView === 'pickup' ? 'Afhaalnummers' : 'Live Menukaart');
+    const readyNumberSizeClass =
+      pers.cardDensity === 'ultra_bold'
+        ? 'text-[length:calc(clamp(2.4rem,3.9vw,5.4rem)*var(--tv-k,1))]'
+        : pers.cardDensity === 'balanced'
+        ? 'text-[length:calc(clamp(1.6rem,2.4vw,3.3rem)*var(--tv-k,1))]'
+        : 'text-[length:calc(clamp(2.05rem,3.1vw,4.3rem)*var(--tv-k,1))]';
+
     // 1. TV BLOCKED / CLOSED SCREEN
     if (isStopOrClosed) {
       return (
         <div 
           id="werkdonalds-tv-blocked-root"
-          className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col p-4 sm:p-5 lg:p-6 select-none overflow-hidden animate-in fade-in duration-300"
+          style={{ '--tv-k': tvScaleMultiplier } as React.CSSProperties}
+          className={`fixed inset-0 z-50 ${activeTheme.rootBg} text-white flex flex-col p-[calc(clamp(0.85rem,1.25vw,1.85rem)*var(--tv-k,1))] select-none overflow-hidden animate-in fade-in duration-300`}
         >
+          {renderBackgroundPattern()}
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(239,68,68,0.12),transparent_70%)] pointer-events-none" />
           
           {/* Main content centered inside a flex-grow area */}
-          <div className="flex-1 flex flex-col items-center justify-center max-w-3xl mx-auto text-center space-y-8">
-            {/* Blinking alarm warning light */}
-            <div className="mx-auto w-20 h-20 rounded-full bg-rose-500/10 border-4 border-rose-500 text-rose-500 flex items-center justify-center text-3xl shadow-2xl animate-pulse ring-8 ring-rose-500/20">
-              {orderStopConfig?.icon || '⚠️'}
+          <div className="relative z-10 flex-1 flex flex-col items-center justify-center max-w-5xl mx-auto text-center space-y-8">
+            <div className="mx-auto w-24 h-24 rounded-full bg-rose-500/10 border-4 border-rose-500 text-rose-500 flex items-center justify-center text-4xl shadow-2xl animate-pulse ring-8 ring-rose-500/20">
+              {orderStopActive ? (orderStopConfig?.icon || '⚠️') : '🔴'}
             </div>
 
             <div className="space-y-4">
-              <span className="px-4 py-1.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs sm:text-sm font-black tracking-widest uppercase inline-block">
+              <span className="px-5 py-2 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[length:calc(clamp(0.8rem,1.1vw,1.4rem)*var(--tv-k,1))] font-black tracking-widest uppercase inline-block">
                 {orderStopActive ? '⚠️ Tijdelijke Bestelstop Actief' : '🔴 Afhaalbalie Gesloten'}
               </span>
               
-              <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight uppercase bg-gradient-to-r from-white via-slate-300 to-slate-500 bg-clip-text text-transparent">
+              <h1 className="text-[length:calc(clamp(2.1rem,4.5vw,5.2rem)*var(--tv-k,1))] leading-tight font-black tracking-tight uppercase bg-gradient-to-r from-white via-slate-200 to-slate-400 bg-clip-text text-transparent">
                 {orderStopActive ? (orderStopConfig?.title || "Tijdelijk Geen Bestellingen") : "Momenteel Gesloten"}
               </h1>
               
-              <p className="text-base sm:text-lg lg:text-xl text-slate-300 font-medium leading-relaxed max-w-2xl mx-auto">
+              <p className="text-[length:calc(clamp(1.05rem,1.65vw,2.1rem)*var(--tv-k,1))] text-slate-200 font-medium leading-relaxed max-w-3xl mx-auto">
                 {orderStopActive 
                   ? (orderStopText || "Beste gast, wegens extreme drukte in onze keuken hebben we tijdelijk een bestelstop ingelast. We bereiden momenteel de lopende bestellingen voor. Excuses voor de vertraging!")
                   : "Beste gast, onze afhaalbalie en keuken zijn op dit moment gesloten. We verwelkomen je graag snel weer!"
@@ -944,18 +1160,16 @@ export const PickupScreen: React.FC = () => {
               </p>
             </div>
 
-            {/* Crew message with brand name JoFiam */}
-            <div className="pt-6 border-t border-slate-900 flex flex-col items-center justify-center gap-2.5">
-              <p className="text-[10px] font-black tracking-widest uppercase text-slate-500">
+            <div className="pt-6 border-t border-slate-800/80 flex flex-col items-center justify-center gap-2.5">
+              <p className="text-[length:calc(clamp(0.75rem,0.95vw,1.2rem)*var(--tv-k,1))] font-black tracking-widest uppercase text-slate-400">
                 Met vriendelijke groet,
               </p>
-              <div className="px-5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-amber-400 text-sm font-black tracking-wider uppercase shadow-lg">
-                {brandEmoji} De Keukenploeg van {brandTitle}
+              <div className="px-6 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-amber-400 text-[length:calc(clamp(0.95rem,1.2vw,1.5rem)*var(--tv-k,1))] font-black tracking-wider uppercase shadow-lg">
+                {brandEmoji} De Keukenploeg van {effectiveTvTitle}
               </div>
             </div>
           </div>
 
-          {/* Quick exit button for admin/staff (verborgen in widget embed) */}
           {!isEmbedMode && (
             <button
               onClick={() => setIsTvMode(false)}
@@ -965,41 +1179,39 @@ export const PickupScreen: React.FC = () => {
             </button>
           )}
 
-          {/* TV Bottom Marquee Bar is STILL active and running on the blocked screen! */}
           {activeWidgets.ticker && (
             <footer 
               onClick={() => setShowNewsModal(true)}
               title="Klik om alle NOS nieuwsberichten en details te bekijken"
-              className="mt-3 bg-slate-950 border-2 border-slate-800 hover:border-rose-600/80 p-2 rounded-2xl flex items-center justify-between text-xs sm:text-sm font-bold shrink-0 overflow-hidden shadow-2xl cursor-pointer transition group z-20"
+              className="relative z-20 mt-3 bg-slate-950 border-2 border-slate-800 hover:border-rose-600/80 py-[calc(clamp(0.45rem,0.7vw,0.95rem)*var(--tv-k,1))] px-[calc(clamp(0.65rem,1vw,1.3rem)*var(--tv-k,1))] rounded-2xl flex items-center justify-between font-bold shrink-0 overflow-hidden shadow-2xl cursor-pointer transition group"
             >
-              {/* Authentic NOS Red Emblem */}
               <div className="flex items-center gap-2 px-3 py-1 bg-[#E3000F] text-white rounded-xl font-black shrink-0 shadow-lg group-hover:bg-rose-600 transition">
                 <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                <span className="text-xs font-black tracking-widest font-sans">NOS</span>
-                <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 font-mono tracking-wider uppercase">
+                <span className="text-[length:calc(clamp(0.75rem,1vw,1.25rem)*var(--tv-k,1))] font-black tracking-widest font-sans">NOS</span>
+                <span className="text-[length:calc(clamp(0.65rem,0.8vw,1rem)*var(--tv-k,1))] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 font-mono tracking-wider uppercase">
                   {nosCategory}
                 </span>
               </div>
 
-              <div className="flex-1 overflow-hidden mx-4 relative h-6 flex items-center">
+              <div className="flex-1 overflow-hidden mx-4 relative h-[calc(clamp(1.5rem,2.1vw,2.8rem)*var(--tv-k,1))] flex items-center">
                 {(() => {
                   const totalChars = nosHeadlines.join(' ').length;
                   const baseSpeed = newsConfigState.speedSeconds || 22;
                   const headlineDuration = Math.max(18, Math.round((totalChars / 9) * (baseSpeed / 22)));
 
                   const renderHeadlineSet = (suffix: string) => (
-                    <div className="flex items-center gap-8 pr-8 shrink-0">
+                    <div className="flex items-center gap-10 pr-10 shrink-0 text-[length:calc(clamp(0.9rem,1.3vw,1.7rem)*var(--tv-k,1))]">
                       {nosHeadlines.map((headline, idx) => {
                         const isWeather = headline.includes('WEERBERICHT');
                         const isAlert = headline.startsWith('🚨');
                         return (
                           <span key={`${suffix}_${idx}`} className="flex items-center gap-2.5 shrink-0">
                             {isAlert ? (
-                              <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded text-[10px] uppercase">
+                              <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded text-[0.75em] uppercase">
                                 SPOED
                               </span>
                             ) : (
-                              <span className="text-rose-500 font-black text-xs">●</span>
+                              <span className="text-rose-500 font-black">●</span>
                             )}
                             <span className={`transition-colors font-bold ${
                               isAlert
@@ -1030,7 +1242,7 @@ export const PickupScreen: React.FC = () => {
                 })()}
               </div>
 
-              <div className="text-amber-400 font-mono font-black shrink-0 px-2 text-xs">
+              <div className="text-amber-400 font-mono font-black shrink-0 px-2 text-[length:calc(clamp(0.75rem,1vw,1.25rem)*var(--tv-k,1))] tabular-nums">
                 NOS LIVE • {timeStr}
               </div>
             </footer>
@@ -1043,67 +1255,69 @@ export const PickupScreen: React.FC = () => {
     return (
       <div 
         id="werkdonalds-tv-mode-root"
+        style={{ '--tv-k': tvScaleMultiplier } as React.CSSProperties}
         onClick={() => {
           if (!isAudioUnlocked) {
             AudioFX.unlock();
             setIsAudioUnlocked(true);
           }
         }}
-        className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col p-4 sm:p-5 lg:p-6 select-none overflow-hidden"
+        className={`fixed inset-0 z-50 ${activeTheme.rootBg} text-white flex flex-col p-[calc(clamp(0.75rem,1.2vw,1.75rem)*var(--tv-k,1))] select-none overflow-hidden`}
       >
+        {renderBackgroundPattern()}
+
         {/* Futuristic TV Header with Centered Giant Neon Clock */}
-        <header className="grid grid-cols-12 items-center gap-4 pb-3.5 mb-4 border-b-2 border-slate-800/80 shrink-0">
+        <header className={`relative z-10 grid grid-cols-12 items-center gap-4 pb-[calc(clamp(0.65rem,1vw,1.3rem)*var(--tv-k,1))] mb-[calc(clamp(0.65rem,1vw,1.3rem)*var(--tv-k,1))] border-b-2 ${activeTheme.headerBorder} shrink-0`}>
           
           {/* Left: Brand Identifier */}
-          <div className="col-span-3 flex items-center gap-3">
+          <div className="col-span-4 flex items-center gap-3.5 min-w-0">
             <BrandLogo
               brand={isKoekploeg ? 'koekploeg' : 'werkpay'}
               customEmoji={hasCustomBrand ? customBranding.logoEmoji : undefined}
               customGradient={hasCustomBrand ? customBranding.headerGradient : undefined}
-              size={48}
+              size={Math.round(52 * Math.min(1.35, tvScaleMultiplier))}
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white uppercase truncate">
-                  {brandTitle}
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-[length:calc(clamp(1.25rem,1.95vw,2.7rem)*var(--tv-k,1))] font-black tracking-tight text-white uppercase truncate leading-none">
+                  {effectiveTvTitle}
                 </h1>
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black tracking-wider uppercase flex items-center gap-1 shrink-0">
+                <span className={`px-2.5 py-0.5 rounded-full border text-[length:calc(clamp(0.65rem,0.8vw,1rem)*var(--tv-k,1))] font-black tracking-wider uppercase flex items-center gap-1.5 shrink-0 ${activeTheme.badgeBg}`}>
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
                   Live TV
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 font-medium truncate mt-0.5">
-                {tvView === 'split' ? "Vers bereid & Afhaalstatus" : tvView === 'pickup' ? "Afhaalnummers" : "Live Menukaart"}
+              <p className="text-[length:calc(clamp(0.75rem,0.95vw,1.3rem)*var(--tv-k,1))] text-slate-300 font-semibold truncate mt-1">
+                {effectiveTvSubtitle}
               </p>
             </div>
           </div>
 
           {/* Center Stage: Ultra-Cool Giant Pixel LED Matrix, Neon Digital Clock, OR Emergency Alert (when active) */}
-          <div className="col-span-6 flex justify-center">
+          <div className="col-span-5 flex justify-center">
             {newsConfigState.isCustomAlertActive && newsConfigState.customAlertText.trim() ? (
-              /* SPOEDBERICHT VERVANGT TIJDELIJK DE KLOK MET VOLLEDIGE LOPENDE TEKST WEERGAVE */
-              <div className="w-full max-w-3xl px-5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 border-2 border-amber-300 shadow-[0_0_40px_rgba(244,63,94,0.85)] flex items-center justify-between gap-3 animate-pulse overflow-hidden">
-                <div className="px-2.5 py-1 bg-slate-950 text-amber-300 font-black text-xs sm:text-sm rounded-lg uppercase tracking-wider font-mono border border-amber-400 shrink-0 shadow-md z-10">
+              <div className="w-full max-w-4xl px-5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 via-amber-500 to-rose-600 border-2 border-amber-300 shadow-[0_0_40px_rgba(244,63,94,0.85)] flex items-center justify-between gap-3 animate-pulse overflow-hidden">
+                <div className="px-2.5 py-1 bg-slate-950 text-amber-300 font-black text-[length:calc(clamp(0.75rem,1vw,1.25rem)*var(--tv-k,1))] rounded-lg uppercase tracking-wider font-mono border border-amber-400 shrink-0 shadow-md z-10">
                   🚨 SPOEDBERICHT
                 </div>
                 
-                <div className="flex-1 overflow-hidden relative h-7 flex items-center mx-2 min-w-0">
+                <div className="flex-1 overflow-hidden relative h-[calc(clamp(1.6rem,2.2vw,2.8rem)*var(--tv-k,1))] flex items-center mx-2 min-w-0">
                   {newsConfigState.customAlertText.length > 32 ? (
                     <div 
                       className="whitespace-nowrap flex items-center animate-marquee"
                       style={{ animationDuration: `${Math.max(14, Math.round(newsConfigState.customAlertText.length * 0.28))}s` }}
                     >
-                      <span className="font-black text-slate-950 text-base sm:text-lg lg:text-xl tracking-tight uppercase pr-16 flex items-center gap-4 shrink-0">
+                      <span className="font-black text-slate-950 text-[length:calc(clamp(1rem,1.45vw,1.9rem)*var(--tv-k,1))] tracking-tight uppercase pr-16 flex items-center gap-4 shrink-0">
                         <span>{newsConfigState.customAlertText}</span>
                         <span className="text-amber-300 bg-slate-950/80 px-2 py-0.5 rounded text-xs font-mono">🚨 SPOED</span>
                       </span>
-                      <span className="font-black text-slate-950 text-base sm:text-lg lg:text-xl tracking-tight uppercase pr-16 flex items-center gap-4 shrink-0">
+                      <span className="font-black text-slate-950 text-[length:calc(clamp(1rem,1.45vw,1.9rem)*var(--tv-k,1))] tracking-tight uppercase pr-16 flex items-center gap-4 shrink-0">
                         <span>{newsConfigState.customAlertText}</span>
                         <span className="text-amber-300 bg-slate-950/80 px-2 py-0.5 rounded text-xs font-mono">🚨 SPOED</span>
                       </span>
                     </div>
                   ) : (
-                    <span className="font-black text-slate-950 text-base sm:text-lg lg:text-xl tracking-tight uppercase w-full text-center">
+                    <span className="font-black text-slate-950 text-[length:calc(clamp(1rem,1.45vw,1.9rem)*var(--tv-k,1))] tracking-tight uppercase w-full text-center">
                       {newsConfigState.customAlertText}
                     </span>
                   )}
@@ -1114,47 +1328,44 @@ export const PickupScreen: React.FC = () => {
                 </div>
               </div>
             ) : clockStyle === 'pixel' ? (
-              /* RETRO PIXEL LED MATRIX CLOCK BOARD */
-              <div className="px-8 py-2.5 rounded-2xl bg-slate-950 border-4 border-slate-800 shadow-[0_0_35px_rgba(34,197,94,0.25)] flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-2 ring-emerald-500/40">
+              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 rounded-2xl bg-slate-950 border-4 border-slate-800 ${pers.accentGlow ? 'shadow-[0_0_35px_rgba(34,197,94,0.28)]' : ''} flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-2 ring-emerald-500/40`}>
                 <div 
                   className="absolute inset-0 opacity-25 pointer-events-none" 
                   style={{
-                    backgroundImage: `radial-gradient(circle, #22c55e 1.2px, transparent 1.2px)`,
+                    backgroundImage: 'radial-gradient(circle, #22c55e 1.2px, transparent 1.2px)',
                     backgroundSize: '5px 5px'
                   }}
                 />
 
                 <div className="flex items-center justify-center relative z-10">
-                  <span className="font-mono font-black text-3xl sm:text-4xl lg:text-5xl text-emerald-400 tracking-[0.18em] drop-shadow-[0_0_18px_rgba(34,197,94,0.95)] uppercase">
+                  <span className="font-mono font-black text-[length:calc(clamp(1.85rem,3.3vw,4.4rem)*var(--tv-k,1))] leading-none text-emerald-400 tracking-[0.16em] drop-shadow-[0_0_18px_rgba(34,197,94,0.95)] uppercase tabular-nums">
                     {timeStr || '12:00:00'}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-center w-full gap-2 text-[10px] font-mono font-black text-emerald-300/90 uppercase tracking-widest mt-1 relative z-10 border-t border-emerald-900/60 pt-0.5">
+                <div className="flex items-center justify-center w-full gap-2 text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-mono font-black text-emerald-300/90 uppercase tracking-widest mt-1 relative z-10 border-t border-emerald-900/60 pt-0.5">
                   <span>{dateStr || 'VANDAAG'}</span>
                 </div>
               </div>
             ) : clockStyle === 'neon' ? (
-              /* CYBERPUNK NEON CLOCK */
-              <div className="px-6 py-2.5 rounded-2xl bg-slate-900/90 border-2 border-amber-500/40 shadow-[0_0_30px_rgba(245,158,11,0.25)] flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-1 ring-amber-400/20">
+              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 rounded-2xl bg-slate-900/90 border-2 border-amber-500/45 ${pers.accentGlow ? 'shadow-[0_0_30px_rgba(245,158,11,0.25)]' : ''} flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-1 ring-amber-400/20`}>
                 <div className="absolute inset-0 bg-gradient-to-r from-amber-500/10 via-amber-400/15 to-amber-500/10 pointer-events-none" />
                 <div className="flex items-center gap-2.5 relative z-10">
                   <span className="w-3 h-3 rounded-full bg-amber-400 animate-pulse shadow-[0_0_10px_#f59e0b]" />
-                  <span className="font-mono font-black text-3xl sm:text-4xl lg:text-5xl text-amber-300 tracking-widest drop-shadow-[0_0_16px_rgba(251,191,36,0.7)]">
+                  <span className="font-mono font-black text-[length:calc(clamp(1.85rem,3.3vw,4.4rem)*var(--tv-k,1))] leading-none text-amber-300 tracking-widest drop-shadow-[0_0_16px_rgba(251,191,36,0.7)] tabular-nums">
                     {timeStr || '12:00:00'}
                   </span>
                 </div>
-                <span className="text-[11px] font-black text-amber-200/90 uppercase tracking-widest mt-0.5 relative z-10">
+                <span className="text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black text-amber-200/90 uppercase tracking-widest mt-1 relative z-10">
                   {dateStr || 'VANDAAG'}
                 </span>
               </div>
             ) : (
-              /* MINIMALIST CLASSIC CLOCK */
-              <div className="px-6 py-2 rounded-2xl bg-slate-900 border border-slate-700 shadow-xl flex flex-col items-center">
-                <span className="font-mono font-black text-2xl sm:text-3xl lg:text-4xl text-white tracking-wider">
+              <div className="px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 rounded-2xl bg-slate-900 border border-slate-700 shadow-xl flex flex-col items-center">
+                <span className="font-mono font-black text-[length:calc(clamp(1.75rem,3vw,4rem)*var(--tv-k,1))] leading-none text-white tracking-wider tabular-nums">
                   {timeStr || '12:00:00'}
                 </span>
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+                <span className="text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-bold text-slate-300 uppercase tracking-wider mt-1">
                   {dateStr || 'VANDAAG'}
                 </span>
               </div>
@@ -1163,15 +1374,13 @@ export const PickupScreen: React.FC = () => {
 
           {/* Right: Action Controls & Auto-Rotate Badge */}
           <div className="col-span-3 flex items-center justify-end gap-2.5">
-            {/* Auto-rotate status badge if active */}
             {autoRotate && (
-              <span className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[10px] font-black uppercase tracking-wider shadow-md">
+              <span className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[length:calc(clamp(0.65rem,0.8vw,1rem)*var(--tv-k,1))] font-black uppercase tracking-wider shadow-md">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                Auto-Wissel (Menu ⇄ Afhaal)
+                Auto-Wissel
               </span>
             )}
 
-            {/* Exit TV mode button (verborgen in widget embed) */}
             {!isEmbedMode && (
               <button
                 onClick={() => {
@@ -1180,7 +1389,7 @@ export const PickupScreen: React.FC = () => {
                     document.exitFullscreen().catch(() => {});
                   }
                 }}
-                className="p-2.5 text-slate-400 hover:text-rose-400 hover:bg-slate-900 rounded-2xl transition border border-slate-800 flex items-center gap-1.5 font-bold text-xs"
+                className="p-2.5 text-slate-300 hover:text-rose-400 hover:bg-slate-900 rounded-2xl transition border border-slate-700 flex items-center gap-1.5 font-bold text-xs"
                 title="Sluit TV Volledig Scherm"
               >
                 <Minimize2 className="w-4 h-4" />
@@ -1190,15 +1399,25 @@ export const PickupScreen: React.FC = () => {
           </div>
         </header>
 
+        {/* Optional Custom Welcome Banner */}
+        {pers.showWelcomeBanner && pers.welcomeBannerText.trim() && (
+          <div className={`relative z-10 mb-3 px-5 py-2.5 rounded-2xl border ${activeTheme.panelBorder} ${activeTheme.panelBg} ${pers.accentGlow ? activeTheme.glowShadow : ''} flex items-center justify-center gap-3 shrink-0`}>
+            <Sparkles className={`w-5 h-5 shrink-0 ${activeTheme.accentText}`} />
+            <p className={`text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black tracking-tight text-center ${activeTheme.accentText}`}>
+              {pers.welcomeBannerText}
+            </p>
+          </div>
+        )}
+
         {/* Live Spoken Announcement Overlay Banner on TV with Visual Sound Wave Equalizer */}
         {activeAnnouncement && (
-          <div className="mb-4 p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-emerald-500/30 via-amber-500/30 to-emerald-500/30 border-4 border-emerald-400 shadow-2xl flex items-center justify-between gap-4 animate-in fade-in slide-in-from-top-6 duration-300 shrink-0">
+          <div className="relative z-10 mb-4 p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-emerald-500/30 via-amber-500/30 to-emerald-500/30 border-4 border-emerald-400 shadow-2xl flex items-center justify-between gap-4 animate-in fade-in slide-in-from-top-6 duration-300 shrink-0">
             <div className="flex items-center gap-4">
               <div className="w-14 h-14 rounded-2xl bg-emerald-400 text-slate-950 flex items-center justify-center font-black animate-bounce shadow-xl shrink-0">
                 <Volume2 className="w-8 h-8 animate-pulse" />
               </div>
               <div>
-                <span className="text-xs sm:text-sm font-black uppercase tracking-widest text-emerald-300 flex items-center gap-2">
+                <span className="text-[length:calc(clamp(0.75rem,0.95vw,1.2rem)*var(--tv-k,1))] font-black uppercase tracking-widest text-emerald-300 flex items-center gap-2">
                   <span className="flex items-center gap-1 h-4">
                     <span className="w-1.5 bg-emerald-400 h-2 animate-pulse rounded-full" />
                     <span className="w-1.5 bg-emerald-400 h-4 animate-pulse rounded-full delay-75" />
@@ -1207,7 +1426,7 @@ export const PickupScreen: React.FC = () => {
                   </span>
                   🔊 LUIDSPREKER OMROEP BEZIG · BESTELLING #{activeAnnouncement.orderNo}
                 </span>
-                <p className="text-xl sm:text-3xl font-black text-white mt-0.5 tracking-tight">
+                <p className="text-[length:calc(clamp(1.25rem,2vw,2.6rem)*var(--tv-k,1))] font-black text-white mt-0.5 tracking-tight">
                   "{activeAnnouncement.text}"
                 </p>
               </div>
@@ -1221,8 +1440,8 @@ export const PickupScreen: React.FC = () => {
           </div>
         )}
 
-        {/* TV SLIDE VIEWS BODY (Dynamic Widget-Driven Layout across Split, Afhaal & Menu) */}
-        <div className="flex-1 overflow-hidden flex flex-col gap-3.5 relative">
+        {/* TV SLIDE VIEWS BODY */}
+        <div className="relative z-10 flex-1 overflow-hidden flex flex-col gap-3.5">
           <style>{`
             .no-scrollbar::-webkit-scrollbar {
               display: none;
@@ -1233,7 +1452,7 @@ export const PickupScreen: React.FC = () => {
             }
           `}</style>
 
-          {/* TOP UTILITY WIDGET STRIP: Wait Time, Dagdeal Promo & Live Stats (active in ALL modes!) */}
+          {/* TOP UTILITY WIDGET STRIP */}
           {(activeWidgets.waitTime || activeWidgets.deal || activeWidgets.stats) && (() => {
             const utilCount = Number(activeWidgets.waitTime) + Number(activeWidgets.deal) + Number(activeWidgets.stats);
             const gridColsClass = utilCount === 1 ? 'grid-cols-1' : utilCount === 2 ? 'grid-cols-2' : 'grid-cols-3';
@@ -1241,77 +1460,63 @@ export const PickupScreen: React.FC = () => {
             return (
               <div className={`grid ${gridColsClass} gap-3.5 shrink-0`}>
                 {activeWidgets.waitTime && (
-                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 ${
-                    clockStyle === 'pixel'
-                      ? 'bg-slate-950 border-emerald-500/60 text-emerald-300 font-mono'
-                      : clockStyle === 'neon'
-                      ? 'bg-slate-900 border-amber-500/50 text-amber-300 font-mono'
-                      : 'bg-slate-900 border-slate-800 text-slate-200'
-                  }`}>
+                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-xl shrink-0">⏱️</span>
+                      <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">⏱️</span>
                       <div className="min-w-0">
-                        <p className="text-[10px] font-black uppercase tracking-wider opacity-80">Geschatte Bereidingstijd</p>
-                        <p className="text-sm font-black truncate tabular-nums">
+                        <p className="text-[length:calc(clamp(0.65rem,0.8vw,1.05rem)*var(--tv-k,1))] font-black uppercase tracking-wider text-slate-300 opacity-90">
+                          Geschatte Bereidingstijd
+                        </p>
+                        <p className={`text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black truncate tabular-nums ${activeTheme.accentText}`}>
                           {prepOrders.length === 0 ? 'Direct klaar (~2-3 min)' : `~${Math.max(3, prepOrders.length * 2)} tot ${Math.max(5, prepOrders.length * 3)} min`}
                         </p>
                       </div>
                     </div>
-                    <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase shrink-0 tabular-nums ${
-                      clockStyle === 'pixel' ? 'bg-emerald-950 text-emerald-400 border border-emerald-500/40' : 'bg-slate-800 text-amber-400'
-                    }`}>
+                    <span className={`px-3 py-1 rounded-xl text-[length:calc(clamp(0.68rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black uppercase shrink-0 tabular-nums border ${activeTheme.badgeBg}`}>
                       {prepOrders.length} wachtrij
                     </span>
                   </div>
                 )}
 
                 {activeWidgets.deal && (
-                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shadow-lg ${
-                    clockStyle === 'pixel'
-                      ? 'bg-emerald-950/80 border-emerald-400 text-emerald-300 font-mono'
-                      : clockStyle === 'neon'
-                      ? 'bg-amber-950/80 border-amber-400 text-amber-300'
-                      : 'bg-gradient-to-r from-amber-500/20 to-orange-500/20 border-amber-500/40 text-amber-300'
-                  }`}>
+                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shadow-lg bg-gradient-to-r ${activeTheme.dealBox}`}>
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-xl shrink-0">🔥</span>
+                      <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">🔥</span>
                       <div className="min-w-0">
-                        <span className="text-[10px] font-black uppercase tracking-wider block opacity-90">Dagdeal / Promo van de Dag</span>
-                        <span className="text-sm font-black block truncate">
-                          {hasCustomBrand ? `${brandEmoji} ${brandTitle} Special Deal` : '🍔 Werkdonalds Super Deal Menu + Drank'}
+                        <span className="text-[length:calc(clamp(0.65rem,0.8vw,1.05rem)*var(--tv-k,1))] font-black uppercase tracking-wider block opacity-90">
+                          Dagdeal / Promo van de Dag
+                        </span>
+                        <span className="text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black block truncate text-white">
+                          {pers.dealTitle.trim() || (hasCustomBrand ? `${brandEmoji} ${brandTitle} Special Deal` : '🍔 Werkdonalds Super Deal Menu + Drank')}
                         </span>
                       </div>
                     </div>
-                    <span className="bg-amber-400 text-slate-950 font-mono font-black text-xs px-2.5 py-1 rounded-xl shadow shrink-0 tabular-nums">
-                      €8,95
+                    <span className="bg-amber-400 text-slate-950 font-mono font-black text-[length:calc(clamp(0.9rem,1.25vw,1.65rem)*var(--tv-k,1))] px-3 py-1 rounded-xl shadow shrink-0 tabular-nums">
+                      {pers.dealPrice.trim() || '€8,95'}
                     </span>
                   </div>
                 )}
 
                 {activeWidgets.stats && (
-                  <div className={`px-4 py-2 rounded-2xl border flex items-center justify-between gap-3 ${
-                    clockStyle === 'pixel'
-                      ? 'bg-slate-950 border-emerald-500/50 text-emerald-300 font-mono'
-                      : clockStyle === 'neon'
-                      ? 'bg-slate-900 border-cyan-500/40 text-cyan-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-200'
-                  }`}>
+                  <div className={`px-4 py-2 rounded-2xl border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
                     <div className="flex items-center gap-2 shrink-0">
-                      <Activity className={`w-5 h-5 ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-cyan-400'}`} />
-                      <span className="text-[10px] font-black uppercase tracking-wider opacity-85 hidden xl:inline">Live Balie</span>
+                      <Activity className={`w-5 h-5 ${activeTheme.accentText}`} />
+                      <span className="text-[length:calc(clamp(0.68rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black uppercase tracking-wider text-slate-300 hidden xl:inline">
+                        Live Balie
+                      </span>
                     </div>
-                    <div className="flex items-center gap-4 tabular-nums">
+                    <div className="flex items-center gap-5 tabular-nums">
                       <div className="text-center">
-                        <span className="block text-[9px] uppercase font-bold text-slate-400">Bereiden</span>
-                        <span className="text-sm font-black text-amber-400">{prepOrders.length}</span>
+                        <span className="block text-[length:calc(clamp(0.6rem,0.72vw,0.95rem)*var(--tv-k,1))] uppercase font-bold text-slate-400">Bereiden</span>
+                        <span className="text-[length:calc(clamp(0.95rem,1.35vw,1.8rem)*var(--tv-k,1))] font-black text-amber-400">{prepOrders.length}</span>
                       </div>
                       <div className="text-center">
-                        <span className="block text-[9px] uppercase font-bold text-slate-400">Klaar</span>
-                        <span className="text-sm font-black text-emerald-400">{readyOrders.length}</span>
+                        <span className="block text-[length:calc(clamp(0.6rem,0.72vw,0.95rem)*var(--tv-k,1))] uppercase font-bold text-slate-400">Klaar</span>
+                        <span className="text-[length:calc(clamp(0.95rem,1.35vw,1.8rem)*var(--tv-k,1))] font-black text-emerald-400">{readyOrders.length}</span>
                       </div>
                       <div className="text-center">
-                        <span className="block text-[9px] uppercase font-bold text-slate-400">Vandaag</span>
-                        <span className="text-sm font-black text-cyan-300">{completedOrdersCount}</span>
+                        <span className="block text-[length:calc(clamp(0.6rem,0.72vw,0.95rem)*var(--tv-k,1))] uppercase font-bold text-slate-400">Vandaag</span>
+                        <span className="text-[length:calc(clamp(0.95rem,1.35vw,1.8rem)*var(--tv-k,1))] font-black text-cyan-300">{completedOrdersCount}</span>
                       </div>
                     </div>
                   </div>
@@ -1329,44 +1534,46 @@ export const PickupScreen: React.FC = () => {
             if (!hasOrders && !hasMenu) {
               if (hasUtility) {
                 return (
-                  <div className="flex-1 rounded-3xl bg-slate-900/70 border border-slate-800 flex flex-col items-center justify-center p-8 text-center">
+                  <div className={`flex-1 rounded-3xl ${activeTheme.panelBg} border ${activeTheme.panelBorder} flex flex-col items-center justify-center p-8 text-center`}>
                     <BrandLogo
                       brand={isKoekploeg ? 'koekploeg' : 'werkpay'}
                       customEmoji={hasCustomBrand ? customBranding.logoEmoji : undefined}
                       customGradient={hasCustomBrand ? customBranding.headerGradient : undefined}
-                      size={72}
+                      size={84}
                     />
-                    <h2 className="text-2xl font-black text-white mt-4 uppercase tracking-tight">{brandTitle}</h2>
-                    <p className="text-sm text-slate-400 mt-1">{brandTagline}</p>
+                    <h2 className="text-[length:calc(clamp(1.6rem,2.6vw,3.5rem)*var(--tv-k,1))] font-black text-white mt-4 uppercase tracking-tight">
+                      {effectiveTvTitle}
+                    </h2>
+                    <p className="text-[length:calc(clamp(0.95rem,1.25vw,1.65rem)*var(--tv-k,1))] text-slate-300 mt-1">
+                      {pers.customSubtitle.trim() || brandTagline}
+                    </p>
                   </div>
                 );
               }
               return (
-                <div className="flex-1 rounded-3xl bg-slate-900/70 border-2 border-dashed border-slate-800 flex flex-col items-center justify-center p-8 text-center">
-                  <Tv className="w-12 h-12 text-slate-600 mb-3" />
-                  <h2 className="text-xl font-black text-slate-300">Geen TV-widgets actief</h2>
-                  <p className="text-xs text-slate-500 mt-1 max-w-md">
+                <div className={`flex-1 rounded-3xl ${activeTheme.panelBg} border-2 border-dashed ${activeTheme.panelBorder} flex flex-col items-center justify-center p-8 text-center`}>
+                  <Tv className="w-12 h-12 text-slate-500 mb-3" />
+                  <h2 className="text-[length:calc(clamp(1.25rem,1.8vw,2.4rem)*var(--tv-k,1))] font-black text-slate-200">
+                    Geen TV-widgets actief
+                  </h2>
+                  <p className="text-[length:calc(clamp(0.85rem,1.05vw,1.35rem)*var(--tv-k,1))] text-slate-400 mt-1 max-w-lg">
                     Schakel widgets in via TV &amp; Nieuws Beheer → TV Scherm &amp; Widgets om dit scherm direct te vullen.
                   </p>
                 </div>
               );
             }
 
-            // Compute dynamic column spans based on tvView + layoutRatio + activeWidgets
             let ordersColSpan = 'col-span-12';
             let menuColSpan = 'col-span-12';
 
             if (hasOrders && hasMenu) {
               if (tvView === 'menu') {
-                // Menu hoofdmodus MET actieve afhaal/keuken widgets zichtbaar ernaast!
                 ordersColSpan = 'col-span-4';
                 menuColSpan = 'col-span-8';
               } else if (tvView === 'pickup') {
-                // Afhaal hoofdmodus MET actieve menukaart zichtbaar ernaast!
                 ordersColSpan = 'col-span-8';
                 menuColSpan = 'col-span-4';
               } else {
-                // Split modus
                 ordersColSpan = layoutRatio === 'menu_focus' ? 'col-span-4' : layoutRatio === 'pickup_focus' ? 'col-span-8' : 'col-span-5';
                 menuColSpan = layoutRatio === 'menu_focus' ? 'col-span-8' : layoutRatio === 'pickup_focus' ? 'col-span-4' : 'col-span-7';
               }
@@ -1375,12 +1582,11 @@ export const PickupScreen: React.FC = () => {
             const isOrdersPrimaryWide = !hasMenu || tvView === 'pickup' || (tvView === 'split' && layoutRatio === 'pickup_focus');
             const isMenuFullWidth = hasMenu && !hasOrders;
 
-            // Prepare menu categories/columns dynamically so menu adapts cleanly to 4, 8, or 12 cols
             const customCats = Array.from(new Set(brandProducts.filter(p => p.inStock).map(p => p.cat || 'Menu')));
             const allInStock = products.filter(p => p.inStock);
             const menuColumns = customBranding.realRestaurantMode
               ? (customCats.length > 0 ? customCats.slice(0, 4) : ['Menu']).map((catName, idx) => ({
-                  brand: `${brandEmoji} ${brandTitle.toUpperCase()}`,
+                  brand: `${brandEmoji} ${effectiveTvTitle.toUpperCase()}`,
                   title: catName,
                   icon: brandEmoji,
                   items: brandProducts.filter(p => p.inStock && (p.cat || 'Menu') === catName),
@@ -1420,48 +1626,49 @@ export const PickupScreen: React.FC = () => {
             const renderPrepSection = (expanded: boolean) => (
               <section className={`flex flex-col rounded-3xl p-4 shadow-xl overflow-hidden transition ${
                 expanded ? 'h-full' : 'flex-1 min-h-0'
-              } ${
+              } ${activeTheme.panelBg} border-2 ${
                 clockStyle === 'pixel'
-                  ? 'bg-slate-950/90 border-2 border-emerald-500/50 font-mono'
+                  ? 'border-emerald-500/50 font-mono'
                   : clockStyle === 'neon'
-                  ? 'bg-slate-900/90 border-2 border-amber-500/40 shadow-[0_0_20px_rgba(245,158,11,0.15)]'
-                  : 'bg-slate-900/90 border-2 border-slate-800'
-              }`}>
+                  ? 'border-amber-500/45'
+                  : activeTheme.panelBorder
+              } ${pers.accentGlow ? activeTheme.glowShadow : ''}`}>
                 <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-3">
                   <div className="flex items-center gap-2.5">
-                    <span className={`w-2.5 h-2.5 rounded-full animate-ping ${clockStyle === 'pixel' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                    <h2 className={`text-lg font-black uppercase tracking-tight ${
+                    <span className={`w-3 h-3 rounded-full animate-ping ${clockStyle === 'pixel' ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                    <h2 className={`text-[length:calc(clamp(1.05rem,1.45vw,2rem)*var(--tv-k,1))] font-black uppercase tracking-tight ${
                       clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-wider' : 'text-amber-400'
                     }`}>
                       {clockStyle === 'pixel' ? '👾 WORDT BEREID' : '⏳ Wordt Bereid'} ({prepOrders.length})
                     </h2>
                   </div>
-                  <span className="text-[10px] font-mono font-bold text-slate-400 tabular-nums">
+                  <span className="text-[length:calc(clamp(0.68rem,0.85vw,1.1rem)*var(--tv-k,1))] font-mono font-bold text-slate-300 tabular-nums">
                     {waitingOrders.length} wacht · {preparingOrders.length} keuken · {packingOrders.length} inpak
                   </span>
                 </div>
 
-                {/* Wachten op bereiding */}
                 {waitingOrders.length > 0 && (
                   <div className="mb-3 pb-2.5 border-b border-slate-800/80 shrink-0">
-                    <p className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5">
+                    <p className="text-[length:calc(clamp(0.68rem,0.85vw,1.05rem)*var(--tv-k,1))] font-black uppercase tracking-wider text-slate-300 mb-1.5">
                       ⏳ Wachten ({waitingOrders.length})
                     </p>
-                    <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto no-scrollbar">
+                    <div className="flex flex-wrap gap-2 max-h-24 overflow-y-auto no-scrollbar">
                       {waitingOrders.map(o => (
                         <button
                           type="button"
                           key={o.no}
                           onClick={() => setTrackedOrderNo(o.no)}
-                          className={`px-2.5 py-1 rounded-xl border text-left transition flex items-center gap-1.5 ${
+                          className={`px-3 py-1.5 rounded-xl border text-left transition flex items-center gap-2 ${
                             clockStyle === 'pixel'
                               ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300 font-mono'
-                              : 'bg-slate-950 border-slate-700 text-slate-200 hover:border-slate-500'
+                              : `${activeTheme.prepCard} text-slate-100 hover:border-slate-500`
                           }`}
                         >
-                          <span className="font-mono font-black text-xs">#{o.no}</span>
-                          {o.identifier && (
-                            <span className="text-[10px] font-bold opacity-75 truncate max-w-[80px]">{o.identifier}</span>
+                          <span className="font-mono font-black text-[length:calc(clamp(0.85rem,1.15vw,1.5rem)*var(--tv-k,1))]">#{o.no}</span>
+                          {pers.showOrderNames && o.identifier && (
+                            <span className="text-[length:calc(clamp(0.7rem,0.9vw,1.15rem)*var(--tv-k,1))] font-bold opacity-85 truncate max-w-[110px]">
+                              {o.identifier}
+                            </span>
                           )}
                         </button>
                       ))}
@@ -1470,50 +1677,68 @@ export const PickupScreen: React.FC = () => {
                 )}
 
                 <AutoScrollContainer className="flex-1 space-y-3 pr-1">
-                  {/* In Bereiding */}
                   <div>
-                    <h3 className={`text-[11px] font-black uppercase tracking-wider mb-2 ${
+                    <h3 className={`text-[length:calc(clamp(0.72rem,0.95vw,1.2rem)*var(--tv-k,1))] font-black uppercase tracking-wider mb-2 ${
                       clockStyle === 'pixel' ? 'text-emerald-300' : 'text-amber-300'
                     }`}>
                       🍳 In Bereiding ({preparingOrders.length})
                     </h3>
                     {preparingOrders.length === 0 ? (
-                      <p className="text-xs text-slate-500 italic py-2">Geen bestellingen in bereiding</p>
+                      <p className="text-[length:calc(clamp(0.8rem,1vw,1.25rem)*var(--tv-k,1))] text-slate-400 italic py-2">
+                        Geen bestellingen in bereiding
+                      </p>
                     ) : (
-                      <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-2.5' : 'grid-cols-2 gap-2'}`}>
+                      <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-3' : 'grid-cols-2 gap-2.5'}`}>
                         {preparingOrders.map(o => (
-                          <div key={o.no} className={`p-2.5 rounded-xl border animate-order-pop ${
-                            clockStyle === 'pixel' ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200' : 'bg-slate-950 border-amber-500/30 text-white'
+                          <div key={o.no} className={`p-3 rounded-2xl border animate-order-pop ${
+                            clockStyle === 'pixel' ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200' : `${activeTheme.prepCard} text-white`
                           }`}>
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono font-black text-lg">#{o.no}</span>
-                              <span className="text-[10px] font-mono text-slate-500">{o.time}</span>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-black text-[length:calc(clamp(1.25rem,1.9vw,2.6rem)*var(--tv-k,1))] leading-none">
+                                #{o.no}
+                              </span>
+                              <span className="text-[length:calc(clamp(0.68rem,0.8vw,1rem)*var(--tv-k,1))] font-mono text-slate-400">
+                                {o.time}
+                              </span>
                             </div>
-                            <p className="text-[11px] font-bold text-slate-300 truncate">voor {o.identifier || 'Afhaal'}</p>
+                            {pers.showOrderNames && (
+                              <p className="text-[length:calc(clamp(0.78rem,1vw,1.35rem)*var(--tv-k,1))] font-bold text-slate-200 truncate mt-1">
+                                voor {o.identifier || 'Afhaal'}
+                              </p>
+                            )}
                           </div>
                         ))}
                       </div>
                     )}
                   </div>
 
-                  {/* Wordt Ingepakt */}
                   <div>
-                    <h3 className="text-[11px] font-black uppercase tracking-wider text-blue-400 mb-2">
+                    <h3 className="text-[length:calc(clamp(0.72rem,0.95vw,1.2rem)*var(--tv-k,1))] font-black uppercase tracking-wider text-blue-400 mb-2">
                       📦 Wordt Ingepakt ({packingOrders.length})
                     </h3>
                     {packingOrders.length === 0 ? (
-                      <p className="text-xs text-slate-500 italic py-2">Geen bestellingen die worden ingepakt</p>
+                      <p className="text-[length:calc(clamp(0.8rem,1vw,1.25rem)*var(--tv-k,1))] text-slate-400 italic py-2">
+                        Geen bestellingen die worden ingepakt
+                      </p>
                     ) : (
-                      <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-2.5' : 'grid-cols-2 gap-2'}`}>
+                      <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-3' : 'grid-cols-2 gap-2.5'}`}>
                         {packingOrders.map(o => (
-                          <div key={o.no} className={`p-2.5 rounded-xl border animate-order-pop ${
-                            clockStyle === 'pixel' ? 'bg-blue-950/40 border-blue-500/30 text-blue-200' : 'bg-slate-950 border-blue-500/30 text-white'
+                          <div key={o.no} className={`p-3 rounded-2xl border animate-order-pop ${
+                            clockStyle === 'pixel' ? 'bg-blue-950/40 border-blue-500/30 text-blue-200' : 'bg-slate-950 border-blue-500/35 text-white'
                           }`}>
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono font-black text-lg">#{o.no}</span>
-                              <span className="text-[10px] font-mono text-slate-500">{o.time}</span>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-black text-[length:calc(clamp(1.25rem,1.9vw,2.6rem)*var(--tv-k,1))] leading-none">
+                                #{o.no}
+                              </span>
+                              <span className="text-[length:calc(clamp(0.68rem,0.8vw,1rem)*var(--tv-k,1))] font-mono text-slate-400">
+                                {o.time}
+                              </span>
                             </div>
-                            <p className="text-[11px] font-bold text-slate-300 truncate">voor {o.identifier || 'Afhaal'}</p>
+                            {pers.showOrderNames && (
+                              <p className="text-[length:calc(clamp(0.78rem,1vw,1.35rem)*var(--tv-k,1))] font-bold text-slate-200 truncate mt-1">
+                                voor {o.identifier || 'Afhaal'}
+                              </p>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -1531,12 +1756,12 @@ export const PickupScreen: React.FC = () => {
                   ? 'bg-slate-950/90 border-4 border-emerald-500 shadow-[0_0_25px_rgba(34,197,94,0.3)] ring-2 ring-emerald-500/20 font-mono'
                   : clockStyle === 'neon'
                   ? 'bg-slate-900/90 border-4 border-amber-500 shadow-[0_0_25px_rgba(245,158,11,0.3)] ring-2 ring-amber-500/20'
-                  : 'bg-slate-900/90 border-4 border-emerald-500 ring-2 ring-emerald-500/20'
+                  : `${activeTheme.panelBg} border-4 border-emerald-500 ring-2 ring-emerald-500/20`
               }`}>
                 <div className="flex items-center justify-between pb-2.5 border-b border-slate-800 shrink-0 mb-3">
                   <div className="flex items-center gap-2.5">
-                    <BellRing className={`w-5 h-5 animate-bounce ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-400'}`} />
-                    <h2 className={`text-lg font-black uppercase tracking-tight ${
+                    <BellRing className={`w-6 h-6 animate-bounce ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-400'}`} />
+                    <h2 className={`text-[length:calc(clamp(1.1rem,1.55vw,2.15rem)*var(--tv-k,1))] font-black uppercase tracking-tight ${
                       clockStyle === 'pixel' ? 'text-emerald-300 font-mono tracking-widest' : 'text-emerald-400'
                     }`}>
                       {clockStyle === 'pixel' ? '★ KLAAR OM AF TE HALEN' : '🔔 Klaar om Af te Halen'} ({readyOrders.length})
@@ -1546,35 +1771,56 @@ export const PickupScreen: React.FC = () => {
 
                 <AutoScrollContainer className="flex-1">
                   {readyOrders.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center font-bold text-xs text-slate-500 py-8">
-                      <span className="text-3xl mb-1">✨</span>
+                    <div className="h-full flex flex-col items-center justify-center font-bold text-[length:calc(clamp(0.85rem,1.1vw,1.4rem)*var(--tv-k,1))] text-slate-400 py-8">
+                      <span className="text-4xl mb-2">✨</span>
                       <span>Geen bestellingen klaar</span>
                     </div>
                   ) : (
-                    <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-3' : 'grid-cols-1 sm:grid-cols-2 gap-2.5'}`}>
+                    <div
+                      className={`grid ${
+                        expanded
+                          ? pers.cardDensity === 'ultra_bold'
+                            ? 'grid-cols-1 sm:grid-cols-2 gap-4'
+                            : 'grid-cols-2 xl:grid-cols-3 gap-3.5'
+                          : pers.cardDensity === 'ultra_bold'
+                          ? 'grid-cols-1 sm:grid-cols-2 gap-3'
+                          : 'grid-cols-1 sm:grid-cols-2 gap-3'
+                      }`}
+                    >
                       {readyOrders.map(o => {
                         const displayName = o.identifier || (o.orderType === 'dine_in' ? 'Tafel' : 'Afhaal');
                         const isCurrentAnnounced = activeAnnouncement?.orderNo === o.no;
+                        const itemsList = Array.isArray(o.items) ? o.items : [];
                         return (
                           <div
                             key={o.no}
-                            className={`p-3 rounded-2xl border flex flex-col justify-between animate-ready-glow ${
+                            className={`p-3.5 rounded-2xl border flex flex-col justify-between animate-ready-glow ${
                               isCurrentAnnounced
                                 ? 'bg-emerald-900 border-2 border-amber-400 scale-[1.02]'
                                 : clockStyle === 'pixel'
                                 ? 'bg-emerald-950/80 border-emerald-400/60 font-mono'
-                                : 'bg-gradient-to-br from-emerald-950 to-slate-950 border-emerald-500/50'
+                                : `bg-gradient-to-br ${activeTheme.readyCard}`
                             }`}
                           >
-                            <div className="flex items-center justify-between">
-                              <span className={`font-mono font-black ${expanded ? 'text-3xl' : 'text-2xl'} ${
-                                clockStyle === 'pixel' ? 'text-emerald-300' : 'text-emerald-400'
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`font-mono font-black leading-none tracking-tight ${readyNumberSizeClass} ${
+                                clockStyle === 'pixel' ? 'text-emerald-300' : 'text-emerald-300'
                               }`}>
                                 #{o.no}
                               </span>
-                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                              <span className="w-3 h-3 rounded-full bg-emerald-400 animate-ping shrink-0" />
                             </div>
-                            <p className="text-xs font-bold text-white truncate mt-1">voor {displayName}</p>
+                            {pers.showOrderNames && (
+                              <p className="text-[length:calc(clamp(0.85rem,1.15vw,1.55rem)*var(--tv-k,1))] font-black text-white truncate mt-1.5">
+                                voor {displayName}
+                              </p>
+                            )}
+                            {pers.showItemDetailsOnReady && itemsList.length > 0 && (
+                              <p className="text-[length:calc(clamp(0.72rem,0.9vw,1.15rem)*var(--tv-k,1))] text-emerald-200/90 font-semibold truncate mt-1 border-t border-emerald-500/25 pt-1">
+                                {itemsList.slice(0, 3).map(i => `${i.qty}× ${i.name}`).join(' · ')}
+                                {itemsList.length > 3 ? ` +${itemsList.length - 3}` : ''}
+                              </p>
+                            )}
                           </div>
                         );
                       })}
@@ -1586,7 +1832,6 @@ export const PickupScreen: React.FC = () => {
 
             return (
               <div className="flex-1 grid grid-cols-12 gap-4 overflow-hidden min-h-0">
-                {/* ORDERS COLUMN (Wordt Bereid / Klaar om Af te Halen) */}
                 {hasOrders && (
                   <div className={`${ordersColSpan} h-full overflow-hidden min-h-0 ${
                     isOrdersPrimaryWide && activeWidgets.prep && activeWidgets.ready
@@ -1598,30 +1843,29 @@ export const PickupScreen: React.FC = () => {
                   </div>
                 )}
 
-                {/* MENUKAART COLUMN */}
                 {hasMenu && (
-                  <div className={`${menuColSpan} rounded-3xl p-4 shadow-2xl flex flex-col h-full overflow-hidden min-h-0 transition ${
+                  <div className={`${menuColSpan} rounded-3xl p-4 shadow-2xl flex flex-col h-full overflow-hidden min-h-0 transition ${activeTheme.panelBg} border-2 ${
                     clockStyle === 'pixel'
-                      ? 'bg-slate-950/95 border-2 border-emerald-500/50 font-mono'
+                      ? 'border-emerald-500/50 font-mono'
                       : clockStyle === 'neon'
-                      ? 'bg-slate-900/95 border-2 border-amber-500/40'
-                      : 'bg-slate-900/95 border-2 border-slate-800'
+                      ? 'border-amber-500/40'
+                      : activeTheme.panelBorder
                   }`}>
                     <div className="pb-2.5 border-b border-slate-800 flex items-center justify-between shrink-0 mb-3">
                       <div className="flex items-center gap-2.5">
-                        <span className="text-xl">{brandEmoji}</span>
+                        <span className="text-[length:calc(clamp(1.25rem,1.75vw,2.3rem)*var(--tv-k,1))]">{brandEmoji}</span>
                         <div>
-                          <h2 className={`text-lg font-black uppercase tracking-tight ${
+                          <h2 className={`text-[length:calc(clamp(1.05rem,1.45vw,2rem)*var(--tv-k,1))] font-black uppercase tracking-tight ${
                             clockStyle === 'pixel' ? 'text-emerald-400 font-mono tracking-widest' : 'text-amber-400'
                           }`}>
                             {clockStyle === 'pixel' ? '📖 PIXEL MENUKAART' : '📖 LIVE DIGITAL MENUKAART'}
                           </h2>
-                          <p className={`text-[10px] font-medium ${clockStyle === 'pixel' ? 'text-emerald-500 font-mono' : 'text-slate-400'}`}>
+                          <p className={`text-[length:calc(clamp(0.7rem,0.88vw,1.15rem)*var(--tv-k,1))] font-medium ${clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-slate-300'}`}>
                             {customBranding.realRestaurantMode ? brandTagline : 'Vers bereide gerechten & actuele prijzen'}
                           </p>
                         </div>
                       </div>
-                      <span className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold ${
+                      <span className={`text-[length:calc(clamp(0.68rem,0.85vw,1.1rem)*var(--tv-k,1))] px-3 py-1 rounded-full font-bold ${
                         clockStyle === 'pixel' ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/40 font-mono' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                       }`}>
                         {tvView === 'menu' && hasOrders ? 'Menu + Live Balie' : 'Afhaal & Restaurant'}
@@ -1629,15 +1873,14 @@ export const PickupScreen: React.FC = () => {
                     </div>
 
                     {isMenuFullWidth ? (
-                      /* 4-koloms volledige breedte menukaart */
                       <div className="flex-1 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 overflow-hidden min-h-0">
                         {menuColumns.map((col, idx) => (
-                          <div key={idx} className="bg-slate-950/50 rounded-2xl p-3.5 border border-slate-800/80 flex flex-col overflow-hidden min-h-0">
+                          <div key={idx} className="bg-slate-950/60 rounded-2xl p-3.5 border border-slate-800/80 flex flex-col overflow-hidden min-h-0">
                             <div className="pb-2 border-b border-slate-900 shrink-0 space-y-1">
-                              <span className={`px-2 py-0.5 rounded text-[9px] font-black border uppercase tracking-wider inline-block ${col.brandColor}`}>
+                              <span className={`px-2 py-0.5 rounded text-[length:calc(clamp(0.6rem,0.72vw,0.95rem)*var(--tv-k,1))] font-black border uppercase tracking-wider inline-block ${col.brandColor}`}>
                                 {col.brand}
                               </span>
-                              <h3 className="text-sm font-black text-amber-400 uppercase tracking-wider flex items-center gap-2">
+                              <h3 className="text-[length:calc(clamp(0.95rem,1.2vw,1.6rem)*var(--tv-k,1))] font-black text-amber-400 uppercase tracking-wider flex items-center gap-2">
                                 <span>{col.icon}</span>
                                 <span className="truncate">{col.title}</span>
                                 <span className="text-slate-500 text-xs font-medium">({col.items.length})</span>
@@ -1645,15 +1888,15 @@ export const PickupScreen: React.FC = () => {
                             </div>
                             <AutoScrollingColumn className="flex-1 space-y-2.5 pt-3 pr-1">
                               {col.items.length === 0 ? (
-                                <p className="text-slate-600 text-xs font-bold py-4 text-center">Tijdelijk uitverkocht</p>
+                                <p className="text-slate-500 text-sm font-bold py-4 text-center">Tijdelijk uitverkocht</p>
                               ) : (
                                 col.items.map(p => (
-                                  <div key={p.id} className="flex items-center justify-between border-b border-slate-900/40 pb-2 gap-2">
+                                  <div key={p.id} className="flex items-center justify-between border-b border-slate-900/50 pb-2 gap-2">
                                     <div className="flex items-center gap-2 min-w-0">
-                                      <span className="text-lg shrink-0">{p.emoji || col.icon}</span>
-                                      <p className="text-xs font-black text-white truncate">{p.name}</p>
+                                      <span className="text-[length:calc(clamp(1.05rem,1.4vw,1.85rem)*var(--tv-k,1))] shrink-0">{p.emoji || col.icon}</span>
+                                      <p className="text-[length:calc(clamp(0.85rem,1.15vw,1.55rem)*var(--tv-k,1))] font-black text-white truncate">{p.name}</p>
                                     </div>
-                                    <span className="font-mono text-xs font-black text-amber-300 shrink-0 tabular-nums">
+                                    <span className="font-mono text-[length:calc(clamp(0.88rem,1.18vw,1.55rem)*var(--tv-k,1))] font-black text-amber-300 shrink-0 tabular-nums">
                                       €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
                                     </span>
                                   </div>
@@ -1664,7 +1907,6 @@ export const PickupScreen: React.FC = () => {
                         ))}
                       </div>
                     ) : (
-                      /* 2-koloms (split/menu+widgets) of 1-koloms (pickup-focus compact) menukaart */
                       (() => {
                         const isCompactSideMenu = menuColSpan === 'col-span-4';
                         const splitCol1 = customBranding.realRestaurantMode
@@ -1676,30 +1918,30 @@ export const PickupScreen: React.FC = () => {
 
                         return (
                           <div className={`flex-1 grid ${isCompactSideMenu ? 'grid-cols-1' : 'grid-cols-2'} gap-3.5 overflow-hidden min-h-0`}>
-                            <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden min-h-0 ${
+                            <div className={`rounded-2xl p-3.5 border flex flex-col overflow-hidden min-h-0 ${
                               clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
                             }`}>
-                              <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 ${
+                              <h4 className={`text-[length:calc(clamp(0.85rem,1.12vw,1.45rem)*var(--tv-k,1))] font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 ${
                                 clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
                               }`}>
                                 {customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 1)` : '🍔 Burgers & Snacks'}
                               </h4>
-                              <AutoScrollingColumn className="flex-1 space-y-2">
+                              <AutoScrollingColumn className="flex-1 space-y-2.5">
                                 {(isCompactSideMenu ? [...splitCol1, ...splitCol2] : splitCol1).map(p => (
-                                  <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
+                                  <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-2 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
                                     <div className="min-w-0">
-                                      <p className={`text-xs font-bold truncate ${
+                                      <p className={`text-[length:calc(clamp(0.85rem,1.15vw,1.55rem)*var(--tv-k,1))] font-bold truncate ${
                                         !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
                                       }`}>
                                         {p.emoji || brandEmoji} {p.name}
                                       </p>
                                       {!p.inStock && (
-                                        <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
+                                        <span className="text-[10px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.5 rounded border border-rose-800 inline-block mt-0.5">
                                           UITVERKOCHT
                                         </span>
                                       )}
                                     </div>
-                                    <span className={`font-mono text-xs font-black shrink-0 tabular-nums ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                    <span className={`font-mono text-[length:calc(clamp(0.88rem,1.18vw,1.55rem)*var(--tv-k,1))] font-black shrink-0 tabular-nums ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
                                       €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
                                     </span>
                                   </div>
@@ -1708,30 +1950,30 @@ export const PickupScreen: React.FC = () => {
                             </div>
 
                             {!isCompactSideMenu && (
-                              <div className={`rounded-2xl p-3 border flex flex-col overflow-hidden min-h-0 ${
+                              <div className={`rounded-2xl p-3.5 border flex flex-col overflow-hidden min-h-0 ${
                                 clockStyle === 'pixel' ? 'bg-slate-950 border-emerald-900/80 font-mono' : 'bg-slate-950/60 border-slate-800'
                               }`}>
-                                <h4 className={`text-xs font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 ${
+                                <h4 className={`text-[length:calc(clamp(0.85rem,1.12vw,1.45rem)*var(--tv-k,1))] font-black uppercase tracking-wider pb-1.5 border-b border-slate-800 mb-2 ${
                                   clockStyle === 'pixel' ? 'text-emerald-400 font-mono' : 'text-amber-400'
                                 }`}>
                                   {customBranding.realRestaurantMode ? `${brandEmoji} Menu (Deel 2)` : '🥤 Frites & Dranken'}
                                 </h4>
-                                <AutoScrollingColumn className="flex-1 space-y-2">
+                                <AutoScrollingColumn className="flex-1 space-y-2.5">
                                   {splitCol2.map(p => (
-                                    <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-1.5 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
+                                    <div key={p.id} className={`flex items-center justify-between border-b border-slate-900/80 pb-2 gap-2 ${!p.inStock ? 'opacity-50' : ''}`}>
                                       <div className="min-w-0">
-                                        <p className={`text-xs font-bold truncate ${
+                                        <p className={`text-[length:calc(clamp(0.85rem,1.15vw,1.55rem)*var(--tv-k,1))] font-bold truncate ${
                                           !p.inStock ? 'line-through text-slate-400' : clockStyle === 'pixel' ? 'text-emerald-200 font-mono uppercase' : 'text-white'
                                         }`}>
                                           {p.emoji || brandEmoji} {p.name}
                                         </p>
                                         {!p.inStock && (
-                                          <span className="text-[9px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.2 rounded border border-rose-800 inline-block mt-0.5">
+                                          <span className="text-[10px] font-black text-rose-400 bg-rose-950/80 px-1.5 py-0.5 rounded border border-rose-800 inline-block mt-0.5">
                                             UITVERKOCHT
                                           </span>
                                         )}
                                       </div>
-                                      <span className={`font-mono text-xs font-black shrink-0 tabular-nums ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                      <span className={`font-mono text-[length:calc(clamp(0.88rem,1.18vw,1.55rem)*var(--tv-k,1))] font-black shrink-0 tabular-nums ${clockStyle === 'pixel' ? 'text-emerald-400' : 'text-amber-300'}`}>
                                         €{(p.onSale && p.salePrice > 0 ? p.salePrice : p.price).toFixed(2)}
                                       </span>
                                     </div>
@@ -1756,37 +1998,35 @@ export const PickupScreen: React.FC = () => {
           <footer 
             onClick={() => setShowNewsModal(true)}
             title="Klik om alle NOS nieuwsberichten en details te bekijken"
-            className="mt-3 bg-slate-950 border-2 border-slate-800 hover:border-rose-600/80 p-2 rounded-2xl flex items-center justify-between text-xs sm:text-sm font-bold shrink-0 overflow-hidden shadow-2xl cursor-pointer transition group"
+            className={`relative z-10 mt-3 bg-slate-950 border-2 border-slate-800 ${activeTheme.tickerHover} py-[calc(clamp(0.45rem,0.7vw,0.95rem)*var(--tv-k,1))] px-[calc(clamp(0.65rem,1vw,1.3rem)*var(--tv-k,1))] rounded-2xl flex items-center justify-between font-bold shrink-0 overflow-hidden shadow-2xl cursor-pointer transition group`}
           >
-            {/* Authentic NOS Red Emblem */}
             <div className="flex items-center gap-2 px-3 py-1 bg-[#E3000F] text-white rounded-xl font-black shrink-0 shadow-lg group-hover:bg-rose-600 transition">
               <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-              <span className="text-xs font-black tracking-widest font-sans">NOS</span>
-              <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 font-mono tracking-wider uppercase">
+              <span className="text-[length:calc(clamp(0.75rem,1vw,1.25rem)*var(--tv-k,1))] font-black tracking-widest font-sans">NOS</span>
+              <span className="text-[length:calc(clamp(0.65rem,0.8vw,1rem)*var(--tv-k,1))] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 font-mono tracking-wider uppercase">
                 {nosCategory}
               </span>
             </div>
 
-            <div className="flex-1 overflow-hidden mx-4 relative h-6 flex items-center">
+            <div className="flex-1 overflow-hidden mx-4 relative h-[calc(clamp(1.5rem,2.2vw,2.9rem)*var(--tv-k,1))] flex items-center">
               {(() => {
                 const totalChars = nosHeadlines.join(' ').length;
                 const baseSpeed = newsConfigState.speedSeconds || 22;
-                // Compute duration based on length to guarantee a comfortable constant reading speed (~10-12 chars/sec)
                 const headlineDuration = Math.max(18, Math.round((totalChars / 9) * (baseSpeed / 22)));
 
                 const renderHeadlineSet = (suffix: string) => (
-                  <div className="flex items-center gap-8 pr-8 shrink-0">
+                  <div className="flex items-center gap-10 pr-10 shrink-0 text-[length:calc(clamp(0.9rem,1.3vw,1.75rem)*var(--tv-k,1))]">
                     {nosHeadlines.map((headline, idx) => {
                       const isWeather = headline.includes('WEERBERICHT');
                       const isAlert = headline.startsWith('🚨');
                       return (
                         <span key={`${suffix}_${idx}`} className="flex items-center gap-2.5 shrink-0">
                           {isAlert ? (
-                            <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded text-[10px] uppercase">
+                            <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded text-[0.75em] uppercase">
                               SPOED
                             </span>
                           ) : (
-                            <span className="text-rose-500 font-black text-xs">●</span>
+                            <span className="text-rose-500 font-black">●</span>
                           )}
                           <span className={`transition-colors font-bold ${
                             isAlert
@@ -1817,7 +2057,7 @@ export const PickupScreen: React.FC = () => {
               })()}
             </div>
 
-            <div className="text-amber-400 font-mono font-black shrink-0 px-2 text-xs">
+            <div className="text-amber-400 font-mono font-black shrink-0 px-2 text-[length:calc(clamp(0.75rem,1vw,1.25rem)*var(--tv-k,1))] tabular-nums">
               NOS LIVE • {timeStr}
             </div>
           </footer>
@@ -2321,7 +2561,7 @@ export const PickupScreen: React.FC = () => {
             </div>
 
             {/* Section 2: Clock & Theme Style */}
-            <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="space-y-3 pt-2 border-t border-slate-800">
               <label className="text-xs font-black uppercase tracking-wider text-amber-400 block">
                 2. Kies Klok &amp; Widget Thema
               </label>
@@ -2365,6 +2605,64 @@ export const PickupScreen: React.FC = () => {
                   <span className="text-xs font-bold block mt-1">Klassiek</span>
                 </button>
               </div>
+
+              {/* Quick TV Size & Color Theme */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-bold text-slate-300 block">📺 TV Grootte / Schaal:</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([
+                      { id: 'auto', label: 'Auto (Responsief)' },
+                      { id: 'compact', label: 'Monitor / Compact' },
+                      { id: 'tv_large', label: 'Grote TV (43"-55")' },
+                      { id: 'tv_xl', label: 'Extra Groot (65"+)' },
+                    ] as Array<{ id: TvScaleMode; label: string }>).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleUpdatePersonalization({ tvScale: opt.id })}
+                        className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold transition ${
+                          pers.tvScale === opt.id
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-bold text-slate-300 block">🎨 Kleurthema:</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([
+                      { id: 'midnight', label: 'Midnight' },
+                      { id: 'obsidian', label: 'Obsidian' },
+                      { id: 'emerald', label: 'Emerald' },
+                      { id: 'amber', label: 'Goud/Amber' },
+                      { id: 'crimson', label: 'Crimson' },
+                      { id: 'brand', label: 'Merkstijl' },
+                    ] as Array<{ id: TvColorTheme; label: string }>).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleUpdatePersonalization({ colorTheme: opt.id })}
+                        className={`px-2 py-2 rounded-xl border text-[11px] font-bold transition ${
+                          pers.colorTheme === opt.id
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-400">
+                Tip: In <span className="text-amber-300 font-bold">TV &amp; Nieuws Beheer → Personalisatie &amp; TV Grootte</span> stel je ook eigen titels, welkomstbanner, Dagdeal en lettergrootte van nummers in.
+              </p>
             </div>
 
             {/* Section 3: TV Scherm Modus & Indeling */}

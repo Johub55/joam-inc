@@ -7,10 +7,12 @@ import {
   InventoryItem,
   Order,
   OrderStatus,
+  PosSession,
   PosUser,
   PrinterHostInfo,
   Product,
-  RemotePrintJob
+  RemotePrintJob,
+  WerkPayAccountRequest
 } from '../types';
 import { ALL_DEFAULT_PRODUCTS } from './defaultProducts';
 import { LoyaltyCustomer } from './loyalty';
@@ -43,6 +45,7 @@ export const cashRequestDocId = (id: string) => sanitizeDocId(id);
 export const loyaltyDocId = (id: string) => sanitizeDocId(id);
 export const sessionDocId = (deviceId: string) => `sess_${sanitizeDocId(deviceId)}`;
 export const tvPresetDocId = (id: string) => sanitizeDocId(id);
+export const accountRequestDocId = (id: string) => sanitizeDocId(id);
 
 function clampStr(val: unknown, max: number, fallback = ''): string {
   const s = val === undefined || val === null ? fallback : String(val);
@@ -651,8 +654,10 @@ export async function savePosSessionToFirestore(session: {
   pos_screen: string;
   user_agent: string;
   last_seen: string;
+  viewport?: string;
+  tv_mode?: boolean;
 }): Promise<void> {
-  await fsSetDoc('pos_sessions', sessionDocId(session.device_id), {
+  const payload: Record<string, any> = {
     device_id: clampStr(session.device_id, 128),
     ip_address: clampStr(session.ip_address, 64, 'Onbekend'),
     user_name: clampStr(session.user_name, 120, 'Gast'),
@@ -660,7 +665,96 @@ export async function savePosSessionToFirestore(session: {
     pos_screen: clampStr(session.pos_screen, 64, 'kassa'),
     user_agent: clampStr(session.user_agent, 256, 'Browser'),
     last_seen: clampStr(session.last_seen, 64, new Date().toISOString())
-  });
+  };
+  if (session.viewport) payload.viewport = clampStr(session.viewport, 32);
+  if (typeof session.tv_mode === 'boolean') payload.tv_mode = session.tv_mode;
+  await fsSetDoc('pos_sessions', sessionDocId(session.device_id), payload, { merge: true });
+}
+
+export async function sendRemoteSessionUpdateToFirestore(
+  targetDeviceId: string,
+  patch: Partial<PosSession> & { fallbackSession?: Partial<PosSession> }
+): Promise<void> {
+  const safeId = sessionDocId(targetDeviceId);
+  const { fallbackSession, ...rest } = patch;
+  const baseFields: Record<string, any> = {
+    device_id: clampStr(targetDeviceId, 128),
+    user_name: clampStr(rest.user_name || fallbackSession?.user_name, 120, 'Monitor / Kiosk'),
+    last_seen: clampStr(rest.last_seen || fallbackSession?.last_seen, 64, new Date().toISOString())
+  };
+  if (rest.device_label !== undefined) baseFields.device_label = clampStr(rest.device_label, 120);
+  if (rest.remote_command !== undefined) {
+    baseFields.remote_command = rest.remote_command ? sanitizeForFirestore(rest.remote_command) : null;
+  }
+  if (rest.special_screen !== undefined) {
+    baseFields.special_screen = rest.special_screen ? sanitizeForFirestore(rest.special_screen) : null;
+  }
+  await fsSetDoc('pos_sessions', safeId, baseFields, { merge: true });
+}
+
+// ===============================================================
+// WerkPay Account Requests
+// ===============================================================
+export function toFirestoreAccountRequest(req: WerkPayAccountRequest): Record<string, any> {
+  const docData: Record<string, any> = {
+    id: clampStr(req.id, 128),
+    desired_username: clampStr(String(req.desired_username || '').trim().toLowerCase(), 64, 'gebruiker'),
+    account_holder: clampStr(req.account_holder, 120, 'Aanvrager'),
+    question_note: clampStr(req.question_note, 1000, ''),
+    status: req.status === 'approved' || req.status === 'rejected' ? req.status : 'pending',
+    created_at: clampStr(req.created_at, 64, new Date().toISOString()),
+    updated_at: new Date().toISOString()
+  };
+  if (req.password_hash && req.password_salt) {
+    docData.password_hash = clampStr(req.password_hash, 128);
+    docData.password_salt = clampStr(req.password_salt, 64);
+    docData.hash_algo = 'pbkdf2-sha256';
+  }
+  if (req.pin_hash && req.pin_salt) {
+    docData.pin_hash = clampStr(req.pin_hash, 128);
+    docData.pin_salt = clampStr(req.pin_salt, 64);
+    docData.hash_algo = 'pbkdf2-sha256';
+  }
+  if (req.rejection_reason) docData.rejection_reason = clampStr(req.rejection_reason, 500);
+  if (req.manager_note) docData.manager_note = clampStr(req.manager_note, 500);
+  if (typeof req.initial_balance === 'number') {
+    docData.initial_balance = clampNum(req.initial_balance, 0, 100000, 0);
+  }
+  if (req.reviewed_by) docData.reviewed_by = clampStr(req.reviewed_by, 120);
+  if (req.reviewed_at) docData.reviewed_at = clampStr(req.reviewed_at, 64);
+  if (req.device_id) docData.device_id = clampStr(req.device_id, 128);
+  return docData;
+}
+
+export function fromFirestoreAccountRequest(raw: any): WerkPayAccountRequest {
+  return {
+    id: String(raw.id || ''),
+    desired_username: String(raw.desired_username || '').trim().toLowerCase(),
+    account_holder: String(raw.account_holder || ''),
+    question_note: String(raw.question_note || ''),
+    password_hash: raw.password_hash ? String(raw.password_hash) : undefined,
+    password_salt: raw.password_salt ? String(raw.password_salt) : undefined,
+    pin_hash: raw.pin_hash ? String(raw.pin_hash) : undefined,
+    pin_salt: raw.pin_salt ? String(raw.pin_salt) : undefined,
+    hash_algo: raw.hash_algo === 'pbkdf2-sha256' ? 'pbkdf2-sha256' : undefined,
+    status: raw.status === 'approved' || raw.status === 'rejected' ? raw.status : 'pending',
+    rejection_reason: raw.rejection_reason ? String(raw.rejection_reason) : undefined,
+    manager_note: raw.manager_note ? String(raw.manager_note) : undefined,
+    initial_balance: typeof raw.initial_balance === 'number' ? raw.initial_balance : undefined,
+    reviewed_by: raw.reviewed_by ? String(raw.reviewed_by) : undefined,
+    reviewed_at: raw.reviewed_at ? String(raw.reviewed_at) : undefined,
+    created_at: String(raw.created_at || new Date().toISOString()),
+    updated_at: raw.updated_at ? String(raw.updated_at) : undefined,
+    device_id: raw.device_id ? String(raw.device_id) : undefined
+  };
+}
+
+export async function saveAccountRequestToFirestore(req: WerkPayAccountRequest): Promise<void> {
+  await fsSetDoc('werkpay_account_requests', accountRequestDocId(req.id), toFirestoreAccountRequest(req), { merge: true });
+}
+
+export async function deleteAccountRequestFromFirestore(id: string): Promise<void> {
+  await fsDeleteDoc('werkpay_account_requests', accountRequestDocId(id));
 }
 
 // ===============================================================

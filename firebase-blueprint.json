@@ -326,6 +326,32 @@
         "publishedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["hwType", "version", "fileName", "sha256", "sizeBytes", "publishedAt"]
+    },
+    "WerkPayAccountRequest": {
+      "title": "WerkPayAccountRequest",
+      "description": "Customer request to open a WerkPay account with desired username, question/note, and optional rejection reason",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "desired_username": { "type": "string", "maxLength": 64 },
+        "account_holder": { "type": "string", "maxLength": 120 },
+        "question_note": { "type": "string", "maxLength": 1000 },
+        "password_hash": { "type": "string", "maxLength": 128 },
+        "password_salt": { "type": "string", "maxLength": 64 },
+        "pin_hash": { "type": "string", "maxLength": 128 },
+        "pin_salt": { "type": "string", "maxLength": 64 },
+        "hash_algo": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "maxLength": 24 },
+        "rejection_reason": { "type": "string", "maxLength": 500 },
+        "manager_note": { "type": "string", "maxLength": 500 },
+        "initial_balance": { "type": "number" },
+        "reviewed_by": { "type": "string", "maxLength": 120 },
+        "reviewed_at": { "type": "string", "maxLength": 64 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "device_id": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "desired_username", "account_holder", "question_note", "status", "created_at"]
     }
   },
   "firestore": {
@@ -341,8 +367,9 @@
     "loyalty_customers/{customerId}": { "schema": "LoyaltyCustomer", "description": "Collection of loyalty customers" },
     "hardware_terminals/{terminalId}": { "schema": "HardwareTerminal", "description": "Hardware pinpad terminal relay state documents" },
     "ota_releases/{releaseId}": { "schema": "OtaRelease", "description": "Wireless OTA firmware release registry" },
+    "werkpay_account_requests/{requestId}": { "schema": "WerkPayAccountRequest", "description": "Pending and reviewed WerkPay account applications" },
     "pos_settings/{settingId}": { "description": "POS settings, order stop, branding, table freeze, global receipt printer config, and news ticker config" },
-    "pos_sessions/{sessionId}": { "description": "Active device presence sessions" },
+    "pos_sessions/{sessionId}": { "description": "Active device presence sessions and remote monitor control state" },
     "pos_audit_logs/{logId}": { "description": "Security & audit log entries" },
     "tv_presets/{presetId}": { "description": "Pickup screen TV layout presets" },
     "phone_messages/{messageId}": { "description": "DigitalPhone SMS & chat messages" },

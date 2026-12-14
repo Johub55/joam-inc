@@ -29,6 +29,10 @@ import { ManagerAccountsScreen } from './components/WerkPayBank/ManagerAccountsS
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { GitHubExportModal } from './components/GitHubExportModal';
 import { DigitalPhone } from './components/DigitalPhone/DigitalPhone';
+import { RemoteSpecialScreenOverlay } from './components/WerkPayPOS/RemoteSpecialScreenOverlay';
+import { RemoteMonitorModal } from './components/WerkPayPOS/RemoteMonitorModal';
+import { StaffPortoDrawer } from './components/WerkPayPOS/StaffPortoDrawer';
+import type { PortoHeaderStatus } from './components/Header';
 
 const MainLayout: React.FC = () => {
   const { 
@@ -55,6 +59,15 @@ const MainLayout: React.FC = () => {
   const [showGithubModal, setShowGithubModal] = useState<boolean>(false);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
   const [showSetup2FA, setShowSetup2FA] = useState<boolean>(false);
+  const [showRemoteMonitors, setShowRemoteMonitors] = useState<boolean>(false);
+  const [showStaffPorto, setShowStaffPorto] = useState<boolean>(false);
+  const [portoStatus, setPortoStatus] = useState<PortoHeaderStatus>({
+    connected: false,
+    channelLabel: 'Algemeen',
+    transmitting: false,
+    onlineCount: 0,
+    anyoneSpeaking: false
+  });
   const [mobileOrderLookupMode, setMobileOrderLookupMode] = useState<boolean>(false);
   const [isSmallScreen, setIsSmallScreen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -224,7 +237,13 @@ const MainLayout: React.FC = () => {
       <AutoUpdateBanner />
 
       {/* Universal Top Header (verborgen op klein scherm in WerkPin Terminal / Mobiele Login stand) */}
-      <Header onOpenGithub={() => setShowGithubModal(true)} hideHeader={hideMainHeader} />
+      <Header
+        onOpenGithub={() => setShowGithubModal(true)}
+        onOpenRemoteMonitors={() => setShowRemoteMonitors(true)}
+        onTogglePorto={() => setShowStaffPorto(prev => !prev)}
+        portoStatus={portoStatus}
+        hideHeader={hideMainHeader}
+      />
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col overflow-hidden">
@@ -354,6 +373,20 @@ const MainLayout: React.FC = () => {
       )}
       {!isEmbedMode && <SystemLockScreen />}
       {!isEmbedMode && <FirstRunSetupModal />}
+      <RemoteSpecialScreenOverlay />
+      {showRemoteMonitors && (
+        <RemoteMonitorModal
+          isOpen={showRemoteMonitors}
+          onClose={() => setShowRemoteMonitors(false)}
+        />
+      )}
+      {!isEmbedMode && isLoggedInStaff && (
+        <StaffPortoDrawer
+          isOpen={showStaffPorto}
+          onClose={() => setShowStaffPorto(prev => !prev)}
+          onStatusChange={setPortoStatus}
+        />
+      )}
     </div>
   );
 };

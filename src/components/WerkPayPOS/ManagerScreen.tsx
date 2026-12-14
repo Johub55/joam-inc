@@ -19,6 +19,7 @@ import {
 } from '../../services/productImages';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { SecurityOtaTab } from './SecurityOtaTab';
+import { RemoteMonitorModal } from './RemoteMonitorModal';
 import { LinkCardModal } from './LinkCardModal';
 import { LoyaltyNfcModal } from './LoyaltyNfcModal';
 import { UidManagerPanel } from './UidManagerPanel';
@@ -91,7 +92,9 @@ import {
   Copy,
   Terminal,
   Globe,
-  Barcode
+  Barcode,
+  Monitor,
+  Eye
 } from 'lucide-react';
 
 const COMMON_POS_EMOJIS = ['🍔', '🍟', '🥤', '🍦', '🍩', '🧇', '🍕', '🌮', '🥩', '🍱', '☕', '🧁', '🍪', '🍎', '🥗', '🥘', '🥡', '🍴', '🍳', '🛑', '⚠️', '🚨', '🚫', '⛔', '🔧', '⚙️', '💻', '📢', '🔥', '✨', '💎', '👑', '✅', '❌'];
@@ -225,6 +228,8 @@ export const ManagerScreen: React.FC = () => {
   const [pinModalAction, setPinModalAction] = useState<(() => void) | null>(null);
   const [showEditMasterPinModal, setShowEditMasterPinModal] = useState<boolean>(false);
   const [newMasterPinVal, setNewMasterPinVal] = useState<string>('');
+  const [remoteMonitorTarget, setRemoteMonitorTarget] = useState<string | null>(null);
+  const [showRemoteMonitorModal, setShowRemoteMonitorModal] = useState<boolean>(false);
 
   // Bestelstop Customization & Live Preview States
   const [showBestelstopModal, setShowBestelstopModal] = useState<boolean>(false);
@@ -1656,13 +1661,25 @@ export const ManagerScreen: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRemoteMonitorTarget(null);
+                    setShowRemoteMonitorModal(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs transition shadow flex items-center gap-1.5"
+                >
+                  <Monitor className="w-4 h-4" />
+                  <span>Monitor Beheer &amp; Live Preview</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={async () => {
                     if (confirm('Weet je zeker dat je ALLE overige ingelogde apparaten direct wilt blokkeren?')) {
                       const res = await blockAllOtherDevices();
-                      showToast(res.message, res.success ? 'success' : 'warning');
+                      showToast(res.message, res.success ? 'success' : 'error');
                     }
                   }}
                   className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition shadow flex items-center gap-1.5"
@@ -1710,7 +1727,19 @@ export const ManagerScreen: React.FC = () => {
 
                           <div className="space-y-1">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-black text-white text-sm">{s.user_name}</span>
+                              <span className="font-black text-white text-sm">
+                                {s.device_label ? `${s.device_label} (${s.user_name})` : s.user_name}
+                              </span>
+                              {s.tv_mode && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                  📺 TV Stand
+                                </span>
+                              )}
+                              {s.special_screen?.active && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                  ✨ Speciaal Beeld
+                                </span>
+                              )}
                               {isCurrentDevice && (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                                   ⚡ Dit Is Jouw Huidige Apparaat
@@ -1722,7 +1751,7 @@ export const ManagerScreen: React.FC = () => {
                                 </span>
                               )}
                               <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 font-mono">
-                                {s.user_agent}
+                                {s.viewport || s.user_agent}
                               </span>
                             </div>
 
@@ -1742,33 +1771,47 @@ export const ManagerScreen: React.FC = () => {
                         </div>
 
                         {/* Action buttons */}
-                        {!isCurrentDevice && (
-                          <div className="flex items-center gap-2 flex-wrap pt-2 md:pt-0 border-t md:border-t-0 border-slate-800">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await blockDeviceOrIp('device', s.device_id, `Blokkade via Ops Menu op ${s.user_name}`);
-                                showToast(res.message, res.success ? 'success' : 'error');
-                              }}
-                              className="px-3 py-1.5 rounded-xl font-bold bg-rose-600 hover:bg-rose-500 text-white text-[11px] shadow transition flex items-center gap-1"
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>Blokkeer Apparaat</span>
-                            </button>
+                        <div className="flex items-center gap-2 flex-wrap pt-2 md:pt-0 border-t md:border-t-0 border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRemoteMonitorTarget(s.device_id);
+                              setShowRemoteMonitorModal(true);
+                            }}
+                            className="px-3 py-1.5 rounded-xl font-black bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 text-[11px] transition flex items-center gap-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Live Preview &amp; Speciaal Beeld</span>
+                          </button>
 
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await blockDeviceOrIp('ip', s.ip_address, `IP Blokkade via Ops Menu op ${s.user_name}`);
-                                showToast(res.message, res.success ? 'success' : 'error');
-                              }}
-                              className="px-3 py-1.5 rounded-xl font-bold bg-amber-600 hover:bg-amber-500 text-white text-[11px] shadow transition flex items-center gap-1"
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>Blokkeer IP ({s.ip_address})</span>
-                            </button>
-                          </div>
-                        )}
+                          {!isCurrentDevice && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await blockDeviceOrIp('device', s.device_id, `Blokkade via Ops Menu op ${s.user_name}`);
+                                  showToast(res.message, res.success ? 'success' : 'error');
+                                }}
+                                className="px-3 py-1.5 rounded-xl font-bold bg-rose-600 hover:bg-rose-500 text-white text-[11px] shadow transition flex items-center gap-1"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Blokkeer Apparaat</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await blockDeviceOrIp('ip', s.ip_address, `IP Blokkade via Ops Menu op ${s.user_name}`);
+                                  showToast(res.message, res.success ? 'success' : 'error');
+                                }}
+                                className="px-3 py-1.5 rounded-xl font-bold bg-amber-600 hover:bg-amber-500 text-white text-[11px] shadow transition flex items-center gap-1"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                <span>Blokkeer IP ({s.ip_address})</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -6305,6 +6348,11 @@ export const ManagerScreen: React.FC = () => {
         </div>
       )}
 
+      <RemoteMonitorModal
+        isOpen={showRemoteMonitorModal}
+        onClose={() => setShowRemoteMonitorModal(false)}
+        initialDeviceId={remoteMonitorTarget}
+      />
     </div>
   );
 };

@@ -424,14 +424,51 @@ service cloud.firestore {
 
     function isValidPosSession(data) {
       return data.keys().hasAll(['device_id', 'user_name', 'last_seen'])
-        && data.keys().hasOnly(['device_id', 'ip_address', 'user_name', 'user_agent', 'app_mode', 'pos_screen', 'last_seen'])
+        && data.keys().hasOnly([
+          'device_id', 'ip_address', 'user_name', 'user_agent', 'app_mode', 'pos_screen',
+          'last_seen', 'device_label', 'viewport', 'tv_mode', 'remote_command', 'special_screen'
+        ])
         && isStrLen(data.device_id, 128)
         && isStrLen(data.user_name, 120)
         && isStrLen(data.last_seen, 64)
         && (!('ip_address' in data) || isStrLen(data.ip_address, 64))
         && (!('user_agent' in data) || isStrLen(data.user_agent, 256))
         && (!('app_mode' in data) || isStrLen(data.app_mode, 32))
-        && (!('pos_screen' in data) || isStrLen(data.pos_screen, 64));
+        && (!('pos_screen' in data) || isStrLen(data.pos_screen, 64))
+        && (!('device_label' in data) || isStrLen(data.device_label, 120))
+        && (!('viewport' in data) || isStrLen(data.viewport, 32))
+        && (!('tv_mode' in data) || data.tv_mode is bool)
+        && (!('remote_command' in data) || data.remote_command == null || data.remote_command is map)
+        && (!('special_screen' in data) || data.special_screen == null || data.special_screen is map);
+    }
+
+    function isValidWerkPayAccountRequest(data) {
+      return data.keys().hasAll(['id', 'desired_username', 'account_holder', 'question_note', 'status', 'created_at'])
+        && data.keys().hasOnly([
+          'id', 'desired_username', 'account_holder', 'question_note',
+          'password_hash', 'password_salt', 'pin_hash', 'pin_salt', 'hash_algo',
+          'status', 'rejection_reason', 'manager_note', 'initial_balance',
+          'reviewed_by', 'reviewed_at', 'created_at', 'updated_at', 'device_id'
+        ])
+        && isStrLen(data.id, 128)
+        && isStrLen(data.desired_username, 64)
+        && isStrLen(data.account_holder, 120)
+        && isStrLen(data.question_note, 1000)
+        && isStrLen(data.status, 24)
+        && data.status in ['pending', 'approved', 'rejected']
+        && isStrLen(data.created_at, 64)
+        && (!('password_hash' in data) || isStrLen(data.password_hash, 128))
+        && (!('password_salt' in data) || isStrLen(data.password_salt, 64))
+        && (!('pin_hash' in data) || isStrLen(data.pin_hash, 128))
+        && (!('pin_salt' in data) || isStrLen(data.pin_salt, 64))
+        && (!('hash_algo' in data) || (isStrLen(data.hash_algo, 32) && data.hash_algo in ['pbkdf2-sha256']))
+        && (!('rejection_reason' in data) || isStrLen(data.rejection_reason, 500))
+        && (!('manager_note' in data) || isStrLen(data.manager_note, 500))
+        && (!('initial_balance' in data) || isNumRange(data.initial_balance, 0, 100000))
+        && (!('reviewed_by' in data) || isStrLen(data.reviewed_by, 120))
+        && (!('reviewed_at' in data) || isStrLen(data.reviewed_at, 64))
+        && (!('updated_at' in data) || isStrLen(data.updated_at, 64))
+        && (!('device_id' in data) || isStrLen(data.device_id, 128));
     }
 
     function isValidAuditLog(data) {
@@ -446,7 +483,7 @@ service cloud.firestore {
 
     function isValidTvPreset(data) {
       return data.keys().hasAll(['id', 'name', 'clock_style', 'view_mode', 'auto_rotate', 'widgets'])
-        && data.keys().hasOnly(['id', 'name', 'clock_style', 'view_mode', 'auto_rotate', 'layout_ratio', 'widgets', 'updated_at'])
+        && data.keys().hasOnly(['id', 'name', 'clock_style', 'view_mode', 'auto_rotate', 'layout_ratio', 'widgets', 'personalization', 'updated_at'])
         && isStrLen(data.id, 128)
         && isStrLen(data.name, 120)
         && isStrLen(data.clock_style, 32)
@@ -454,6 +491,7 @@ service cloud.firestore {
         && data.auto_rotate is bool
         && data.widgets is map
         && (!('layout_ratio' in data) || isStrLen(data.layout_ratio, 32))
+        && (!('personalization' in data) || data.personalization is map)
         && (!('updated_at' in data) || isStrLen(data.updated_at, 64));
     }
 
@@ -633,6 +671,13 @@ service cloud.firestore {
       allow create: if isValidId(sessionId) && isValidPosSession(incoming());
       allow update: if isValidId(sessionId) && isValidPosSession(incoming());
       allow delete: if isValidId(sessionId);
+    }
+
+    match /werkpay_account_requests/{requestId} {
+      allow get, list: if true;
+      allow create: if isValidId(requestId) && isValidWerkPayAccountRequest(incoming());
+      allow update: if isValidId(requestId) && isValidWerkPayAccountRequest(incoming());
+      allow delete: if isValidId(requestId);
     }
 
     match /pos_audit_logs/{logId} {

@@ -1,0 +1,899 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Monitor,
+  Tv,
+  Eye,
+  Maximize2,
+  Minimize2,
+  X,
+  RefreshCw,
+  Copy,
+  Check,
+  ExternalLink,
+  Sparkles,
+  Utensils,
+  ChefHat,
+  Radio,
+  CreditCard,
+  Send,
+  RotateCcw,
+  Pencil,
+  Laptop,
+  Smartphone
+} from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { PosSession, RemoteSpecialScreen, SpecialScreenAccent, SpecialScreenPreset } from '../../types';
+import { showToast } from '../../services/appToast';
+import { getNewsConfig } from '../../services/newsService';
+import { isOrderInProgress, isOrderReady } from '../../services/orderStatus';
+import { SpecialScreenContent } from './RemoteSpecialScreenOverlay';
+
+interface RemoteMonitorModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  initialDeviceId?: string | null;
+}
+
+const SPECIAL_PRESETS: Array<{
+  id: SpecialScreenPreset;
+  emoji: string;
+  label: string;
+  accent: SpecialScreenAccent;
+  title: string;
+  subtitle: string;
+  body: string;
+  showOrders: boolean;
+}> = [
+  {
+    id: 'welcome',
+    emoji: '👋',
+    label: 'Welkom',
+    accent: 'emerald',
+    title: 'Welkom bij onze balie!',
+    subtitle: 'Bestel snel en eenvoudig aan de kassa',
+    body: 'Vers bereid terwijl je wacht. Houd je bestelnummer gereed voor het afhalen.',
+    showOrders: true
+  },
+  {
+    id: 'break',
+    emoji: '☕',
+    label: 'Korte Pauze',
+    accent: 'amber',
+    title: 'Even een korte pauze',
+    subtitle: 'We zijn over enkele minuten weer terug bij de balie',
+    body: 'Lopende bestellingen worden gewoon afgerond en klaargezet.',
+    showOrders: true
+  },
+  {
+    id: 'promo',
+    emoji: '🔥',
+    label: 'Speciale Actie',
+    accent: 'cyan',
+    title: 'Vandaag Extra Voordeel!',
+    subtitle: 'Vraag aan de kassa naar onze verse dagdeal',
+    body: 'Alleen vandaag extra scherp geprijsd zolang de voorraad strekt.',
+    showOrders: true
+  },
+  {
+    id: 'closed',
+    emoji: '🔒',
+    label: 'Gesloten',
+    accent: 'rose',
+    title: 'Balie Momenteel Gesloten',
+    subtitle: 'Bedankt voor je bezoek — graag tot snel!',
+    body: 'De keuken en kassa zijn nu gesloten.',
+    showOrders: false
+  },
+  {
+    id: 'custom',
+    emoji: '✨',
+    label: 'Eigen Scherm',
+    accent: 'purple',
+    title: 'Speciale Melding',
+    subtitle: 'Pas deze tekst aan voor de monitor',
+    body: '',
+    showOrders: false
+  }
+];
+
+export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
+  isOpen,
+  onClose,
+  initialDeviceId
+}) => {
+  const {
+    activeSessions,
+    deviceId,
+    sendRemoteSessionCommand,
+    setSessionSpecialScreen,
+    renameSessionDevice,
+    orders,
+    products,
+    activeBrand,
+    brandConfig,
+    customBranding,
+    pickupClosed,
+    orderStopActive,
+    currentPosUser
+  } = useApp();
+
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [labelDraft, setLabelDraft] = useState<string>('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [enlargedPreview, setEnlargedPreview] = useState<boolean>(false);
+  const [nowTime, setNowTime] = useState<string>('');
+  const [nowDate, setNowDate] = useState<string>('');
+  const [newsCfg, setNewsCfg] = useState(() => getNewsConfig());
+
+  // Special Screen Builder State
+  const [spPreset, setSpPreset] = useState<SpecialScreenPreset>('welcome');
+  const [spAccent, setSpAccent] = useState<SpecialScreenAccent>('emerald');
+  const [spTitle, setSpTitle] = useState<string>('Welkom bij onze balie!');
+  const [spSubtitle, setSpSubtitle] = useState<string>('Bestel snel en eenvoudig aan de kassa');
+  const [spBody, setSpBody] = useState<string>('Vers bereid terwijl je wacht.');
+  const [spShowClock, setSpShowClock] = useState<boolean>(true);
+  const [spShowOrders, setSpShowOrders] = useState<boolean>(true);
+  const [isSending, setIsSending] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const syncClock = () => {
+      const d = new Date();
+      setNowTime(d.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setNowDate(d.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' }));
+    };
+    syncClock();
+    setNewsCfg(getNewsConfig());
+    const t = setInterval(syncClock, 1000);
+    const onNews = () => setNewsCfg(getNewsConfig());
+    window.addEventListener('wd_news_config_updated', onNews);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('wd_news_config_updated', onNews);
+    };
+  }, [isOpen]);
+
+  // Sort sessions: non-current monitors first (since user manages unseen second screens!), then current device
+  const sortedSessions = useMemo(() => {
+    return [...activeSessions].sort((a, b) => {
+      if (a.device_id === deviceId && b.device_id !== deviceId) return 1;
+      if (a.device_id !== deviceId && b.device_id === deviceId) return -1;
+      return (b.last_seen || '').localeCompare(a.last_seen || '');
+    });
+  }, [activeSessions, deviceId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialDeviceId && activeSessions.some(s => s.device_id === initialDeviceId)) {
+      setSelectedDeviceId(initialDeviceId);
+      return;
+    }
+    if (!selectedDeviceId || !activeSessions.some(s => s.device_id === selectedDeviceId)) {
+      const other = sortedSessions.find(s => s.device_id !== deviceId) || sortedSessions[0];
+      if (other) setSelectedDeviceId(other.device_id);
+    }
+  }, [isOpen, initialDeviceId, activeSessions, sortedSessions, selectedDeviceId, deviceId]);
+
+  const selectedSession: PosSession | undefined = useMemo(
+    () => sortedSessions.find(s => s.device_id === selectedDeviceId) || sortedSessions[0],
+    [sortedSessions, selectedDeviceId]
+  );
+
+  useEffect(() => {
+    if (!selectedSession) return;
+    setLabelDraft(selectedSession.device_label || '');
+    if (selectedSession.special_screen?.active) {
+      const sp = selectedSession.special_screen;
+      setSpPreset(sp.preset || 'custom');
+      setSpAccent(sp.accent || 'amber');
+      setSpTitle(sp.title || '');
+      setSpSubtitle(sp.subtitle || '');
+      setSpBody(sp.body || '');
+      setSpShowClock(sp.show_clock !== false);
+      setSpShowOrders(Boolean(sp.show_orders));
+    }
+  }, [selectedSession?.device_id]);
+
+  if (!isOpen) return null;
+
+  const isKoekploeg = activeBrand === 'koekploeg';
+  const hasCustom = Boolean(customBranding?.useCustomBranding || customBranding?.realRestaurantMode);
+  const brandTitle = hasCustom ? customBranding.storeName : brandConfig.name;
+  const brandEmoji = hasCustom ? customBranding.logoEmoji : (isKoekploeg ? '🧇' : '🍔');
+
+  const baseUrl = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+  const tvScreenUrl = `${baseUrl}?screen=afhaal&tv=1&fulltv=1&embed=1`;
+  const widgetScreenUrl = `${baseUrl}?screen=afhaal&embed=1`;
+
+  const handleCopy = (key: string, val: string, label: string) => {
+    navigator.clipboard?.writeText(val).then(
+      () => {
+        setCopiedKey(key);
+        showToast(`${label} gekopieerd!`, 'success');
+        setTimeout(() => setCopiedKey(null), 2000);
+      },
+      () => showToast(val, 'info')
+    );
+  };
+
+  const applyPreset = (p: typeof SPECIAL_PRESETS[number]) => {
+    setSpPreset(p.id);
+    setSpAccent(p.accent);
+    setSpTitle(p.title);
+    setSpSubtitle(p.subtitle);
+    setSpBody(p.body);
+    setSpShowOrders(p.showOrders);
+  };
+
+  const handlePushSpecialScreen = async () => {
+    if (!selectedSession) return;
+    if (!spTitle.trim()) {
+      showToast('Vul eerst een titel in voor het speciaal beeld.', 'warning');
+      return;
+    }
+    setIsSending(true);
+    const payload: RemoteSpecialScreen = {
+      active: true,
+      preset: spPreset,
+      title: spTitle.trim(),
+      subtitle: spSubtitle.trim(),
+      body: spBody.trim(),
+      accent: spAccent,
+      show_clock: spShowClock,
+      show_orders: spShowOrders,
+      updated_at: Date.now(),
+      updated_by: currentPosUser?.name || 'Beheerder'
+    };
+    const res = await setSessionSpecialScreen(selectedSession.device_id, payload);
+    setIsSending(false);
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const handleClearSpecialScreen = async () => {
+    if (!selectedSession) return;
+    setIsSending(true);
+    const res = await setSessionSpecialScreen(selectedSession.device_id, null);
+    setIsSending(false);
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const handleSendScreenSwitch = async (
+    label: string,
+    cmd: {
+      target_app_mode?: 'pos' | 'werkpay' | 'split' | 'setup';
+      target_pos_screen?: any;
+      force_tv_mode?: boolean;
+      reload?: boolean;
+    }
+  ) => {
+    if (!selectedSession) return;
+    setIsSending(true);
+    const res = await sendRemoteSessionCommand(selectedSession.device_id, cmd);
+    setIsSending(false);
+    showToast(`${label}: ${res.message}`, res.success ? 'success' : 'error');
+  };
+
+  const prepOrders = orders.filter(o => isOrderInProgress(o.status) && o.orderType !== 'delivery').slice(0, 6);
+  const readyOrders = orders.filter(o => isOrderReady(o.status) && o.orderType !== 'delivery').slice(0, 6);
+  const kitchenOpen = orders.filter(o => o.status === 'new' || isOrderInProgress(o.status)).slice(0, 6);
+
+  const renderLiveMonitorPreview = (session: PosSession, large: boolean) => {
+    if (session.special_screen?.active) {
+      return (
+        <SpecialScreenContent
+          screen={session.special_screen}
+          orders={orders}
+          brandTitle={brandTitle}
+          brandEmoji={brandEmoji}
+          compact={!large}
+          timeStr={nowTime}
+          dateStr={nowDate}
+        />
+      );
+    }
+
+    if (session.app_mode === 'pos' && session.pos_screen === 'afhaal') {
+      if (orderStopActive || pickupClosed) {
+        return (
+          <div className="w-full h-full bg-slate-950 flex flex-col items-center justify-center p-4 text-center">
+            <span className="text-3xl mb-1">{orderStopActive ? '⚠️' : '🔴'}</span>
+            <p className="font-black text-rose-400 uppercase text-sm">
+              {orderStopActive ? 'Tijdelijke Bestelstop' : 'Afhaalbalie Gesloten'}
+            </p>
+            <p className="text-[10px] text-slate-400 mt-1">NOS Ticker &amp; klok actief</p>
+          </div>
+        );
+      }
+
+      return (
+        <div className="w-full h-full bg-slate-950 text-white p-3 flex flex-col gap-2 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-sm">{brandEmoji}</span>
+              <span className="font-black text-xs truncate uppercase">{newsCfg.personalization?.customTitle || brandTitle}</span>
+              {session.tv_mode && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[8px] font-black uppercase">
+                  TV Fullscreen
+                </span>
+              )}
+            </div>
+            <span className="px-2 py-0.5 rounded bg-slate-900 border border-emerald-500/40 font-mono font-black text-xs text-emerald-400 tabular-nums">
+              {nowTime || '12:00:00'}
+            </span>
+          </div>
+
+          <div className="flex-1 grid grid-cols-12 gap-2 min-h-0">
+            <div className="col-span-4 rounded-xl bg-slate-900 border border-amber-500/40 p-2 flex flex-col min-h-0">
+              <div className="text-[9px] font-black text-amber-400 uppercase mb-1">⏳ Bereiden ({prepOrders.length})</div>
+              <div className="space-y-1 overflow-hidden">
+                {prepOrders.length === 0 ? (
+                  <p className="text-[9px] text-slate-500">Leeg</p>
+                ) : (
+                  prepOrders.slice(0, 4).map(o => (
+                    <div key={o.no} className="px-1.5 py-0.5 rounded bg-slate-950 border border-amber-500/30 flex justify-between text-[10px] font-mono">
+                      <span className="font-black text-amber-300">#{o.no}</span>
+                      <span className="text-slate-400 truncate max-w-[60px]">{o.identifier || 'Afhaal'}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="col-span-4 rounded-xl bg-slate-900 border-2 border-emerald-500/60 p-2 flex flex-col min-h-0">
+              <div className="text-[9px] font-black text-emerald-400 uppercase mb-1">🔔 Klaar ({readyOrders.length})</div>
+              <div className="grid grid-cols-1 gap-1 overflow-hidden">
+                {readyOrders.length === 0 ? (
+                  <p className="text-[9px] text-slate-500">Geen klaar</p>
+                ) : (
+                  readyOrders.slice(0, 4).map(o => (
+                    <div key={o.no} className="px-2 py-1 rounded bg-emerald-950/70 border border-emerald-400/60 flex items-center justify-between">
+                      <span className="font-mono font-black text-sm text-emerald-300">#{o.no}</span>
+                      <span className="text-[9px] text-white font-bold truncate max-w-[60px]">{o.identifier || 'Afhaal'}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="col-span-4 rounded-xl bg-slate-900 border border-blue-500/30 p-2 flex flex-col min-h-0">
+              <div className="text-[9px] font-black text-blue-300 uppercase mb-1">📖 Live Menu</div>
+              <div className="space-y-1 overflow-hidden">
+                {products.filter(p => p.inStock).slice(0, 5).map(p => (
+                  <div key={p.id} className="flex justify-between text-[9px] border-b border-slate-800/70 pb-0.5">
+                    <span className="truncate text-slate-200">{p.emoji} {p.name}</span>
+                    <span className="font-mono text-amber-300 font-bold shrink-0">€{p.price.toFixed(2)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="px-2 py-1 rounded-lg bg-slate-900 border border-rose-600/40 flex items-center justify-between text-[9px]">
+            <span className="px-1.5 py-0.5 bg-[#E3000F] text-white font-black rounded text-[8px]">NOS</span>
+            <span className="text-slate-300 truncate mx-2 font-semibold">
+              {newsCfg.isCustomAlertActive ? newsCfg.customAlertText : 'Live nieuwsbalk actief op scherm'}
+            </span>
+            <span className="font-mono text-amber-400 shrink-0">{newsCfg.personalization?.tvScale || 'auto'}</span>
+          </div>
+        </div>
+      );
+    }
+
+    if (session.app_mode === 'pos' && session.pos_screen === 'keuken') {
+      return (
+        <div className="w-full h-full bg-slate-950 p-3 flex flex-col gap-2">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+            <span className="text-xs font-black text-amber-400 flex items-center gap-1.5">
+              <ChefHat className="w-4 h-4" />
+              <span>Keuken (KDS) Live Preview</span>
+            </span>
+            <span className="text-[10px] font-mono text-slate-400">{kitchenOpen.length} open</span>
+          </div>
+          <div className="flex-1 grid grid-cols-3 gap-2 overflow-hidden">
+            {kitchenOpen.length === 0 ? (
+              <div className="col-span-3 flex items-center justify-center text-xs text-slate-500">Geen openstaande keukentickets</div>
+            ) : (
+              kitchenOpen.slice(0, 6).map(o => (
+                <div key={o.no} className="rounded-xl bg-slate-900 border border-amber-500/30 p-2 flex flex-col justify-between">
+                  <div className="flex justify-between text-xs font-mono font-black text-amber-300">
+                    <span>#{o.no}</span>
+                    <span className="text-[9px] text-slate-400">{o.time}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-200 font-semibold truncate">
+                    {o.items?.map(i => `${i.qty}× ${i.name}`).join(', ')}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="w-full h-full bg-slate-950 p-4 flex flex-col items-center justify-center text-center gap-2">
+        <div className="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-300">
+          <Monitor className="w-6 h-6" />
+        </div>
+        <div className="font-black text-sm text-white uppercase">
+          {session.device_label || session.user_name}
+        </div>
+        <div className="px-3 py-1 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-mono text-cyan-300 uppercase">
+          {session.app_mode} / {session.pos_screen}
+        </div>
+        <p className="text-[10px] text-slate-400 max-w-xs">
+          Gebruik de knoppen hieronder om dit scherm naar Afhaalscherm TV te zetten of een Speciaal Beeld te tonen.
+        </p>
+      </div>
+    );
+  };
+
+  return (
+    <div className="fixed inset-0 z-[110] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-6xl shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-800 bg-slate-950/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-cyan-300">
+              <Monitor className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-black text-white flex items-center gap-2">
+                <span>Tweede Scherm &amp; Monitor Beheer</span>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black uppercase">
+                  {activeSessions.length} online
+                </span>
+              </h2>
+              <p className="text-xs text-slate-400">
+                Bekijk een live preview van monitoren die je niet ziet, wissel schermen en stuur een Speciaal Beeld.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleCopy('tv_url', tvScreenUrl, 'Tweede Scherm (Full TV) URL')}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 text-xs font-bold flex items-center gap-1.5 transition"
+            >
+              {copiedKey === 'tv_url' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>Kopieer TV URL</span>
+            </button>
+
+            <a
+              href={tvScreenUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition shadow"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open Tweede Scherm</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 custom-scroll">
+          {/* LEFT: Connected Monitors List */}
+          <div className="lg:col-span-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black uppercase tracking-wider text-slate-300">
+                Actieve Schermen &amp; Sessies
+              </span>
+              <span className="text-[10px] font-mono text-slate-500">Live hartslag</span>
+            </div>
+
+            <div className="space-y-2 max-h-[340px] lg:max-h-[470px] overflow-y-auto pr-1 custom-scroll">
+              {sortedSessions.length === 0 ? (
+                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-500">
+                  Geen actieve sessies gevonden. Open een tweede venster of apparaat om het hier live te zien.
+                </div>
+              ) : (
+                sortedSessions.map(s => {
+                  const isSelected = selectedSession?.device_id === s.device_id;
+                  const isMe = s.device_id === deviceId;
+                  return (
+                    <button
+                      key={s.device_id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDeviceId(s.device_id);
+                        setLabelDraft(s.device_label || '');
+                      }}
+                      className={`w-full text-left p-3 rounded-2xl border-2 transition space-y-1.5 ${
+                        isSelected
+                          ? 'bg-cyan-950/30 border-cyan-400 shadow-lg'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {s.tv_mode || s.pos_screen === 'afhaal' ? (
+                            <Tv className="w-4 h-4 text-amber-400 shrink-0" />
+                          ) : s.user_agent.toLowerCase().includes('mobiel') ? (
+                            <Smartphone className="w-4 h-4 text-cyan-400 shrink-0" />
+                          ) : (
+                            <Laptop className="w-4 h-4 text-cyan-400 shrink-0" />
+                          )}
+                          <span className="font-black text-xs text-white truncate">
+                            {s.device_label || s.user_name}
+                          </span>
+                        </div>
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-purple-300 uppercase">
+                          {s.app_mode}/{s.pos_screen}
+                        </span>
+                        {s.tv_mode && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
+                            TV
+                          </span>
+                        )}
+                        {s.special_screen?.active && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">
+                            ✨ Speciaal Beeld
+                          </span>
+                        )}
+                        {isMe && (
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold">
+                            Dit scherm
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[10px] font-mono text-slate-500 flex items-center justify-between">
+                        <span className="truncate">{s.device_id}</span>
+                        <span>{s.viewport || s.user_agent}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Quick Embed Link Box */}
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+              <div className="font-black text-slate-200 flex items-center gap-1.5">
+                <Tv className="w-4 h-4 text-amber-400" />
+                <span>Snelle Monitor Koppeling</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Open het tweede tabblad of sleep dit naar je achterste monitor. Daarna verschijnt hij direct in de lijst hierboven.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleCopy('widget_url', widgetScreenUrl, 'Minimale Afhaal-Widget URL')}
+                className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 flex items-center justify-between"
+              >
+                <span>Minimale Afhaal-Widget kopiëren</span>
+                {copiedKey === 'widget_url' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          {/* RIGHT: Live Preview & Remote Controls */}
+          <div className="lg:col-span-8 space-y-4">
+            {!selectedSession ? (
+              <div className="h-full min-h-[320px] rounded-3xl bg-slate-950 border border-slate-800 flex items-center justify-center text-xs text-slate-500">
+                Selecteer een actieve monitor links om een live preview en besturing te openen.
+              </div>
+            ) : (
+              <>
+                {/* Selected Monitor Header + Rename */}
+                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                    <Pencil className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={labelDraft}
+                      onChange={e => setLabelDraft(e.target.value)}
+                      placeholder="Geef monitor een naam (bijv. Achterste TV Balie)"
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await renameSessionDevice(selectedSession.device_id, labelDraft);
+                        showToast(res.message, res.success ? 'success' : 'error');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black transition shrink-0"
+                    >
+                      Naam Opslaan
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setEnlargedPreview(prev => !prev)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700"
+                  >
+                    {enlargedPreview ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    <span>{enlargedPreview ? 'Normale Preview' : 'Vergroot Preview'}</span>
+                  </button>
+                </div>
+
+                {/* LIVE 16:9 PREVIEW STAGE */}
+                <div className="rounded-2xl bg-slate-950 border-2 border-slate-800 overflow-hidden shadow-2xl">
+                  <div className="px-3.5 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-[11px]">
+                    <div className="flex items-center gap-2 font-bold text-slate-200">
+                      <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Live Monitor Preview — {selectedSession.device_label || selectedSession.user_name}</span>
+                    </div>
+                    <div className="flex items-center gap-2 font-mono text-[10px] text-slate-400">
+                      <span>{selectedSession.viewport || 'Onbekende resolutie'}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold">LIVE</span>
+                    </div>
+                  </div>
+                  <div className={`w-full ${enlargedPreview ? 'h-[360px] sm:h-[420px]' : 'aspect-video max-h-[280px]'} bg-slate-950`}>
+                    {renderLiveMonitorPreview(selectedSession, enlargedPreview)}
+                  </div>
+                </div>
+
+                {/* REMOTE SCREEN SWITCHER */}
+                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                      Scherm op Afstand Wisselen
+                    </span>
+                    <span className="text-[10px] text-slate-500">Wijzigt direct op de gekozen monitor</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('Afhaalscherm TV', {
+                          target_app_mode: 'pos',
+                          target_pos_screen: 'afhaal',
+                          force_tv_mode: true
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-black flex items-center gap-1.5 transition"
+                    >
+                      <Tv className="w-3.5 h-3.5" />
+                      <span>Afhaalscherm TV</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('Afhaalscherm Normaal', {
+                          target_app_mode: 'pos',
+                          target_pos_screen: 'afhaal',
+                          force_tv_mode: false
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <Tv className="w-3.5 h-3.5" />
+                      <span>Afhaal Normaal</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('Bestel-Kassa', {
+                          target_app_mode: 'pos',
+                          target_pos_screen: 'kassa',
+                          force_tv_mode: false
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <Utensils className="w-3.5 h-3.5" />
+                      <span>Kassa / Bestellen</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('Keuken (KDS)', {
+                          target_app_mode: 'pos',
+                          target_pos_screen: 'keuken',
+                          force_tv_mode: false
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <ChefHat className="w-3.5 h-3.5" />
+                      <span>Keuken (KDS)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('OrderRadar', {
+                          target_app_mode: 'pos',
+                          target_pos_screen: 'volgscherm',
+                          force_tv_mode: false
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <Radio className="w-3.5 h-3.5" />
+                      <span>OrderRadar</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('WerkPay Bank', {
+                          target_app_mode: 'werkpay'
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>WerkPay</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={() =>
+                        handleSendScreenSwitch('Monitor Herladen', {
+                          reload: true
+                        })
+                      }
+                      className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Herladen</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* SPECIAAL BEELD STUDIO */}
+                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-amber-400" />
+                      <span>Speciaal Beeld Pushen naar Gekozen Monitor</span>
+                    </span>
+                    {selectedSession.special_screen?.active && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black">
+                        Actief op monitor
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Presets */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {SPECIAL_PRESETS.map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => applyPreset(p)}
+                        className={`p-2 rounded-xl border text-left transition text-xs ${
+                          spPreset === p.id
+                            ? 'bg-amber-500/20 border-amber-400 text-white font-black'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span className="mr-1.5">{p.emoji}</span>
+                        <span>{p.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Grote Titel</label>
+                      <input
+                        type="text"
+                        value={spTitle}
+                        onChange={e => setSpTitle(e.target.value)}
+                        placeholder="Bijv. Welkom bij de balie!"
+                        className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Subtitel</label>
+                      <input
+                        type="text"
+                        value={spSubtitle}
+                        onChange={e => setSpSubtitle(e.target.value)}
+                        placeholder="Bijv. Scan je pas of bestel aan de kassa"
+                        className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs items-start">
+                    <div className="sm:col-span-7">
+                      <label className="text-[11px] font-bold text-slate-400 block mb-1">Toelichting / Extra Tekst</label>
+                      <textarea
+                        rows={2}
+                        value={spBody}
+                        onChange={e => setSpBody(e.target.value)}
+                        placeholder="Optionele extra tekst onderaan het beeld..."
+                        className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-5 space-y-2">
+                      <label className="text-[11px] font-bold text-slate-400 block">Kleuraccent &amp; Opties</label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['amber', 'emerald', 'rose', 'cyan', 'purple'] as SpecialScreenAccent[]).map(col => (
+                          <button
+                            key={col}
+                            type="button"
+                            onClick={() => setSpAccent(col)}
+                            className={`px-2.5 py-1 rounded-lg border text-[10px] font-black uppercase ${
+                              spAccent === col
+                                ? 'border-white bg-slate-800 text-white'
+                                : 'border-slate-800 bg-slate-900 text-slate-400'
+                            }`}
+                          >
+                            {col}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap gap-3 pt-1 text-[11px] font-bold text-slate-300">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={spShowClock}
+                            onChange={e => setSpShowClock(e.target.checked)}
+                            className="rounded border-slate-700 bg-slate-900 text-amber-400"
+                          />
+                          <span>Toon Klok</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={spShowOrders}
+                            onChange={e => setSpShowOrders(e.target.checked)}
+                            className="rounded border-slate-700 bg-slate-900 text-emerald-400"
+                          />
+                          <span>Toon Klaar-nummers</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={handlePushSpecialScreen}
+                      className="flex-1 min-w-[200px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg transition"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>Toon Speciaal Beeld op Monitor</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSending}
+                      onClick={handleClearSpecialScreen}
+                      className="py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs flex items-center gap-1.5 transition"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Herstel Normaal Scherm</span>
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

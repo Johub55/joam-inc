@@ -17,11 +17,21 @@ import {
   EyeOff,
   Lock,
   Radio,
-  Tag
+  Tag,
+  UserPlus,
+  CheckCircle2,
+  XCircle,
+  MessageSquare
 } from 'lucide-react';
 import { LinkCardModal } from '../WerkPayPOS/LinkCardModal';
 import { UidManagerPanel } from '../WerkPayPOS/UidManagerPanel';
 
+const REJECTION_REASON_PRESETS = [
+  'Gebruikersnaam niet passend',
+  'Er bestaat al een account op deze naam',
+  'Kom eerst even langs bij de balie voor verificatie',
+  'Onvoldoende toelichting ingevuld bij de aanvraag'
+];
 
 export const ManagerAccountsScreen: React.FC = () => {
   const { 
@@ -29,7 +39,11 @@ export const ManagerAccountsScreen: React.FC = () => {
     saveBankAccount, 
     deleteBankAccount,
     quickMoneyAccount, 
-    currentBankAccount 
+    currentBankAccount,
+    accountRequests,
+    approveAccountRequest,
+    rejectAccountRequest,
+    deleteAccountRequest
   } = useApp();
 
   const [search, setSearch] = useState<string>('');
@@ -37,9 +51,15 @@ export const ManagerAccountsScreen: React.FC = () => {
   const [showPairingModal, setShowPairingModal] = useState<boolean>(false);
   const [pairingAcc, setPairingAcc] = useState<BankAccount | null>(null);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
-  const [activeSubView, setActiveSubView] = useState<'accounts' | 'uids'>('accounts');
+  const [activeSubView, setActiveSubView] = useState<'accounts' | 'requests' | 'uids'>('accounts');
   const [revealedPins, setRevealedPins] = useState<Record<string | number, boolean>>({});
   const [showEditSecrets, setShowEditSecrets] = useState<boolean>(false);
+
+  // Account Request Review States
+  const [approveStartBalances, setApproveStartBalances] = useState<Record<string, string>>({});
+  const [rejectingRequestId, setRejectingRequestId] = useState<string | null>(null);
+  const [rejectReasonText, setRejectReasonText] = useState<string>('');
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
 
   const toggleRevealPin = (id: string | number) => {
     setRevealedPins(prev => ({ ...prev, [id]: !prev[id] }));
@@ -68,6 +88,8 @@ export const ManagerAccountsScreen: React.FC = () => {
   const totalAccounts = bankAccounts.length;
   const adminCount = bankAccounts.filter(a => a.is_admin).length;
   const totalBalances = bankAccounts.filter(a => !a.is_admin).reduce((s, a) => s + Number(a.balance || 0), 0);
+  const pendingRequests = accountRequests.filter(r => r.status === 'pending');
+  const handledRequests = accountRequests.filter(r => r.status !== 'pending');
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,6 +159,23 @@ export const ManagerAccountsScreen: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setActiveSubView('requests')}
+              className={`px-3 py-1.5 rounded-lg transition flex items-center gap-1.5 ${
+                activeSubView === 'requests'
+                  ? 'bg-amber-400 text-slate-950 font-black'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Account Aanvragen</span>
+              {pendingRequests.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                  {pendingRequests.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveSubView('uids')}
               className={`px-3 py-1.5 rounded-lg transition flex items-center gap-1.5 ${
                 activeSubView === 'uids'
@@ -160,7 +199,7 @@ export const ManagerAccountsScreen: React.FC = () => {
       </div>
 
       {/* KPI Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow">
           <span className="text-xs text-slate-400 font-bold uppercase tracking-wider block">
             Totaal Accounts
@@ -181,12 +220,250 @@ export const ManagerAccountsScreen: React.FC = () => {
           </span>
           <div className="text-2xl font-black text-emerald-400 mt-1">{euro(totalBalances)}</div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubView('requests')}
+          className="bg-slate-900 border border-slate-800 hover:border-amber-400/50 rounded-2xl p-4 shadow text-left transition"
+        >
+          <span className="text-xs text-cyan-400 font-bold uppercase tracking-wider block">
+            Openstaande Aanvragen
+          </span>
+          <div className="text-2xl font-black text-white mt-1 flex items-center gap-2">
+            <span>{pendingRequests.length}</span>
+            {pendingRequests.length > 0 && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black">
+                Beoordelen
+              </span>
+            )}
+          </div>
+        </button>
       </div>
 
-      {/* Search & List OR UID Manager */}
+      {/* Search & List OR Requests OR UID Manager */}
       {activeSubView === 'uids' ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl">
           <UidManagerPanel />
+        </div>
+      ) : activeSubView === 'requests' ? (
+        <div className="space-y-5">
+          {/* Openstaande aanvragen */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div>
+                <h2 className="text-base font-black text-white flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-amber-400" />
+                  <span>Openstaande Account Aanvragen ({pendingRequests.length})</span>
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Keur een aanvraag goed om het WerkPay account aan te maken, of wijs af met een duidelijke reden voor de aanvrager.
+                </p>
+              </div>
+            </div>
+
+            {pendingRequests.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-500">
+                Geen openstaande account-aanvragen op dit moment.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {pendingRequests.map(req => {
+                  const startBal = approveStartBalances[req.id] ?? '10.00';
+                  const isRejecting = rejectingRequestId === req.id;
+                  const isBusy = busyRequestId === req.id;
+
+                  return (
+                    <div
+                      key={req.id}
+                      className="p-4 rounded-2xl bg-slate-950 border border-amber-500/40 space-y-3 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-black text-sm text-white">{req.account_holder}</span>
+                            <span className="font-mono font-bold text-cyan-300 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
+                              @{req.desired_username}
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-slate-500 font-mono block mt-0.5">
+                            Aangevraagd: {new Date(req.created_at).toLocaleString('nl-NL')}
+                          </span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black">
+                          In wachtrij
+                        </span>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <MessageSquare className="w-3 h-3 text-cyan-400" />
+                          <span>Vraag / Toelichting van aanvrager</span>
+                        </span>
+                        <p className="text-slate-200 leading-relaxed">{req.question_note}</p>
+                      </div>
+
+                      {!isRejecting ? (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                            <span className="text-[10px] font-bold text-slate-400">Startsaldo €</span>
+                            <input
+                              type="number"
+                              step="0.50"
+                              min="0"
+                              value={startBal}
+                              onChange={e =>
+                                setApproveStartBalances(prev => ({ ...prev, [req.id]: e.target.value }))
+                              }
+                              className="w-16 bg-transparent text-white font-mono font-black focus:outline-none"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyRequestId(req.id);
+                              const res = await approveAccountRequest(req.id, parseFloat(startBal) || 0);
+                              setBusyRequestId(null);
+                              showToast(res.message, res.success ? 'success' : 'error');
+                            }}
+                            className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black flex items-center justify-center gap-1.5 transition"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Goedkeuren</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setRejectingRequestId(req.id);
+                              setRejectReasonText('');
+                            }}
+                            className="py-2 px-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 font-black flex items-center gap-1.5 transition"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            <span>Afwijzen</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/50 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-black text-rose-300">
+                              Reden van afwijzing (zichtbaar voor aanvrager)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setRejectingRequestId(null)}
+                              className="text-slate-400 hover:text-white"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1">
+                            {REJECTION_REASON_PRESETS.map(preset => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setRejectReasonText(preset)}
+                                className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] text-slate-300"
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+
+                          <textarea
+                            rows={2}
+                            value={rejectReasonText}
+                            onChange={e => setRejectReasonText(e.target.value)}
+                            placeholder="Typ de reden waarom deze aanvraag wordt afgewezen..."
+                            className="w-full bg-slate-950 border border-rose-500/40 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-rose-400"
+                          />
+
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setRejectingRequestId(null)}
+                              className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold"
+                            >
+                              Annuleren
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy || !rejectReasonText.trim()}
+                              onClick={async () => {
+                                setBusyRequestId(req.id);
+                                const res = await rejectAccountRequest(req.id, rejectReasonText);
+                                setBusyRequestId(null);
+                                if (res.success) {
+                                  setRejectingRequestId(null);
+                                  setRejectReasonText('');
+                                }
+                                showToast(res.message, res.success ? 'success' : 'error');
+                              }}
+                              className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black transition"
+                            >
+                              Bevestig Afwijzing met Reden
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Afgehandelde aanvragen */}
+          {handledRequests.length > 0 && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-3">
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-400">
+                Afgehandelde Aanvragen ({handledRequests.length})
+              </h3>
+              <div className="space-y-2">
+                {handledRequests.map(req => (
+                  <div
+                    key={req.id}
+                    className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-white">{req.account_holder}</span>
+                        <span className="font-mono text-cyan-300">@{req.desired_username}</span>
+                        {req.status === 'approved' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black">
+                            Goedgekeurd
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-black">
+                            Afgewezen
+                          </span>
+                        )}
+                      </div>
+                      {req.status === 'rejected' && req.rejection_reason && (
+                        <p className="text-[11px] text-rose-300">Reden: {req.rejection_reason}</p>
+                      )}
+                      {req.reviewed_by && (
+                        <p className="text-[10px] text-slate-500">Beoordeeld door {req.reviewed_by}</p>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => deleteAccountRequest(req.id)}
+                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-800"
+                      title="Verwijder uit historie"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">

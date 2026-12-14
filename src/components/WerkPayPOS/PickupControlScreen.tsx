@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Tv,
   Rss,
@@ -17,7 +17,10 @@ import {
   Lock,
   LayoutGrid,
   Sparkles,
-  RotateCcw
+  RotateCcw,
+  Palette,
+  Monitor,
+  Type
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -26,12 +29,18 @@ import {
   getCustomNewsItems,
   saveCustomNewsItems,
   DEFAULT_TV_WIDGETS,
+  DEFAULT_TV_PERSONALIZATION,
   NewsTickerConfig,
   NewsItem,
   REAL_NOS_FALLBACK_HEADLINES,
   TvWidgetKey,
   TvViewMode,
-  TvClockStyle
+  TvClockStyle,
+  TvPersonalizationConfig,
+  TvScaleMode,
+  TvColorTheme,
+  TvBackgroundStyle,
+  TvCardDensity
 } from '../../services/newsService';
 import { AudioFX } from '../../services/audio';
 import { isOrderInProgress, isOrderReady } from '../../services/orderStatus';
@@ -109,7 +118,7 @@ export const PickupControlScreen: React.FC = () => {
 
   const [newsConfig, setNewsConfig] = useState<NewsTickerConfig>(getNewsConfig());
   const [customItems, setCustomItems] = useState<NewsItem[]>(getCustomNewsItems());
-  const [activeTab, setActiveTab] = useState<'ticker' | 'widgets'>('ticker');
+  const [activeTab, setActiveTab] = useState<'ticker' | 'widgets' | 'personalization'>('ticker');
 
   const [customAlertInput, setCustomAlertInput] = useState<string>(newsConfig.customAlertText);
   const [newHeadlineTitle, setNewHeadlineTitle] = useState<string>('');
@@ -196,11 +205,49 @@ export const PickupControlScreen: React.FC = () => {
       widgets: updates.widgets
         ? { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets, ...updates.widgets }
         : { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets },
+      personalization: updates.personalization
+        ? { ...DEFAULT_TV_PERSONALIZATION, ...(newsConfig.personalization || {}), ...updates.personalization }
+        : { ...DEFAULT_TV_PERSONALIZATION, ...(newsConfig.personalization || {}) },
       lastUpdated: Date.now()
     };
     setNewsConfig(updated);
     saveNewsConfig(updated);
     showTempSuccess(customMsg || 'TV & Nieuwsbalk instellingen live bijgewerkt op het afhaalscherm!');
+  };
+
+  const currentPersonalization: TvPersonalizationConfig = {
+    ...DEFAULT_TV_PERSONALIZATION,
+    ...(newsConfig.personalization || {})
+  };
+
+  const persSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (persSaveTimerRef.current) clearTimeout(persSaveTimerRef.current);
+    };
+  }, []);
+
+  const handleUpdatePersonalization = (patch: Partial<TvPersonalizationConfig>, customMsg?: string, debounceMs = 0) => {
+    const nextConfig: NewsTickerConfig = {
+      ...newsConfig,
+      personalization: { ...currentPersonalization, ...patch },
+      lastUpdated: Date.now()
+    };
+    setNewsConfig(nextConfig);
+    if (persSaveTimerRef.current) {
+      clearTimeout(persSaveTimerRef.current);
+      persSaveTimerRef.current = null;
+    }
+    if (debounceMs > 0) {
+      persSaveTimerRef.current = setTimeout(() => {
+        saveNewsConfig(nextConfig);
+        showTempSuccess(customMsg || 'TV personalisatie & schaal live bijgewerkt!');
+      }, debounceMs);
+    } else {
+      saveNewsConfig(nextConfig);
+      showTempSuccess(customMsg || 'TV personalisatie & schaal live bijgewerkt!');
+    }
   };
 
   const handleToggleWidget = (key: TvWidgetKey) => {
@@ -358,6 +405,19 @@ export const PickupControlScreen: React.FC = () => {
             >
               {activeWidgetCount}/7
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('personalization')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-black transition flex items-center gap-2 ${
+              activeTab === 'personalization'
+                ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-950/40'
+                : 'bg-slate-950/60 text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+          >
+            <Palette className="w-4 h-4" />
+            <span>Personalisatie &amp; TV Grootte</span>
           </button>
         </div>
 
@@ -1103,6 +1163,389 @@ export const PickupControlScreen: React.FC = () => {
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PERSONALISATIE & TV GROOTTE */}
+      {activeTab === 'personalization' && (
+        <div className="space-y-6">
+          {/* Live Personalisatie Preview Banner */}
+          <div className="bg-slate-900 border-2 border-cyan-500/40 rounded-3xl p-5 space-y-4 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <Monitor className="w-5 h-5 text-cyan-400" />
+                <div>
+                  <h2 className="text-sm font-black text-white uppercase tracking-wider">
+                    Live TV Stijl &amp; Schaal Voorbeeld
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Past direct de lettergroottes, thema&apos;s, banners en kaartweergave aan op elk aangesloten TV-scherm.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleUpdateConfig(
+                    { personalization: { ...DEFAULT_TV_PERSONALIZATION } },
+                    'TV personalisatie hersteld naar standaard!'
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 flex items-center gap-1.5 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Personalisatie</span>
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-slate-800 bg-slate-950 p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-black text-white uppercase">
+                    {currentPersonalization.customTitle.trim() || 'Werkdonalds / De Koekploeg'}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {currentPersonalization.customSubtitle.trim() || 'Standaard subtitel op basis van weergave'}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                  <span className="px-2 py-1 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-bold">
+                    Schaal: {currentPersonalization.tvScale}
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                    Thema: {currentPersonalization.colorTheme}
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                    Nummers: {currentPersonalization.cardDensity}
+                  </span>
+                </div>
+              </div>
+              {currentPersonalization.showWelcomeBanner && currentPersonalization.welcomeBannerText.trim() && (
+                <div className="px-3 py-2 rounded-xl bg-cyan-950/50 border border-cyan-500/30 text-xs font-black text-cyan-200 text-center">
+                  ✨ {currentPersonalization.welcomeBannerText}
+                </div>
+              )}
+              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+                <span className="font-bold text-amber-200 truncate">
+                  🔥 {currentPersonalization.dealTitle || 'Dagdeal'}
+                </span>
+                <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-mono font-black shrink-0">
+                  {currentPersonalization.dealPrice || '€8,95'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            {/* Linkerkolom: TV Schaal & Kaartgrootte + Thema & Achtergrond */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
+              <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+                <Monitor className="w-5 h-5 text-cyan-400" />
+                <h3 className="text-sm font-black text-white uppercase tracking-wider">
+                  1. Echte TV Grootte, Leesbaarheid &amp; Thema
+                </h3>
+              </div>
+
+              {/* TV Schaal */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-300 block">
+                  TV Grootte &amp; Schaal (voor grote TV&apos;s op afstand):
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {([
+                    {
+                      id: 'auto' as TvScaleMode,
+                      title: 'Auto (Responsief)',
+                      desc: 'Schermvullend op laptop en TV',
+                      factor: '1.0×'
+                    },
+                    {
+                      id: 'compact' as TvScaleMode,
+                      title: 'Compact / Monitor',
+                      desc: 'Meer items op kleiner scherm',
+                      factor: '0.88×'
+                    },
+                    {
+                      id: 'tv_large' as TvScaleMode,
+                      title: 'Grote TV (43"-55")',
+                      desc: 'Extra grote nummers en menu',
+                      factor: '1.24×'
+                    },
+                    {
+                      id: 'tv_xl' as TvScaleMode,
+                      title: 'Extra Groot (65"+ / Veraf)',
+                      desc: 'Maximale leesbaarheid van veraf',
+                      factor: '1.48×'
+                    }
+                  ]).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleUpdatePersonalization({ tvScale: opt.id })}
+                      className={`p-3 rounded-2xl border-2 text-left transition ${
+                        currentPersonalization.tvScale === opt.id
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-lg'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-white">{opt.title}</span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">
+                          {opt.factor}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 block mt-0.5">{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Kaartnummer Grootte */}
+              <div className="space-y-2 pt-2 border-t border-slate-800">
+                <label className="text-xs font-bold text-slate-300 block">
+                  Grootte van Klaar-om-af-te-halen Nummers:
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { id: 'balanced' as TvCardDensity, label: 'Gebalanceerd', desc: 'Compacte kaarten' },
+                    { id: 'large_numbers' as TvCardDensity, label: 'Grote Nummers', desc: 'Standaard balie' },
+                    { id: 'ultra_bold' as TvCardDensity, label: 'Ultra Groot', desc: 'Mega afhaalnummers' }
+                  ]).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleUpdatePersonalization({ cardDensity: opt.id })}
+                      className={`p-2.5 rounded-xl border text-center transition ${
+                        currentPersonalization.cardDensity === opt.id
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span className="block text-xs font-black">{opt.label}</span>
+                      <span className="block text-[10px] opacity-80">{opt.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Kleurthema */}
+              <div className="space-y-2 pt-2 border-t border-slate-800">
+                <label className="text-xs font-bold text-slate-300 block">Kleurthema:</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    { id: 'midnight' as TvColorTheme, label: 'Midnight', swatch: 'bg-sky-500' },
+                    { id: 'obsidian' as TvColorTheme, label: 'Obsidian', swatch: 'bg-neutral-300' },
+                    { id: 'emerald' as TvColorTheme, label: 'Emerald', swatch: 'bg-emerald-500' },
+                    { id: 'amber' as TvColorTheme, label: 'Goud / Amber', swatch: 'bg-amber-400' },
+                    { id: 'crimson' as TvColorTheme, label: 'Crimson', swatch: 'bg-rose-500' },
+                    { id: 'brand' as TvColorTheme, label: 'Merkstijl', swatch: 'bg-blue-500' }
+                  ]).map((theme) => (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      onClick={() => handleUpdatePersonalization({ colorTheme: theme.id })}
+                      className={`p-2.5 rounded-xl border flex items-center gap-2 transition ${
+                        currentPersonalization.colorTheme === theme.id
+                          ? 'bg-amber-500/15 border-amber-400 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span className={`w-3 h-3 rounded-full shrink-0 ${theme.swatch}`} />
+                      <span className="text-xs font-bold truncate">{theme.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Achtergrondpatroon & Glow */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300 block">Achtergrondpatroon:</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([
+                      { id: 'radial' as TvBackgroundStyle, label: 'Gloed' },
+                      { id: 'grid' as TvBackgroundStyle, label: 'Raster' },
+                      { id: 'pixel_dots' as TvBackgroundStyle, label: 'Stippels' },
+                      { id: 'minimal' as TvBackgroundStyle, label: 'Effen' }
+                    ]).map((bg) => (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        onClick={() => handleUpdatePersonalization({ backgroundStyle: bg.id })}
+                        className={`py-2 px-2 rounded-xl border text-xs font-bold transition ${
+                          currentPersonalization.backgroundStyle === bg.id
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {bg.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300 block">Neon Glow Effect:</label>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdatePersonalization({ accentGlow: !currentPersonalization.accentGlow })}
+                    className={`w-full py-3.5 px-3 rounded-xl border text-xs font-black transition flex items-center justify-between ${
+                      currentPersonalization.accentGlow
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <span>✨ Lichtgloed op panelen</span>
+                    <span>{currentPersonalization.accentGlow ? 'AAN ✓' : 'UIT'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Rechterkolom: Eigen Teksten, Banner, Dagdeal & Kaartdetails */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
+              <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+                <Type className="w-5 h-5 text-amber-400" />
+                <h3 className="text-sm font-black text-white uppercase tracking-wider">
+                  2. Eigen Teksten, Dagdeal &amp; Kaart Details
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-300 block">Eigen TV Titel (optioneel):</label>
+                  <input
+                    type="text"
+                    value={currentPersonalization.customTitle}
+                    onChange={(e) => handleUpdatePersonalization({ customTitle: e.target.value }, undefined, 600)}
+                    onBlur={() => handleUpdatePersonalization({})}
+                    placeholder="Laat leeg voor merknaam..."
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-300 block">Eigen Ondertitel (optioneel):</label>
+                  <input
+                    type="text"
+                    value={currentPersonalization.customSubtitle}
+                    onChange={(e) => handleUpdatePersonalization({ customSubtitle: e.target.value }, undefined, 600)}
+                    onBlur={() => handleUpdatePersonalization({})}
+                    placeholder="Bijv. Vers uit onze keuken!"
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Welkomstbanner */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="text-xs font-black text-white block">✨ Bovenste Welkomstbanner op TV</span>
+                    <span className="text-[10px] text-slate-400">Brede opvallende strook direct onder de TV-klok</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUpdatePersonalization({ showWelcomeBanner: !currentPersonalization.showWelcomeBanner })
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black shrink-0 transition ${
+                      currentPersonalization.showWelcomeBanner
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {currentPersonalization.showWelcomeBanner ? 'AAN ✓' : 'UIT'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={currentPersonalization.welcomeBannerText}
+                  onChange={(e) => handleUpdatePersonalization({ welcomeBannerText: e.target.value }, undefined, 600)}
+                  onBlur={() => handleUpdatePersonalization({})}
+                  placeholder="Welkomsttekst voor gasten..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
+                />
+              </div>
+
+              {/* Dagdeal Tekst & Prijs */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                <span className="text-xs font-black text-amber-300 block">🔥 Dagdeal Widget Aanpassen</span>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <label className="text-[10px] font-bold text-slate-400 block mb-1">Aanbieding Titel:</label>
+                    <input
+                      type="text"
+                      value={currentPersonalization.dealTitle}
+                      onChange={(e) => handleUpdatePersonalization({ dealTitle: e.target.value }, undefined, 600)}
+                      onBlur={() => handleUpdatePersonalization({})}
+                      placeholder="Bijv. Werkdonalds Super Deal Menu + Drank"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-amber-400 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 block mb-1">Prijs:</label>
+                    <input
+                      type="text"
+                      value={currentPersonalization.dealPrice}
+                      onChange={(e) => handleUpdatePersonalization({ dealPrice: e.target.value }, undefined, 600)}
+                      onBlur={() => handleUpdatePersonalization({})}
+                      placeholder="€8,95"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono font-bold text-amber-300 placeholder-slate-500 focus:border-amber-400 outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bestelkaart Details */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdatePersonalization({ showOrderNames: !currentPersonalization.showOrderNames })
+                  }
+                  className={`p-3.5 rounded-2xl border-2 text-left transition ${
+                    currentPersonalization.showOrderNames
+                      ? 'bg-emerald-500/15 border-emerald-400 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black">👤 Klantnaam / Tafel</span>
+                    <span className="text-[10px] font-mono font-bold">
+                      {currentPersonalization.showOrderNames ? 'ZICHTBAAR' : 'VERBORGEN'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Toon naam/tafel onder het bestelnummer (#1042)
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdatePersonalization({
+                      showItemDetailsOnReady: !currentPersonalization.showItemDetailsOnReady
+                    })
+                  }
+                  className={`p-3.5 rounded-2xl border-2 text-left transition ${
+                    currentPersonalization.showItemDetailsOnReady
+                      ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black">🍔 Producten bij Klaar</span>
+                    <span className="text-[10px] font-mono font-bold">
+                      {currentPersonalization.showItemDetailsOnReady ? 'AAN' : 'UIT'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Laat bestelde producten compact zien op Klaar-kaarten
+                  </p>
+                </button>
+              </div>
             </div>
           </div>
         </div>

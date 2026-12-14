@@ -24,7 +24,11 @@ import type {
   ReceiptPrinterConfig,
   PrinterHostInfo,
   RemotePrintJob,
-  CustomReceiptPayload
+  CustomReceiptPayload,
+  PosSession,
+  RemoteSessionCommand,
+  RemoteSpecialScreen,
+  WerkPayAccountRequest
 } from '../types';
 import { showToast } from '../services/appToast';
 import {
@@ -131,6 +135,10 @@ import {
   emitAudioBroadcastEvent,
   saveAuditLogToFirestore,
   savePosSessionToFirestore,
+  sendRemoteSessionUpdateToFirestore,
+  fromFirestoreAccountRequest,
+  saveAccountRequestToFirestore,
+  deleteAccountRequestFromFirestore,
   getAllBankAccountsFromFirestore,
   getPosSettingsFromFirestore,
   updatePrinterHostInHub,
@@ -166,15 +174,22 @@ const getMajorityStatus = (items: any[]): OrderStatus => {
   return bestStage;
 };
 
-export interface PosSession {
-  device_id: string;
-  ip_address: string;
-  user_name: string;
-  app_mode: string;
-  pos_screen: string;
-  user_agent: string;
-  last_seen: string;
-}
+export type { PosSession };
+
+const parsePosSessionRow = (s: any): PosSession => ({
+  device_id: String(s.device_id || ''),
+  ip_address: String(s.ip_address || 'Onbekend'),
+  user_name: String(s.user_name || 'Gast'),
+  app_mode: String(s.app_mode || 'pos'),
+  pos_screen: String(s.pos_screen || 'kassa'),
+  user_agent: String(s.user_agent || 'Browser'),
+  last_seen: String(s.last_seen || ''),
+  device_label: s.device_label ? String(s.device_label) : undefined,
+  viewport: s.viewport ? String(s.viewport) : undefined,
+  tv_mode: typeof s.tv_mode === 'boolean' ? s.tv_mode : undefined,
+  remote_command: s.remote_command && typeof s.remote_command === 'object' ? (s.remote_command as RemoteSessionCommand) : null,
+  special_screen: s.special_screen && typeof s.special_screen === 'object' ? (s.special_screen as RemoteSpecialScreen) : null
+});
 
 interface AppContextType {
   // Navigation & Brand
@@ -392,6 +407,21 @@ interface AppContextType {
   unblockDeviceOrIp: (value: string) => Promise<{ success: boolean; message: string }>;
   blockAllOtherDevices: () => Promise<{ success: boolean; message: string }>;
   activeSessions: PosSession[];
+  currentSessionSpecialScreen: RemoteSpecialScreen | null;
+  sendRemoteSessionCommand: (targetDeviceId: string, cmd: Omit<RemoteSessionCommand, 'command_id' | 'issued_at' | 'issued_by'>) => Promise<{ success: boolean; message: string }>;
+  setSessionSpecialScreen: (targetDeviceId: string, screen: RemoteSpecialScreen | null) => Promise<{ success: boolean; message: string }>;
+  renameSessionDevice: (targetDeviceId: string, label: string) => Promise<{ success: boolean; message: string }>;
+  accountRequests: WerkPayAccountRequest[];
+  submitAccountRequest: (params: {
+    desiredUsername: string;
+    accountHolder: string;
+    questionNote: string;
+    password: string;
+    pinCode: string;
+  }) => Promise<{ success: boolean; message: string; request?: WerkPayAccountRequest }>;
+  approveAccountRequest: (requestId: string, initialBalance?: number, managerNote?: string) => Promise<{ success: boolean; message: string }>;
+  rejectAccountRequest: (requestId: string, rejectionReason: string) => Promise<{ success: boolean; message: string }>;
+  deleteAccountRequest: (requestId: string) => Promise<void>;
   isBlocked: boolean;
   blockedReason: string;
   clientIp: string;
@@ -1204,6 +1234,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
 
   const [activeSessions, setActiveSessions] = useState<PosSession[]>([]);
+  const [accountRequests, setAccountRequests] = useState<WerkPayAccountRequest[]>(() => {
+    try {
+      const saved = localStorage.getItem('wd_werkpay_account_requests');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const handledRemoteCommandsRef = useRef<Set<string>>(new Set());
 
   const [clientIp, setClientIp] = useState<string>('');
   const [deviceId] = useState<string>(() => {
@@ -2418,7 +2457,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         dbSettings,
         dbCashReqs,
         dbLoyalty,
-        dbSessions
+        dbSessions,
+        dbAccountReqs
       ] = await Promise.all([
         fsGetCollection('orders').catch(() => []),
         getAllBankAccountsFromFirestore().catch(() => []),
@@ -2430,7 +2470,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         getPosSettingsFromFirestore().catch(() => null),
         fsGetCollection('cash_requests').catch(() => []),
         fsGetCollection('loyalty_customers').catch(() => []),
-        fsGetCollection('pos_sessions').catch(() => [])
+        fsGetCollection('pos_sessions').catch(() => []),
+        fsGetCollection('werkpay_account_requests').catch(() => [])
       ]);
 
       // 1. Orders
@@ -2698,20 +2739,23 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
             const t = new Date(s.last_seen).getTime();
             return Number.isFinite(t) && (now - t) < 60000;
           })
-          .map((s: any) => ({
-            device_id: String(s.device_id),
-            ip_address: String(s.ip_address || 'Onbekend'),
-            user_name: String(s.user_name || 'Gast'),
-            app_mode: String(s.app_mode || 'pos'),
-            pos_screen: String(s.pos_screen || 'kassa'),
-            user_agent: String(s.user_agent || 'Browser'),
-            last_seen: String(s.last_seen)
-          }));
-        const sessSnap = JSON.stringify(recent.map(s => `${s.device_id}:${s.user_name}:${s.pos_screen}:${s.app_mode}`));
+          .map(parsePosSessionRow);
+        const sessSnap = JSON.stringify(recent.map(s => `${s.device_id}:${s.user_name}:${s.pos_screen}:${s.app_mode}:${s.device_label || ''}:${s.special_screen?.updated_at || 0}`));
         if (sessSnap !== cloudSnapshotsRef.current.sessions) {
           cloudSnapshotsRef.current.sessions = sessSnap;
           setActiveSessions(recent);
         }
+      }
+
+      // 11. WerkPay Account Requests
+      if (Array.isArray(dbAccountReqs)) {
+        const parsedReqs = dbAccountReqs
+          .map(fromFirestoreAccountRequest)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        setAccountRequests(parsedReqs);
+        try {
+          localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(parsedReqs));
+        } catch {}
       }
 
       setSyncStatus('synced');
@@ -2926,6 +2970,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         if (/tablet|ipad/i.test(ua)) deviceType = 'Tablet';
         if (currentPosUser?.username === 'rpi') deviceType = 'Raspberry Pi Kiosk';
 
+        const viewport = typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : '';
+        const tvModeActive = typeof document !== 'undefined' ? document.body.classList.contains('tv-mode-active') : false;
+
         await savePosSessionToFirestore({
           device_id: deviceId,
           ip_address: clientIp || 'Detecteren...',
@@ -2933,7 +2980,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           app_mode: appMode,
           pos_screen: posScreen,
           user_agent: deviceType,
-          last_seen: new Date().toISOString()
+          last_seen: new Date().toISOString(),
+          viewport,
+          tv_mode: tvModeActive
         });
       } catch {
         // silent
@@ -2941,7 +2990,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     };
 
     sendHeartbeat();
-    const interval = setInterval(sendHeartbeat, 15000);
+    const interval = setInterval(sendHeartbeat, 12000);
     return () => clearInterval(interval);
   }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen]);
 
@@ -3305,17 +3354,23 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
             const t = new Date(s.last_seen).getTime();
             return Number.isFinite(t) && (now - t) < 60000;
           })
-          .map((s: any) => ({
-            device_id: String(s.device_id),
-            ip_address: String(s.ip_address || 'Onbekend'),
-            user_name: String(s.user_name || 'Gast'),
-            app_mode: String(s.app_mode || 'pos'),
-            pos_screen: String(s.pos_screen || 'kassa'),
-            user_agent: String(s.user_agent || 'Browser'),
-            last_seen: String(s.last_seen)
-          }));
+          .map(parsePosSessionRow);
         setActiveSessions(recent);
       }, (err) => console.warn('Sessions listener error:', err))
+    );
+
+    // 10b. WerkPay Account Requests Realtime
+    unsubs.push(
+      fsSubscribeCollection('werkpay_account_requests', (rawReqs) => {
+        if (!isMounted || !rawReqs) return;
+        const parsedReqs = rawReqs
+          .map(fromFirestoreAccountRequest)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        setAccountRequests(parsedReqs);
+        try {
+          localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(parsedReqs));
+        } catch {}
+      }, (err) => console.warn('Account requests listener error:', err))
     );
 
     // 11. Global Audio & Security Broadcast Events (deduplicated by timestamp)
@@ -5412,6 +5467,281 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     return { success: true, message: `Alle ${filteredNew.length} overige ingelogde apparaten zijn direct live geblokkeerd!` };
   };
 
+  // Remote Session Monitor Control & Special Screen Execution
+  const myLiveSession = useMemo(
+    () => activeSessions.find(s => s.device_id === deviceId) || null,
+    [activeSessions, deviceId]
+  );
+
+  const currentSessionSpecialScreen = useMemo(() => {
+    if (!myLiveSession?.special_screen?.active) return null;
+    return myLiveSession.special_screen;
+  }, [myLiveSession]);
+
+  useEffect(() => {
+    const cmd = myLiveSession?.remote_command;
+    if (!cmd || !cmd.command_id) return;
+    if (handledRemoteCommandsRef.current.has(cmd.command_id)) return;
+    // Ignore stale commands older than 2 minutes on initial load
+    if (Date.now() - Number(cmd.issued_at || 0) > 120000) {
+      handledRemoteCommandsRef.current.add(cmd.command_id);
+      return;
+    }
+    handledRemoteCommandsRef.current.add(cmd.command_id);
+
+    if (cmd.reload) {
+      window.location.reload();
+      return;
+    }
+    if (cmd.target_app_mode) {
+      setAppMode(cmd.target_app_mode);
+      localStorage.setItem('wd_app_mode', cmd.target_app_mode);
+    }
+    if (cmd.target_pos_screen) {
+      setPosScreen(cmd.target_pos_screen);
+      localStorage.setItem('wd_pos_screen', cmd.target_pos_screen);
+    }
+    if (typeof cmd.force_tv_mode === 'boolean') {
+      window.dispatchEvent(new CustomEvent('wd_remote_tv_mode', { detail: { tvMode: cmd.force_tv_mode } }));
+    }
+    showToast(`🖥️ Scherm bijgewerkt door ${cmd.issued_by || 'Beheerder'}`, 'info');
+  }, [myLiveSession]);
+
+  const sendRemoteSessionCommand = async (
+    targetDeviceId: string,
+    cmd: Omit<RemoteSessionCommand, 'command_id' | 'issued_at' | 'issued_by'>
+  ): Promise<{ success: boolean; message: string }> => {
+    const target = activeSessions.find(s => s.device_id === targetDeviceId);
+    const fullCmd: RemoteSessionCommand = {
+      ...cmd,
+      command_id: `rcmd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      issued_by: currentPosUser?.name || currentPosUser?.username || 'Beheerder',
+      issued_at: Date.now()
+    };
+    try {
+      await sendRemoteSessionUpdateToFirestore(targetDeviceId, {
+        remote_command: fullCmd,
+        fallbackSession: target || undefined
+      });
+      return { success: true, message: `Commando verstuurd naar ${target?.device_label || target?.user_name || targetDeviceId}!` };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Versturen naar monitor mislukt.' };
+    }
+  };
+
+  const setSessionSpecialScreen = async (
+    targetDeviceId: string,
+    screen: RemoteSpecialScreen | null
+  ): Promise<{ success: boolean; message: string }> => {
+    const target = activeSessions.find(s => s.device_id === targetDeviceId);
+    try {
+      await sendRemoteSessionUpdateToFirestore(targetDeviceId, {
+        special_screen: screen,
+        fallbackSession: target || undefined
+      });
+      setActiveSessions(prev =>
+        prev.map(s => (s.device_id === targetDeviceId ? { ...s, special_screen: screen } : s))
+      );
+      return {
+        success: true,
+        message: screen?.active
+          ? `Speciaal beeld "${screen.title}" actief op ${target?.device_label || target?.user_name || targetDeviceId}!`
+          : `Normaal scherm hersteld op ${target?.device_label || target?.user_name || targetDeviceId}.`
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Bijwerken van speciaal beeld mislukt.' };
+    }
+  };
+
+  const renameSessionDevice = async (
+    targetDeviceId: string,
+    label: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const target = activeSessions.find(s => s.device_id === targetDeviceId);
+    const cleanLabel = label.trim().slice(0, 120);
+    try {
+      await sendRemoteSessionUpdateToFirestore(targetDeviceId, {
+        device_label: cleanLabel,
+        fallbackSession: target || undefined
+      });
+      setActiveSessions(prev =>
+        prev.map(s => (s.device_id === targetDeviceId ? { ...s, device_label: cleanLabel } : s))
+      );
+      return { success: true, message: `Monitornaam opgeslagen als "${cleanLabel}".` };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Naam opslaan mislukt.' };
+    }
+  };
+
+  // WerkPay Account Requests (Submit, Approve, Reject with reason)
+  const submitAccountRequest = async (params: {
+    desiredUsername: string;
+    accountHolder: string;
+    questionNote: string;
+    password: string;
+    pinCode: string;
+  }): Promise<{ success: boolean; message: string; request?: WerkPayAccountRequest }> => {
+    const cleanUsername = params.desiredUsername.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    const cleanHolder = params.accountHolder.trim();
+    const cleanQuestion = params.questionNote.trim();
+    const cleanPass = params.password.trim();
+    const cleanPin = params.pinCode.trim();
+
+    if (!cleanUsername || cleanUsername.length < 3) {
+      return { success: false, message: 'Kies een geldige gebruikersnaam (minimaal 3 tekens).' };
+    }
+    if (!cleanHolder) {
+      return { success: false, message: 'Vul je volledige naam in.' };
+    }
+    if (!cleanQuestion) {
+      return { success: false, message: 'Vul je vraag of toelichting in waarom je een account aanvraagt.' };
+    }
+    if (cleanPass.length < 4) {
+      return { success: false, message: 'Kies een wachtwoord van minimaal 4 tekens.' };
+    }
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      return { success: false, message: 'Kies een pincode van 4 tot 6 cijfers.' };
+    }
+
+    const existsInBank = bankAccountsRef.current.some(
+      a => String(a.username || '').trim().toLowerCase() === cleanUsername
+    );
+    if (existsInBank) {
+      return { success: false, message: `Gebruikersnaam "@${cleanUsername}" is al in gebruik bij WerkPay.` };
+    }
+
+    const existsPending = accountRequests.some(
+      r => r.desired_username.toLowerCase() === cleanUsername && r.status === 'pending'
+    );
+    if (existsPending) {
+      return { success: false, message: `Er staat al een openstaande aanvraag voor "@${cleanUsername}".` };
+    }
+
+    try {
+      const hashedPwd = await hashSecretPbkdf2(cleanPass);
+      const hashedPin = await hashSecretPbkdf2(cleanPin);
+      const req: WerkPayAccountRequest = {
+        id: `wpreq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        desired_username: cleanUsername,
+        account_holder: cleanHolder,
+        question_note: cleanQuestion,
+        password_hash: hashedPwd.hash,
+        password_salt: hashedPwd.salt,
+        pin_hash: hashedPin.hash,
+        pin_salt: hashedPin.salt,
+        hash_algo: 'pbkdf2-sha256',
+        status: 'pending',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        device_id: deviceId
+      };
+
+      await saveAccountRequestToFirestore(req);
+      setAccountRequests(prev => {
+        const next = [req, ...prev.filter(r => r.id !== req.id)];
+        try {
+          localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      return {
+        success: true,
+        message: `Aanvraag voor "@${cleanUsername}" ingediend! Een beheerder beoordeelt je aanvraag zo snel mogelijk.`,
+        request: req
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Aanvraag indienen mislukt.' };
+    }
+  };
+
+  const approveAccountRequest = async (
+    requestId: string,
+    initialBalance = 10,
+    managerNote = ''
+  ): Promise<{ success: boolean; message: string }> => {
+    const req = accountRequests.find(r => r.id === requestId);
+    if (!req) return { success: false, message: 'Aanvraag niet gevonden.' };
+
+    const cleanUsername = req.desired_username.trim().toLowerCase();
+    const alreadyExists = bankAccountsRef.current.some(
+      a => String(a.username || '').trim().toLowerCase() === cleanUsername
+    );
+    if (alreadyExists) {
+      return { success: false, message: `Account "@${cleanUsername}" bestaat al in WerkPay.` };
+    }
+
+    const r1 = Math.floor(1000 + Math.random() * 9000);
+    const r2 = Math.floor(1000 + Math.random() * 9000);
+    const r3 = Math.floor(1000 + Math.random() * 9000);
+    const r4 = Math.floor(1000 + Math.random() * 9000);
+
+    const saveRes = await saveBankAccount({
+      username: cleanUsername,
+      account_holder: req.account_holder,
+      password_hash: req.password_hash,
+      password_salt: req.password_salt,
+      pin_hash: req.pin_hash,
+      pin_salt: req.pin_salt,
+      hash_algo: req.hash_algo || 'pbkdf2-sha256',
+      balance: Math.max(0, Number(initialBalance) || 0),
+      is_admin: false,
+      card_uid: `${r1} ${r2} ${r3} ${r4}`,
+      created_at: new Date().toISOString()
+    });
+
+    if (!saveRes.success) {
+      return { success: false, message: saveRes.message || 'Kon bankrekening niet aanmaken.' };
+    }
+
+    const reviewer = currentPosUser?.name || currentBankAccount?.account_holder || 'Beheerder';
+    const updatedReq: WerkPayAccountRequest = {
+      ...req,
+      status: 'approved',
+      initial_balance: Math.max(0, Number(initialBalance) || 0),
+      manager_note: managerNote.trim() || undefined,
+      reviewed_by: reviewer,
+      reviewed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+
+    await saveAccountRequestToFirestore(updatedReq);
+    setAccountRequests(prev => prev.map(r => (r.id === req.id ? updatedReq : r)));
+    logAuditAction('WERKPAY_AANVRAAG_GOEDGEKEURD', `WerkPay account @${cleanUsername} goedgekeurd met €${Number(initialBalance || 0).toFixed(2)} startsaldo.`);
+    return { success: true, message: `Account "@${cleanUsername}" goedgekeurd en aangemaakt!` };
+  };
+
+  const rejectAccountRequest = async (
+    requestId: string,
+    rejectionReason: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const req = accountRequests.find(r => r.id === requestId);
+    if (!req) return { success: false, message: 'Aanvraag niet gevonden.' };
+    const cleanReason = rejectionReason.trim();
+    if (!cleanReason) {
+      return { success: false, message: 'Geef een duidelijke reden op waarom de aanvraag is afgewezen.' };
+    }
+
+    const reviewer = currentPosUser?.name || currentBankAccount?.account_holder || 'Beheerder';
+    const updatedReq: WerkPayAccountRequest = {
+      ...req,
+      status: 'rejected',
+      rejection_reason: cleanReason,
+      reviewed_by: reviewer,
+      reviewed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+
+    await saveAccountRequestToFirestore(updatedReq);
+    setAccountRequests(prev => prev.map(r => (r.id === req.id ? updatedReq : r)));
+    logAuditAction('WERKPAY_AANVRAAG_AFGEWEZEN', `Aanvraag @${req.desired_username} afgewezen. Reden: ${cleanReason}`);
+    return { success: true, message: `Aanvraag voor "@${req.desired_username}" afgewezen.` };
+  };
+
+  const deleteAccountRequest = async (requestId: string): Promise<void> => {
+    await deleteAccountRequestFromFirestore(requestId);
+    setAccountRequests(prev => prev.filter(r => r.id !== requestId));
+  };
+
   const transferWerkPay = async (
     to: string,
     amount: number,
@@ -6775,6 +7105,15 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         unblockDeviceOrIp,
         blockAllOtherDevices,
         activeSessions,
+        currentSessionSpecialScreen,
+        sendRemoteSessionCommand,
+        setSessionSpecialScreen,
+        renameSessionDevice,
+        accountRequests,
+        submitAccountRequest,
+        approveAccountRequest,
+        rejectAccountRequest,
+        deleteAccountRequest,
         isBlocked,
         blockedReason,
         clientIp,

@@ -34,16 +34,35 @@ import {
   Radio,
   Palette,
   Lock,
-  Printer
+  Printer,
+  Monitor,
+  Headphones
 } from 'lucide-react';
 import { getStatusMeta } from '../services/orderStatus';
 
+export interface PortoHeaderStatus {
+  connected: boolean;
+  channelLabel: string;
+  transmitting: boolean;
+  onlineCount: number;
+  anyoneSpeaking: boolean;
+}
+
 interface HeaderProps {
   onOpenGithub?: () => void;
+  onOpenRemoteMonitors?: () => void;
+  onTogglePorto?: () => void;
+  portoStatus?: PortoHeaderStatus;
   hideHeader?: boolean;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false }) => {
+export const Header: React.FC<HeaderProps> = ({
+  onOpenGithub,
+  onOpenRemoteMonitors,
+  onTogglePorto,
+  portoStatus,
+  hideHeader = false
+}) => {
   const { 
     appMode, 
     setAppMode, 
@@ -75,8 +94,12 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
     cart,
     activeUserOrders,
     setTrackedOrderNo,
-    getUserOrders
+    getUserOrders,
+    accountRequests,
+    activeSessions
   } = useApp();
+
+  const pendingAccountRequestsCount = accountRequests.filter(r => r.status === 'pending').length;
 
   const [showPosLoginModal, setShowPosLoginModal] = useState(false);
   const [showPayLoginModal, setShowPayLoginModal] = useState(false);
@@ -278,21 +301,66 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
             )}
           </button>
 
-          <button
-            onClick={() => setAppMode('werkpay')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${
-              appMode === 'werkpay'
-                ? 'bg-cyan-500 text-slate-950 shadow-md'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-            }`}
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>WerkPay Bank</span>
-          </button>
-        </div>
+            <button
+              onClick={() => { setAppMode('werkpay'); }}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-all ${
+                appMode === 'werkpay'
+                  ? 'bg-cyan-500 text-slate-950 shadow-md'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+              }`}
+            >
+              <CreditCard className="w-4 h-4" />
+              <span>WerkPay Bank</span>
+              {(currentBankAccount?.is_admin || currentPosUser?.is_admin) && pendingAccountRequestsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-amber-400 text-slate-950">
+                  {pendingAccountRequestsCount}
+                </span>
+              )}
+            </button>
+          </div>
 
         {/* Right Status Bars: Firebase Live Dot & User Status */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {/* Staff Live Voice Porto Button */}
+          {isLoggedInStaff && onTogglePorto && (
+            <button
+              type="button"
+              onClick={onTogglePorto}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border transition ${
+                portoStatus?.transmitting
+                  ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
+                  : portoStatus?.connected
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                  : 'bg-slate-800/80 border-slate-700/60 text-slate-300 hover:text-white hover:bg-slate-700'
+              }`}
+              title="Open Medewerker Porto (live stem voor oortjes)"
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span className="text-[11px] hidden sm:inline">
+                {portoStatus?.connected ? `Porto · ${portoStatus.channelLabel}` : 'Porto'}
+              </span>
+              {portoStatus?.anyoneSpeaking && (
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              )}
+            </button>
+          )}
+
+          {/* Remote Second Monitor & Preview Button */}
+          {!isCustomer && (canAccessManager || canAccessPickupControl) && onOpenRemoteMonitors && (
+            <button
+              type="button"
+              onClick={onOpenRemoteMonitors}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border bg-cyan-950/50 border-cyan-500/40 text-cyan-300 hover:bg-cyan-900/50 transition"
+              title="Beheer achterste monitoren, bekijk live preview en zet speciaal beeld klaar"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span className="text-[11px] hidden lg:inline">Monitoren</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-200 text-[10px] font-mono font-black">
+                {activeSessions.length}
+              </span>
+            </button>
+          )}
+
           {/* Sound Toggle Button */}
           <button
             onClick={() => {
@@ -723,6 +791,11 @@ export const Header: React.FC<HeaderProps> = ({ onOpenGithub, hideHeader = false
             >
               <ShieldCheck className="w-4 h-4" />
               <span>Alle Accounts (Manager)</span>
+              {pendingAccountRequestsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                  {pendingAccountRequestsCount}
+                </span>
+              )}
             </button>
           )}
         </div>

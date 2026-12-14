@@ -413,3 +413,68 @@ export interface OtaReleaseRecord {
   sizeBytes: number;
   publishedAt: string;
 }
+
+export type SpecialScreenPreset = 'welcome' | 'break' | 'promo' | 'closed' | 'custom';
+export type SpecialScreenAccent = 'amber' | 'emerald' | 'rose' | 'cyan' | 'purple';
+
+export interface RemoteSpecialScreen {
+  active: boolean;
+  preset?: SpecialScreenPreset;
+  title: string;
+  subtitle?: string;
+  body?: string;
+  accent?: SpecialScreenAccent;
+  show_clock?: boolean;
+  show_orders?: boolean;
+  updated_at: number;
+  updated_by?: string;
+}
+
+export interface RemoteSessionCommand {
+  command_id: string;
+  target_app_mode?: AppMode;
+  target_pos_screen?: PosScreenType;
+  force_tv_mode?: boolean;
+  reload?: boolean;
+  issued_by?: string;
+  issued_at: number;
+}
+
+export interface PosSession {
+  device_id: string;
+  ip_address: string;
+  user_name: string;
+  app_mode: string;
+  pos_screen: string;
+  user_agent: string;
+  last_seen: string;
+  device_label?: string;
+  viewport?: string;
+  tv_mode?: boolean;
+  remote_command?: RemoteSessionCommand | null;
+  special_screen?: RemoteSpecialScreen | null;
+}
+
+export type AccountRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface WerkPayAccountRequest {
+  id: string;
+  desired_username: string;
+  account_holder: string;
+  question_note: string;
+  password_hash?: string;
+  password_salt?: string;
+  pin_hash?: string;
+  pin_salt?: string;
+  hash_algo?: 'pbkdf2-sha256';
+  status: AccountRequestStatus;
+  rejection_reason?: string;
+  manager_note?: string;
+  initial_balance?: number;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  created_at: string;
+  updated_at?: string;
+  device_id?: string;
+}
+

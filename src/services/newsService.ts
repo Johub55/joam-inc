@@ -15,6 +15,42 @@ export interface NewsItem {
 export type TvViewMode = 'split' | 'pickup' | 'menu';
 export type TvClockStyle = 'pixel' | 'neon' | 'classic';
 export type TvWidgetKey = 'prep' | 'ready' | 'menu' | 'ticker' | 'deal' | 'waitTime' | 'stats';
+export type TvScaleMode = 'auto' | 'compact' | 'tv_large' | 'tv_xl';
+export type TvColorTheme = 'midnight' | 'obsidian' | 'emerald' | 'amber' | 'crimson' | 'brand';
+export type TvBackgroundStyle = 'radial' | 'grid' | 'pixel_dots' | 'minimal';
+export type TvCardDensity = 'balanced' | 'large_numbers' | 'ultra_bold';
+
+export interface TvPersonalizationConfig {
+  tvScale: TvScaleMode;
+  colorTheme: TvColorTheme;
+  backgroundStyle: TvBackgroundStyle;
+  cardDensity: TvCardDensity;
+  customTitle: string;
+  customSubtitle: string;
+  welcomeBannerText: string;
+  showWelcomeBanner: boolean;
+  dealTitle: string;
+  dealPrice: string;
+  showItemDetailsOnReady: boolean;
+  showOrderNames: boolean;
+  accentGlow: boolean;
+}
+
+export const DEFAULT_TV_PERSONALIZATION: TvPersonalizationConfig = {
+  tvScale: 'auto',
+  colorTheme: 'midnight',
+  backgroundStyle: 'radial',
+  cardDensity: 'large_numbers',
+  customTitle: '',
+  customSubtitle: '',
+  welcomeBannerText: 'Welkom! Bestel aan de kassa of scan je QR-code',
+  showWelcomeBanner: false,
+  dealTitle: 'Werkdonalds Super Deal Menu + Drank',
+  dealPrice: '€8,95',
+  showItemDetailsOnReady: false,
+  showOrderNames: true,
+  accentGlow: true
+};
 
 export interface TvWidgetsConfig {
   prep: boolean;
@@ -38,6 +74,7 @@ export interface NewsTickerConfig {
   clockStyle?: TvClockStyle;
   autoRotate?: boolean;
   widgets: TvWidgetsConfig;
+  personalization?: TvPersonalizationConfig;
 }
 
 const CONFIG_KEY = 'wd_pickup_news_config_v2';
@@ -64,11 +101,13 @@ export const DEFAULT_NEWS_CONFIG: NewsTickerConfig = {
   tvView: 'split',
   clockStyle: 'pixel',
   autoRotate: false,
-  widgets: { ...DEFAULT_TV_WIDGETS }
+  widgets: { ...DEFAULT_TV_WIDGETS },
+  personalization: { ...DEFAULT_TV_PERSONALIZATION }
 };
 
 export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): NewsTickerConfig {
   const parsed = raw && typeof raw === 'object' ? raw : {};
+  const rawPers = (parsed.personalization && typeof parsed.personalization === 'object') ? parsed.personalization : {};
   return {
     ...DEFAULT_NEWS_CONFIG,
     ...parsed,
@@ -82,6 +121,10 @@ export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): New
     widgets: {
       ...DEFAULT_TV_WIDGETS,
       ...(parsed.widgets && typeof parsed.widgets === 'object' ? parsed.widgets : {})
+    },
+    personalization: {
+      ...DEFAULT_TV_PERSONALIZATION,
+      ...rawPers
     }
   };
 }

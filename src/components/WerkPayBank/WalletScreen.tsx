@@ -21,10 +21,16 @@ import {
   BellRing,
   ExternalLink,
   Radio,
-  ShoppingBag
+  ShoppingBag,
+  UserPlus,
+  Search,
+  AlertCircle,
+  CheckCircle2,
+  XCircle
 } from 'lucide-react';
 import { getStatusMeta, isOrderReady } from '../../services/orderStatus';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
+import { showToast } from '../../services/appToast';
 
 export const WalletScreen: React.FC = () => {
   const {
@@ -42,13 +48,36 @@ export const WalletScreen: React.FC = () => {
     setPosScreen,
     isUserOrder,
     activeUserOrders,
-    getUserOrders
+    getUserOrders,
+    accountRequests,
+    submitAccountRequest,
+    deviceId
   } = useApp();
+
+  const [authTab, setAuthTab] = useState<'login' | 'request'>('login');
 
   // Login form state - clean and secured, no prefilled credentials
   const [loginUser, setLoginUser] = useState<string>('');
   const [loginSecret, setLoginSecret] = useState<string>('');
   const [loginError, setLoginError] = useState<string>('');
+
+  // Account Request form state
+  const [reqUsername, setReqUsername] = useState<string>('');
+  const [reqHolder, setReqHolder] = useState<string>('');
+  const [reqQuestion, setReqQuestion] = useState<string>('');
+  const [reqPassword, setReqPassword] = useState<string>('');
+  const [reqPin, setReqPin] = useState<string>('');
+  const [reqSubmitting, setReqSubmitting] = useState<boolean>(false);
+  const [reqFeedback, setReqFeedback] = useState<{ success: boolean; text: string } | null>(null);
+  const [statusLookupUsername, setStatusLookupUsername] = useState<string>('');
+  const [myReqIds, setMyReqIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('wd_my_werkpay_req_ids');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Top Up State
   const [depositAmount, setDepositAmount] = useState<string>('20.00');
@@ -66,6 +95,53 @@ export const WalletScreen: React.FC = () => {
 
   // Copied UID state
   const [isCopied, setIsCopied] = useState<boolean>(false);
+
+  const normalizedReqUsername = reqUsername.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+  const usernameTaken = Boolean(
+    normalizedReqUsername &&
+      bankAccounts.some(a => String(a.username || '').trim().toLowerCase() === normalizedReqUsername)
+  );
+  const usernamePending = Boolean(
+    normalizedReqUsername &&
+      accountRequests.some(r => r.desired_username.toLowerCase() === normalizedReqUsername && r.status === 'pending')
+  );
+
+  const visibleStatusRequests = React.useMemo(() => {
+    const q = statusLookupUsername.trim().replace(/^@+/, '').toLowerCase();
+    return accountRequests.filter(r => {
+      if (q) return r.desired_username.toLowerCase().includes(q) || r.account_holder.toLowerCase().includes(q);
+      return myReqIds.includes(r.id) || (deviceId && r.device_id === deviceId);
+    });
+  }, [accountRequests, statusLookupUsername, myReqIds, deviceId]);
+
+  const handleSubmitAccountRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReqFeedback(null);
+    setReqSubmitting(true);
+    const res = await submitAccountRequest({
+      desiredUsername: reqUsername,
+      accountHolder: reqHolder,
+      questionNote: reqQuestion,
+      password: reqPassword,
+      pinCode: reqPin
+    });
+    setReqSubmitting(false);
+    setReqFeedback({ success: res.success, text: res.message });
+    if (res.success && res.request) {
+      const nextIds = [res.request.id, ...myReqIds.filter(id => id !== res.request!.id)].slice(0, 20);
+      setMyReqIds(nextIds);
+      try {
+        localStorage.setItem('wd_my_werkpay_req_ids', JSON.stringify(nextIds));
+      } catch {}
+      showToast(res.message, 'success');
+      setReqPassword('');
+      setReqPin('');
+      setReqQuestion('');
+      setStatusLookupUsername(res.request.desired_username);
+    } else {
+      showToast(res.message, 'error');
+    }
+  };
 
   const handleCopyUid = () => {
     if (!currentBankAccount?.card_uid) return;
@@ -182,65 +258,299 @@ export const WalletScreen: React.FC = () => {
 
       {/* If Not Logged In */}
       {!currentBankAccount ? (
-        <div className="max-w-md w-full mx-auto my-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl space-y-4">
-          <div className="text-center space-y-1">
-            <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 text-cyan-400 mx-auto flex items-center justify-center mb-2">
-              <CreditCard className="w-6 h-6" />
-            </div>
-            <h2 className="text-lg font-black text-white">Inloggen bij WerkPay</h2>
-            <p className="text-xs text-slate-400">
-              Bekijk je pas, saldo en bestellingen.
-            </p>
-          </div>
-
-          <form onSubmit={handleLogin} className="space-y-3 text-xs">
-            <div>
-              <label className="text-slate-400 font-bold block mb-1">Gebruikersnaam</label>
-              <input
-                type="text"
-                required
-                value={loginUser}
-                onChange={e => setLoginUser(e.target.value)}
-                placeholder="Gebruikersnaam..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white font-mono text-sm focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-
-            <div>
-              <label className="text-slate-400 font-bold block mb-1">
-                Wachtwoord / PIN
-              </label>
-              <input
-                type="password"
-                required
-                value={loginSecret}
-                onChange={e => setLoginSecret(e.target.value)}
-                placeholder="••••••••"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-
-            {loginError && (
-              <p className="text-rose-400 text-xs font-bold bg-rose-500/10 p-2.5 rounded-xl border border-rose-500/20">
-                {loginError}
-              </p>
-            )}
-
+        <div className="max-w-xl w-full mx-auto my-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl space-y-5">
+          {/* Tab Switcher: Inloggen vs Account Aanvragen */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 border border-slate-800 rounded-2xl text-xs font-black">
             <button
-              type="submit"
-              className="w-full py-3 rounded-xl font-black text-sm bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-lg shadow-cyan-500/20 transition"
+              type="button"
+              onClick={() => setAuthTab('login')}
+              className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 transition ${
+                authTab === 'login'
+                  ? 'bg-cyan-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
             >
-              Inloggen
+              <LogIn className="w-4 h-4" />
+              <span>Inloggen</span>
             </button>
-          </form>
-
-          <div className="flex items-center gap-2.5">
-            <div className="flex-1 h-px bg-slate-800" />
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">of met NFC</span>
-            <div className="flex-1 h-px bg-slate-800" />
+            <button
+              type="button"
+              onClick={() => setAuthTab('request')}
+              className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 transition ${
+                authTab === 'request'
+                  ? 'bg-amber-400 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>Account Aanvragen &amp; Status</span>
+            </button>
           </div>
 
-          <PicoCardLoginPanel mode="werkpay" compact inlineStrip />
+          {authTab === 'login' ? (
+            <>
+              <div className="text-center space-y-1">
+                <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 text-cyan-400 mx-auto flex items-center justify-center mb-2">
+                  <CreditCard className="w-6 h-6" />
+                </div>
+                <h2 className="text-lg font-black text-white">Inloggen bij WerkPay</h2>
+                <p className="text-xs text-slate-400">
+                  Bekijk je pas, saldo en bestellingen.
+                </p>
+              </div>
+
+              <form onSubmit={handleLogin} className="space-y-3 text-xs">
+                <div>
+                  <label className="text-slate-400 font-bold block mb-1">Gebruikersnaam</label>
+                  <input
+                    type="text"
+                    required
+                    value={loginUser}
+                    onChange={e => setLoginUser(e.target.value)}
+                    placeholder="Gebruikersnaam..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white font-mono text-sm focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-slate-400 font-bold block mb-1">
+                    Wachtwoord / PIN
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={loginSecret}
+                    onChange={e => setLoginSecret(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white text-sm focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+
+                {loginError && (
+                  <p className="text-rose-400 text-xs font-bold bg-rose-500/10 p-2.5 rounded-xl border border-rose-500/20">
+                    {loginError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-xl font-black text-sm bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-lg shadow-cyan-500/20 transition"
+                >
+                  Inloggen
+                </button>
+              </form>
+
+              <div className="flex items-center gap-2.5">
+                <div className="flex-1 h-px bg-slate-800" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">of met NFC</span>
+                <div className="flex-1 h-px bg-slate-800" />
+              </div>
+
+              <PicoCardLoginPanel mode="werkpay" compact inlineStrip />
+            </>
+          ) : (
+            <div className="space-y-5">
+              <div className="text-center space-y-1">
+                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 mx-auto flex items-center justify-center mb-2">
+                  <UserPlus className="w-6 h-6" />
+                </div>
+                <h2 className="text-lg font-black text-white">WerkPay Account Aanvragen</h2>
+                <p className="text-xs text-slate-400">
+                  Dien je gewenste gebruikersnaam en vraag/toelichting in. Een beheerder beoordeelt je aanvraag.
+                </p>
+              </div>
+
+              <form onSubmit={handleSubmitAccountRequest} className="space-y-3 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400 font-bold">Gewenste gebruikersnaam</label>
+                      {normalizedReqUsername.length >= 3 && (
+                        <span className={`text-[10px] font-black ${
+                          usernameTaken || usernamePending ? 'text-rose-400' : 'text-emerald-400'
+                        }`}>
+                          {usernameTaken ? 'Bezet' : usernamePending ? 'Aangevraagd' : 'Beschikbaar ✓'}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={reqUsername}
+                      onChange={e => setReqUsername(e.target.value)}
+                      placeholder="bv. jan_kassa"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white font-mono focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-slate-400 font-bold block mb-1">Volledige naam</label>
+                    <input
+                      type="text"
+                      required
+                      value={reqHolder}
+                      onChange={e => setReqHolder(e.target.value)}
+                      placeholder="bv. Jan de Vries"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-slate-400 font-bold block mb-1">
+                    Vraag / Toelichting aan beheerder
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={reqQuestion}
+                    onChange={e => setReqQuestion(e.target.value)}
+                    placeholder="Waarvoor wil je dit WerkPay account gebruiken, of stel je vraag aan de beheerder..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-slate-400 font-bold block mb-1">Gewenst wachtwoord</label>
+                    <input
+                      type="password"
+                      required
+                      minLength={4}
+                      value={reqPassword}
+                      onChange={e => setReqPassword(e.target.value)}
+                      placeholder="Min. 4 tekens"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 font-bold block mb-1">Gewenste pincode (4–6 cijfers)</label>
+                    <input
+                      type="password"
+                      required
+                      maxLength={6}
+                      pattern="\d{4,6}"
+                      value={reqPin}
+                      onChange={e => setReqPin(e.target.value.replace(/\D/g, ''))}
+                      placeholder="bv. 1234"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-white font-mono focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                {reqFeedback && (
+                  <div className={`p-3 rounded-xl border text-xs font-bold ${
+                    reqFeedback.success
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  }`}>
+                    {reqFeedback.text}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={reqSubmitting || usernameTaken || usernamePending}
+                  className="w-full py-3 rounded-xl font-black text-sm bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 shadow-lg transition"
+                >
+                  {reqSubmitting ? 'Aanvraag versturen...' : 'WerkPay Account Aanvragen'}
+                </button>
+              </form>
+
+              {/* Status Bekijken */}
+              <div className="pt-4 border-t border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                    Status van jouw aanvraag bekijken
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={statusLookupUsername}
+                    onChange={e => setStatusLookupUsername(e.target.value)}
+                    placeholder="Zoek op jouw @gebruikersnaam om status/reden te zien..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+
+                {visibleStatusRequests.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 text-center py-2">
+                    Geen aanvragen gevonden. Vul je gebruikersnaam hierboven in om de status op te zoeken.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1 custom-scroll">
+                    {visibleStatusRequests.map(req => (
+                      <div
+                        key={req.id}
+                        className={`p-3 rounded-2xl border text-xs space-y-1.5 ${
+                          req.status === 'approved'
+                            ? 'bg-emerald-950/30 border-emerald-500/50'
+                            : req.status === 'rejected'
+                            ? 'bg-rose-950/30 border-rose-500/50'
+                            : 'bg-slate-950 border-amber-500/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono font-black text-white">@{req.desired_username}</span>
+                            <span className="text-slate-400 ml-2">({req.account_holder})</span>
+                          </div>
+                          {req.status === 'pending' && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black">
+                              In behandeling
+                            </span>
+                          )}
+                          {req.status === 'approved' && (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Goedgekeurd
+                            </span>
+                          )}
+                          {req.status === 'rejected' && (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-black flex items-center gap-1">
+                              <XCircle className="w-3 h-3" /> Afgewezen
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="text-[11px] text-slate-300">
+                          <span className="text-slate-500">Jouw vraag/reden:</span> {req.question_note}
+                        </p>
+
+                        {req.status === 'rejected' && req.rejection_reason && (
+                          <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-rose-400 block">
+                              Reden van afwijzing {req.reviewed_by ? `door ${req.reviewed_by}` : ''}:
+                            </span>
+                            <p className="font-bold mt-0.5">{req.rejection_reason}</p>
+                          </div>
+                        )}
+
+                        {req.status === 'approved' && (
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-emerald-300 font-bold">
+                              Account is aangemaakt{typeof req.initial_balance === 'number' ? ` met ${euro(req.initial_balance)} saldo` : ''}!
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLoginUser(req.desired_username);
+                                setAuthTab('login');
+                              }}
+                              className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px]"
+                            >
+                              Nu Inloggen
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* Logged In Wallet View */
