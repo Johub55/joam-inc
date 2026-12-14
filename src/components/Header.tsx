@@ -38,7 +38,7 @@ import {
   Monitor,
   Headphones
 } from 'lucide-react';
-import { getStatusMeta } from '../services/orderStatus';
+import { getStatusMeta, isOrderInProgress } from '../services/orderStatus';
 
 export interface PortoHeaderStatus {
   connected: boolean;
@@ -115,7 +115,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'bg-rose-950', label: 'Rood Accent', dot: 'bg-rose-500' }
   ];
 
-  const activeKitchenCount = orders.filter(o => o.status === 'new').length;
+  const activeKitchenCount = orders.filter(o => isOrderInProgress(o.status)).length;
   const cartItemCount = cart.reduce((sum, item) => sum + item.qty, 0);
   const [soundActive, setSoundActive] = useState<boolean>(AudioFX.isEnabled);
 

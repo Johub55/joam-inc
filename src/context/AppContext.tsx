@@ -125,9 +125,12 @@ import {
   adjustBankBalanceTransaction,
   savePosUserToFirestore,
   deletePosUserFromFirestore,
+  fromFirestoreInventoryItem,
   saveInventoryItemToFirestore,
+  deleteInventoryItemFromFirestore,
   saveInventoryBatchToFirestore,
   saveCouponToFirestore,
+  deleteCouponFromFirestore,
   saveGiftCardToFirestore,
   deleteGiftCardFromFirestore,
   saveCashRequestToFirestore,
@@ -324,6 +327,10 @@ interface AppContextType {
   syncProducts: () => Promise<void>;
   buyInventory: (id: number, amount: number) => void;
   addInventoryItem: (item: Omit<InventoryItem, 'id'>) => void;
+  updateInventoryItem: (item: InventoryItem) => void;
+  deleteInventoryItem: (id: number) => void;
+  resetTotalExpenses: () => Promise<void>;
+  syncInventory: () => Promise<void>;
 
   // Coupons & Gift Cards
   createGiftCard: (
@@ -1296,10 +1303,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isRealtimeActive, setIsRealtimeActive] = useState<boolean>(true);
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(new Date());
 
+  const loadNumberSetInit = (storageKey: string): Set<number> => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return new Set(parsed.map((x: any) => Number(x)).filter((n) => Number.isFinite(n)));
+        }
+      }
+    } catch {}
+    return new Set();
+  };
+  const deletedProductIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_deleted_product_ids'));
+
   const mergeMissingVoordeelMenus = useCallback((existing: Product[]): Product[] => {
     const existingIds = new Set(existing.map((p) => Number(p.id)));
     const newDefaults = ALL_DEFAULT_PRODUCTS.filter(
-      (defP) => defP.cat === "Voordeelmenu's" && !existingIds.has(Number(defP.id))
+      (defP) =>
+        defP.cat === "Voordeelmenu's" &&
+        !existingIds.has(Number(defP.id)) &&
+        !deletedProductIdsRef.current.has(Number(defP.id))
     );
     if (newDefaults.length === 0) return existing;
     return [...existing, ...newDefaults].sort((a, b) => Number(a.id) - Number(b.id));
@@ -2277,6 +2301,26 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   customBrandingRef.current = customBranding;
   const ordersRef = useRef(orders);
   ordersRef.current = orders;
+  const productsRef = useRef(products);
+  productsRef.current = products;
+  const inventoryRef = useRef(inventory);
+  inventoryRef.current = inventory;
+  const totalExpensesRef = useRef(totalExpenses);
+  totalExpensesRef.current = totalExpenses;
+  const totalExpensesUpdatedAtRef = useRef<number>((() => {
+    try {
+      const v = Number(localStorage.getItem('wd_expenses_updated_at') || 0);
+      return Number.isFinite(v) ? v : 0;
+    } catch {
+      return 0;
+    }
+  })());
+  const orderStopActiveRef = useRef(orderStopActive);
+  orderStopActiveRef.current = orderStopActive;
+  const orderStopTextRef = useRef(orderStopText);
+  orderStopTextRef.current = orderStopText;
+  const pickupClosedRef = useRef(pickupClosed);
+  pickupClosedRef.current = pickupClosed;
   const bankAccountsRef = useRef(bankAccounts);
   bankAccountsRef.current = bankAccounts;
   const posUsersRef = useRef(posUsers);
@@ -2307,13 +2351,18 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   const pendingBankWritesRef = useRef<Map<string, PendingBankWrite>>(new Map());
   const cloudKnownPosKeysRef = useRef<Set<string>>(loadStringSet('wd_cloud_known_pos_users'));
   const deletedPosKeysRef = useRef<Set<string>>(loadStringSet('wd_deleted_pos_usernames'));
-  const cloudKnownCouponIdsRef = useRef<Set<number>>(new Set());
-  const cloudKnownGiftCardIdsRef = useRef<Set<number>>(new Set());
+  const cloudKnownCouponIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_cloud_known_coupons'));
+  const deletedCouponIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_deleted_coupon_ids'));
+  const cloudKnownGiftCardIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_cloud_known_gift_cards'));
+  const deletedGiftCardIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_deleted_gift_card_ids'));
+  const cloudKnownInventoryIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_cloud_known_inventory'));
+  const deletedInventoryIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_deleted_inventory_ids'));
 
   const cloudSnapshotsRef = useRef<{
     bank: string;
     users: string;
     products: string;
+    inventory: string;
     coupons: string;
     giftCards: string;
     cashReqs: string;
@@ -2326,6 +2375,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     bank: '',
     users: '',
     products: '',
+    inventory: '',
     coupons: '',
     giftCards: '',
     cashReqs: '',
@@ -2339,9 +2389,37 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   // Apply parsed settings snapshot helper (reused by fetchCloudData and pos_settings subscription)
   const applyRemoteSettings = useCallback((dbSettings: Record<string, any> | null) => {
     if (!dbSettings) return;
-    const localOrderStop = localStorage.getItem('wd_order_stop') === 'true';
-    setOrderStopActive(localOrderStop || Boolean(dbSettings.order_stop_active));
-    setPickupClosed(Boolean(dbSettings.pickup_closed));
+    if (dbSettings.order_stop_active !== undefined) {
+      const remoteOrderStop = Boolean(dbSettings.order_stop_active);
+      orderStopActiveRef.current = remoteOrderStop;
+      setOrderStopActive(remoteOrderStop);
+      localStorage.setItem('wd_order_stop', String(remoteOrderStop));
+    }
+    if (dbSettings.pickup_closed !== undefined) {
+      const remotePickupClosed = Boolean(dbSettings.pickup_closed);
+      pickupClosedRef.current = remotePickupClosed;
+      setPickupClosed(remotePickupClosed);
+      localStorage.setItem('wd_pickup_closed', String(remotePickupClosed));
+    }
+
+    if (typeof dbSettings.total_expenses === 'number' && Number.isFinite(dbSettings.total_expenses)) {
+      const remoteExpTs = Number(dbSettings.total_expenses_updated_at || 0);
+      const localExpTs = totalExpensesUpdatedAtRef.current;
+      if (remoteExpTs >= localExpTs || (remoteExpTs === 0 && totalExpensesRef.current === 0)) {
+        const nextExp = Math.max(0, Math.round(dbSettings.total_expenses * 100) / 100);
+        totalExpensesRef.current = nextExp;
+        if (remoteExpTs > 0) {
+          totalExpensesUpdatedAtRef.current = remoteExpTs;
+          try {
+            localStorage.setItem('wd_expenses_updated_at', String(remoteExpTs));
+          } catch {}
+        }
+        setTotalExpenses(nextExp);
+        try {
+          localStorage.setItem('wd_expenses', String(nextExp));
+        } catch {}
+      }
+    }
 
     if (dbSettings.order_stop_text) {
       setOrderStopTextState(dbSettings.order_stop_text);
@@ -2452,6 +2530,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         dbBankTxs,
         dbUsers,
         dbProducts,
+        dbInventory,
         dbCoupons,
         dbGiftCards,
         dbSettings,
@@ -2465,6 +2544,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         fsGetCollection('bank_transactions').catch(() => []),
         fsGetCollection('pos_users').catch(() => []),
         fsGetCollection('products').catch(() => []),
+        fsGetCollection('inventory').catch(() => []),
         fsGetCollection('coupons').catch(() => []),
         fsGetCollection('gift_cards').catch(() => []),
         getPosSettingsFromFirestore().catch(() => null),
@@ -2631,13 +2711,38 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const parsedProducts = mergeMissingVoordeelMenus(
           dbProducts
             .map(fromFirestoreProduct)
+            .filter(p => !deletedProductIdsRef.current.has(Number(p.id)))
             .sort((a, b) => Number(a.id) - Number(b.id))
         );
         const prodSnap = JSON.stringify(parsedProducts);
         if (prodSnap !== cloudSnapshotsRef.current.products) {
           cloudSnapshotsRef.current.products = prodSnap;
+          productsRef.current = parsedProducts;
           setProducts(parsedProducts);
           localStorage.setItem('wd_products', prodSnap);
+        }
+      }
+
+      // 4b. Inventory (Voorraad)
+      if (Array.isArray(dbInventory) && dbInventory.length > 0 && !isShadowbanned) {
+        const remoteInv: InventoryItem[] = dbInventory.map(fromFirestoreInventoryItem);
+        const { merged: parsedInv, nextKnownCloudIds } = mergeByIdWithCloud({
+          local: inventoryRef.current,
+          remote: remoteInv,
+          knownCloudIds: cloudKnownInventoryIdsRef.current,
+          deletedIds: deletedInventoryIdsRef.current
+        });
+        parsedInv.sort((a, b) => Number(a.id) - Number(b.id));
+        cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
+        const invSnap = JSON.stringify(parsedInv);
+        if (invSnap !== cloudSnapshotsRef.current.inventory) {
+          cloudSnapshotsRef.current.inventory = invSnap;
+          inventoryRef.current = parsedInv;
+          setInventory(parsedInv);
+          localStorage.setItem('wd_inventory', invSnap);
         }
       }
 
@@ -2657,9 +2762,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const { merged: parsedCoupons, nextKnownCloudIds } = mergeByIdWithCloud({
           local: couponsRef.current,
           remote: remoteCoupons,
-          knownCloudIds: cloudKnownCouponIdsRef.current
+          knownCloudIds: cloudKnownCouponIdsRef.current,
+          deletedIds: deletedCouponIdsRef.current
         });
         cloudKnownCouponIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_coupons', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
         const couponsSnap = JSON.stringify(parsedCoupons);
         if (couponsSnap !== cloudSnapshotsRef.current.coupons) {
           cloudSnapshotsRef.current.coupons = couponsSnap;
@@ -2687,9 +2796,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const { merged: parsedGiftCards, nextKnownCloudIds } = mergeByIdWithCloud({
           local: giftCardsRef.current,
           remote: remoteGiftCards,
-          knownCloudIds: cloudKnownGiftCardIdsRef.current
+          knownCloudIds: cloudKnownGiftCardIdsRef.current,
+          deletedIds: deletedGiftCardIdsRef.current
         });
         cloudKnownGiftCardIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
         const gcSnap = JSON.stringify(parsedGiftCards);
         if (gcSnap !== cloudSnapshotsRef.current.giftCards) {
           cloudSnapshotsRef.current.giftCards = gcSnap;
@@ -2702,7 +2815,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       if (dbSettings) {
         applyRemoteSettings(dbSettings);
       } else {
-        await savePosSettingsToFirestore({ order_stop_active: false, pickup_closed: false }).catch(() => {});
+        await savePosSettingsToFirestore({
+          order_stop_active: orderStopActiveRef.current,
+          pickup_closed: pickupClosedRef.current,
+          total_expenses: totalExpensesRef.current,
+          total_expenses_updated_at: totalExpensesUpdatedAtRef.current || Date.now()
+        }).catch(() => {});
       }
 
       // 8. Cash requests
@@ -2932,24 +3050,57 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     };
   }, []);
 
-  // Initial Firebase seed check for products & bank accounts
+  // Initial Firebase seed check for products & inventory
   useEffect(() => {
+    const dbProductsToSorted = (rows: any[]) =>
+      rows.map(fromFirestoreProduct).sort((a, b) => Number(a.id) - Number(b.id));
     const initSeedData = async () => {
       try {
-        const dbProds = await fsGetCollection('products').catch(() => []);
+        const [dbProds, dbInv] = await Promise.all([
+          fsGetCollection('products').catch(() => []),
+          fsGetCollection('inventory').catch(() => [])
+        ]);
         if (Array.isArray(dbProds) && dbProds.length >= 1) {
-          const parsed = mergeMissingVoordeelMenus(dbProductsToSorted(dbProds));
+          const parsed = mergeMissingVoordeelMenus(
+            dbProductsToSorted(dbProds).filter(p => !deletedProductIdsRef.current.has(Number(p.id)))
+          );
+          productsRef.current = parsed;
           setProducts(parsed);
         } else {
           await saveProductsBatchToFirestore(ALL_DEFAULT_PRODUCTS);
+          productsRef.current = ALL_DEFAULT_PRODUCTS;
           setProducts(ALL_DEFAULT_PRODUCTS);
         }
+
+        if (Array.isArray(dbInv) && dbInv.length >= 1) {
+          const remoteInv = dbInv.map(fromFirestoreInventoryItem);
+          const { merged, nextKnownCloudIds } = mergeByIdWithCloud({
+            local: inventoryRef.current,
+            remote: remoteInv,
+            knownCloudIds: cloudKnownInventoryIdsRef.current,
+            deletedIds: deletedInventoryIdsRef.current
+          });
+          merged.sort((a, b) => Number(a.id) - Number(b.id));
+          cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
+          try {
+            localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
+          } catch {}
+          inventoryRef.current = merged;
+          setInventory(merged);
+        } else {
+          const seedInv = inventoryRef.current.length > 0 ? inventoryRef.current : INITIAL_INVENTORY;
+          await saveInventoryBatchToFirestore(seedInv).catch(() => {});
+          seedInv.forEach(item => cloudKnownInventoryIdsRef.current.add(Number(item.id)));
+          try {
+            localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(cloudKnownInventoryIdsRef.current)));
+          } catch {}
+          inventoryRef.current = seedInv;
+          setInventory(seedInv);
+        }
       } catch (err) {
-        console.error('Product init error:', err);
+        console.error('Product/Inventory init error:', err);
       }
     };
-    const dbProductsToSorted = (rows: any[]) =>
-      rows.map(fromFirestoreProduct).sort((a, b) => Number(a.id) - Number(b.id));
     initSeedData();
   }, [mergeMissingVoordeelMenus]);
 
@@ -3118,7 +3269,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }, (err) => console.warn('Bank transactions listener error:', err))
     );
 
-    // 3. Products Realtime (FULL product & keuzemenu / options / brand / recipe sync!)
+    // 3. Products Realtime (FULL product & keuzemenu's / options / brand / recipe sync!)
     unsubs.push(
       fsSubscribeCollection('products', (rawProds) => {
         if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
@@ -3126,16 +3277,46 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const parsed = mergeMissingVoordeelMenus(
           rawProds
             .map(fromFirestoreProduct)
+            .filter(p => !deletedProductIdsRef.current.has(Number(p.id)))
             .sort((a, b) => Number(a.id) - Number(b.id))
         );
         const prodSnap = JSON.stringify(parsed);
         if (prodSnap !== cloudSnapshotsRef.current.products) {
           cloudSnapshotsRef.current.products = prodSnap;
+          productsRef.current = parsed;
           setProducts(parsed);
           localStorage.setItem('wd_products', prodSnap);
         }
         setLastSyncTime(new Date());
       }, (err) => console.warn('Products listener error:', err))
+    );
+
+    // 3b. Inventory Realtime (Voorraad)
+    unsubs.push(
+      fsSubscribeCollection('inventory', (rawInv) => {
+        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+        if (!rawInv || rawInv.length === 0) return;
+        const remoteInv: InventoryItem[] = rawInv.map(fromFirestoreInventoryItem);
+        const { merged: parsedInv, nextKnownCloudIds } = mergeByIdWithCloud({
+          local: inventoryRef.current,
+          remote: remoteInv,
+          knownCloudIds: cloudKnownInventoryIdsRef.current,
+          deletedIds: deletedInventoryIdsRef.current
+        });
+        parsedInv.sort((a, b) => Number(a.id) - Number(b.id));
+        cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
+        const invSnap = JSON.stringify(parsedInv);
+        if (invSnap !== cloudSnapshotsRef.current.inventory) {
+          cloudSnapshotsRef.current.inventory = invSnap;
+          inventoryRef.current = parsedInv;
+          setInventory(parsedInv);
+          localStorage.setItem('wd_inventory', invSnap);
+        }
+        setLastSyncTime(new Date());
+      }, (err) => console.warn('Inventory listener error:', err))
     );
 
     // 4. Coupons Realtime (safe merge)
@@ -3157,9 +3338,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const { merged: parsed, nextKnownCloudIds } = mergeByIdWithCloud({
           local: couponsRef.current,
           remote: remoteCoupons,
-          knownCloudIds: cloudKnownCouponIdsRef.current
+          knownCloudIds: cloudKnownCouponIdsRef.current,
+          deletedIds: deletedCouponIdsRef.current
         });
         cloudKnownCouponIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_coupons', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
         const snap = JSON.stringify(parsed);
         if (snap !== cloudSnapshotsRef.current.coupons) {
           cloudSnapshotsRef.current.coupons = snap;
@@ -3191,9 +3376,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const { merged: parsed, nextKnownCloudIds } = mergeByIdWithCloud({
           local: giftCardsRef.current,
           remote: remoteGc,
-          knownCloudIds: cloudKnownGiftCardIdsRef.current
+          knownCloudIds: cloudKnownGiftCardIdsRef.current,
+          deletedIds: deletedGiftCardIdsRef.current
         });
         cloudKnownGiftCardIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
         const snap = JSON.stringify(parsed);
         if (snap !== cloudSnapshotsRef.current.giftCards) {
           cloudSnapshotsRef.current.giftCards = snap;
@@ -3426,9 +3615,15 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          flushOfflineQueueNow().catch(() => {});
+        }
         fetchCloudData(false);
       }
     };
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      flushOfflineQueueNow().catch(() => {});
+    }
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
     window.addEventListener('focus', onVisibilityOrFocus);
 
@@ -3441,7 +3636,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       window.removeEventListener('focus', onVisibilityOrFocus);
     };
-  }, [fetchCloudData, applyRemoteSettings]);
+  }, [fetchCloudData, applyRemoteSettings, flushOfflineQueueNow]);
 
   // Test Firebase Cloud Firestore Connection
   const testConnection = async (): Promise<{ success: boolean; message: string }> => {
@@ -3572,6 +3767,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const setOrderStopActiveWithText = async (active: boolean, text: string, config?: Partial<OrderStopConfig>) => {
+    orderStopActiveRef.current = active;
+    orderStopTextRef.current = text;
     setOrderStopActive(active);
     setOrderStopTextState(text);
     localStorage.setItem('wd_order_stop', String(active));
@@ -3590,16 +3787,18 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     } catch {}
     newsCfg.orderStopText = text;
 
+    const settingsPatch = {
+      order_stop_active: active,
+      pickup_closed: pickupClosedRef.current,
+      news_config: newsCfg,
+      order_stop_text: text,
+      order_stop_config: nextConfig
+    };
     try {
-      await savePosSettingsToFirestore({
-        order_stop_active: active,
-        pickup_closed: pickupClosed,
-        news_config: newsCfg,
-        order_stop_text: text,
-        order_stop_config: nextConfig
-      });
+      await savePosSettingsToFirestore(settingsPatch);
     } catch (e) {
-      console.warn('Firestore order stop save error:', e);
+      console.warn('Firestore order stop save queued offline:', e);
+      enqueueOfflineMutation({ type: 'pos_settings', payload: settingsPatch });
     }
   };
 
@@ -3609,15 +3808,17 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     setCustomBranding(nextBranding);
     localStorage.setItem('wd_custom_branding', JSON.stringify(nextBranding));
 
+    const settingsPatch = {
+      branding_config: nextBranding,
+      custom_branding: nextBranding
+    };
     try {
-      await savePosSettingsToFirestore({
-        branding_config: nextBranding,
-        custom_branding: nextBranding
-      });
+      await savePosSettingsToFirestore(settingsPatch);
       showToast('Instellingen opgeslagen!', 'success');
     } catch (e) {
       console.error('Fout bij opslaan branding_config:', e);
-      showToast('Fout bij opslaan in database.', 'error');
+      enqueueOfflineMutation({ type: 'pos_settings', payload: settingsPatch });
+      showToast('Lokaal opgeslagen, wordt later gesynchroniseerd met cloud.', 'warning');
     }
   };
 
@@ -3637,11 +3838,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     setCustomBranding(nextBranding);
     localStorage.setItem('wd_custom_branding', JSON.stringify(nextBranding));
 
+    const settingsPatch = {
+      branding_config: nextBranding,
+      custom_branding: nextBranding
+    };
     try {
-      await savePosSettingsToFirestore({
-        branding_config: nextBranding,
-        custom_branding: nextBranding
-      });
+      await savePosSettingsToFirestore(settingsPatch);
       showToast(
         enabled
           ? `Echt Restaurant Modus actief: ${nextBranding.storeName}`
@@ -3650,7 +3852,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       );
     } catch (e) {
       console.error('Fout bij opslaan realRestaurantMode:', e);
-      showToast('Lokaal bijgewerkt, cloud sync mislukt.', 'error');
+      enqueueOfflineMutation({ type: 'pos_settings', payload: settingsPatch });
+      showToast('Lokaal bijgewerkt, cloud sync in wachtrij.', 'warning');
     }
   };
 
@@ -3663,83 +3866,109 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     setCustomBranding(nextBranding);
     localStorage.setItem('wd_custom_branding', JSON.stringify(nextBranding));
 
+    const settingsPatch = {
+      branding_config: nextBranding,
+      custom_branding: nextBranding
+    };
     try {
-      await savePosSettingsToFirestore({
-        branding_config: nextBranding,
-        custom_branding: nextBranding
-      });
+      await savePosSettingsToFirestore(settingsPatch);
       showToast('Eigen restaurantproducten gewist.', 'success');
     } catch (e) {
       console.error('Fout bij wissen eigen producten:', e);
+      enqueueOfflineMutation({ type: 'pos_settings', payload: settingsPatch });
     }
   };
 
   const toggleOrderStop = async () => {
-    const nextVal = !orderStopActive;
+    const nextVal = !orderStopActiveRef.current;
+    orderStopActiveRef.current = nextVal;
     setOrderStopActive(nextVal);
     localStorage.setItem('wd_order_stop', String(nextVal));
+    const settingsPatch = {
+      order_stop_active: nextVal,
+      order_stop_text: orderStopTextRef.current
+    };
     try {
-      await savePosSettingsToFirestore({
-        order_stop_active: nextVal,
-        order_stop_text: orderStopText
-      });
+      await savePosSettingsToFirestore(settingsPatch);
     } catch (e) {
-      console.warn('Firestore toggleOrderStop error:', e);
+      console.warn('Firestore toggleOrderStop queued offline:', e);
+      enqueueOfflineMutation({ type: 'pos_settings', payload: settingsPatch });
     }
   };
 
   const togglePickupClosed = async () => {
-    const nextVal = !pickupClosed;
+    const nextVal = !pickupClosedRef.current;
+    pickupClosedRef.current = nextVal;
     setPickupClosed(nextVal);
+    localStorage.setItem('wd_pickup_closed', String(nextVal));
+    const settingsPatch = {
+      pickup_closed: nextVal,
+      order_stop_text: orderStopTextRef.current
+    };
     try {
-      await savePosSettingsToFirestore({
-        pickup_closed: nextVal,
-        order_stop_text: orderStopText
-      });
+      await savePosSettingsToFirestore(settingsPatch);
     } catch (e) {
-      console.warn('Firestore togglePickupClosed error:', e);
+      console.warn('Firestore togglePickupClosed queued offline:', e);
+      enqueueOfflineMutation({ type: 'pos_settings', payload: settingsPatch });
     }
   };
 
-  // Inventory deductions
+  // Inventory deductions (ref-safe, supports explicit product recipes + keyword fallback)
   const deductInventoryForItems = (orderItems: CartItem[]) => {
-    const updated = inventory.map(i => ({ ...i }));
+    const updated = inventoryRef.current.map(i => ({ ...i }));
     const touchedIds = new Set<number>();
 
-    orderItems.forEach(item => {
-      const name = item.name.toLowerCase();
-      const qty = item.qty;
+    const deductByTarget = (predicate: (i: InventoryItem) => boolean, amount: number) => {
+      if (amount <= 0) return;
+      const target = updated.find(predicate);
+      if (target && target.stock_qty > 0) {
+        target.stock_qty = Math.max(0, Math.round((target.stock_qty - amount) * 100) / 100);
+        touchedIds.add(target.id);
+      }
+    };
 
+    orderItems.forEach(item => {
+      const qty = Math.max(1, Number(item.qty || 1));
+      const matchedProduct =
+        productsRef.current.find(p => Number(p.id) === Number(item.productId)) ||
+        productsRef.current.find(p => p.name.toLowerCase() === item.name.toLowerCase());
+
+      if (matchedProduct && Array.isArray(matchedProduct.recipe) && matchedProduct.recipe.length > 0) {
+        matchedProduct.recipe.forEach(r => {
+          const useAmt = Math.max(0, Number(r.amount || 0)) * qty;
+          if (useAmt <= 0) return;
+          if (r.inventoryItemId !== undefined) {
+            deductByTarget(i => Number(i.id) === Number(r.inventoryItemId), useAmt);
+          } else if (r.ingredientName) {
+            const ingLower = r.ingredientName.toLowerCase();
+            deductByTarget(i => i.item_name.toLowerCase().includes(ingLower), useAmt);
+          }
+        });
+        return;
+      }
+
+      const name = item.name.toLowerCase();
       if (name.includes('burger') || name.includes('mac') || name.includes('quarter') || name.includes('tasty')) {
-        const bun = updated.find(i => i.item_name.includes('Broodjes'));
-        if (bun && bun.stock_qty >= qty) {
-          bun.stock_qty -= qty;
-          touchedIds.add(bun.id);
-        }
-        const beef = updated.find(i => i.item_name.includes('Rundvlees'));
-        if (beef && beef.stock_qty >= qty) {
-          beef.stock_qty -= (name.includes('double') ? qty * 2 : qty);
-          touchedIds.add(beef.id);
-        }
+        deductByTarget(i => i.item_name.includes('Broodjes'), qty);
+        deductByTarget(i => i.item_name.includes('Rundvlees'), name.includes('double') ? qty * 2 : qty);
       }
       if (name.includes('chicken') || name.includes('kip') || name.includes('nugget')) {
-        const chicken = updated.find(i => i.item_name.includes('Kip'));
-        if (chicken && chicken.stock_qty >= qty) {
-          chicken.stock_qty -= qty;
-          touchedIds.add(chicken.id);
-        }
+        deductByTarget(i => i.item_name.includes('Kip'), qty);
       }
       if (name.includes('friet') || name.includes('menu')) {
-        const fries = updated.find(i => i.item_name.includes('Friet'));
-        if (fries && fries.stock_qty > 0) {
-          fries.stock_qty = Math.max(0, fries.stock_qty - Math.ceil(qty * 0.1));
-          touchedIds.add(fries.id);
-        }
+        deductByTarget(i => i.item_name.includes('Friet'), Math.ceil(qty * 0.1));
       }
     });
 
+    inventoryRef.current = updated;
+    const invSnap = JSON.stringify(updated);
+    cloudSnapshotsRef.current.inventory = invSnap;
     setInventory(updated);
-    if (touchedIds.size > 0 && !currentPosUser?.is_shadowbanned && !tablesFrozen) {
+    try {
+      localStorage.setItem('wd_inventory', invSnap);
+    } catch {}
+
+    if (touchedIds.size > 0 && !currentPosUserRef.current?.is_shadowbanned && !tablesFrozenRef.current) {
       const changedItems = updated.filter(i => touchedIds.has(i.id));
       saveInventoryBatchToFirestore(changedItems).catch(() => {
         enqueueOfflineMutation({ type: 'inventory_batch', payload: changedItems });
@@ -6672,12 +6901,24 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       await updateCustomBranding({ realRestaurantProducts: [...curList, newP] });
       return;
     }
-    setProducts(prev => [...prev, newP]);
+    if (deletedProductIdsRef.current.has(Number(newP.id))) {
+      deletedProductIdsRef.current.delete(Number(newP.id));
+      try {
+        localStorage.setItem('wd_deleted_product_ids', JSON.stringify(Array.from(deletedProductIdsRef.current)));
+      } catch {}
+    }
+    const nextProducts = [...productsRef.current, newP];
+    productsRef.current = nextProducts;
+    const prodSnap = JSON.stringify(nextProducts);
+    cloudSnapshotsRef.current.products = prodSnap;
+    setProducts(nextProducts);
+    try { localStorage.setItem('wd_products', prodSnap); } catch {}
     if (shouldBlockTableWrite(`Product "${p.name}" aanmaken`)) return;
     try {
       await saveProductToFirestore(newP);
     } catch (err) {
-      console.error('Firestore createProduct error:', err);
+      console.error('Firestore createProduct queued offline:', err);
+      enqueueOfflineMutation({ type: 'product', payload: newP });
     }
   };
 
@@ -6689,12 +6930,18 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       await updateCustomBranding({ realRestaurantProducts: curList.map(x => (x.id === p.id ? p : x)) });
       return;
     }
-    setProducts(prev => prev.map(x => x.id === p.id ? p : x));
+    const nextProducts = productsRef.current.map(x => (x.id === p.id ? p : x));
+    productsRef.current = nextProducts;
+    const prodSnap = JSON.stringify(nextProducts);
+    cloudSnapshotsRef.current.products = prodSnap;
+    setProducts(nextProducts);
+    try { localStorage.setItem('wd_products', prodSnap); } catch {}
     if (shouldBlockTableWrite(`Product "${p.name}" wijzigen naar €${p.price}`)) return;
     try {
       await saveProductToFirestore(p);
     } catch (err) {
-      console.error('Firestore updateProduct error:', err);
+      console.error('Firestore updateProduct queued offline:', err);
+      enqueueOfflineMutation({ type: 'product', payload: p });
     }
   };
 
@@ -6706,17 +6953,27 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       await updateCustomBranding({ realRestaurantProducts: curList.filter(x => x.id !== id) });
       return;
     }
-    const prod = products.find(x => x.id === id);
+    const prod = productsRef.current.find(x => x.id === id);
     if (shouldBlockTableWrite(`Product "${prod?.name || id}" verwijderen`)) {
       setProducts(prev => prev.filter(x => x.id !== id));
       return;
     }
     saveDisasterRecoverySnapshot();
-    setProducts(prev => prev.filter(x => x.id !== id));
+    deletedProductIdsRef.current.add(Number(id));
+    try {
+      localStorage.setItem('wd_deleted_product_ids', JSON.stringify(Array.from(deletedProductIdsRef.current)));
+    } catch {}
+    const nextProducts = productsRef.current.filter(x => x.id !== id);
+    productsRef.current = nextProducts;
+    const prodSnap = JSON.stringify(nextProducts);
+    cloudSnapshotsRef.current.products = prodSnap;
+    setProducts(nextProducts);
+    try { localStorage.setItem('wd_products', prodSnap); } catch {}
     try {
       await deleteProductFromFirestore(id);
     } catch (err) {
-      console.error('Firestore deleteProduct error:', err);
+      console.error('Firestore deleteProduct queued offline:', err);
+      enqueueOfflineMutation({ type: 'product_delete', payload: { id } });
     }
   };
 
@@ -6730,15 +6987,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       });
       return;
     }
-    const prod = products.find(p => p.id === id);
+    const prod = productsRef.current.find(p => p.id === id);
     if (!prod) return;
     const updatedProd: Product = { ...prod, onSale: !prod.onSale };
-    setProducts(prev => prev.map(p => p.id === id ? updatedProd : p));
+    const nextProducts = productsRef.current.map(p => (p.id === id ? updatedProd : p));
+    productsRef.current = nextProducts;
+    const prodSnap = JSON.stringify(nextProducts);
+    cloudSnapshotsRef.current.products = prodSnap;
+    setProducts(nextProducts);
+    try { localStorage.setItem('wd_products', prodSnap); } catch {}
     if (shouldBlockTableWrite(`Product "${prod.name}" actie wijzigen`)) return;
     try {
       await saveProductToFirestore(updatedProd);
     } catch (err) {
-      console.error('Firestore toggleProductSale error:', err);
+      console.error('Firestore toggleProductSale queued offline:', err);
+      enqueueOfflineMutation({ type: 'product', payload: updatedProd });
     }
   };
 
@@ -6748,7 +7011,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       return;
     }
     saveDisasterRecoverySnapshot();
-    localStorage.setItem('wd_products', JSON.stringify(ALL_DEFAULT_PRODUCTS));
+    deletedProductIdsRef.current.clear();
+    try { localStorage.removeItem('wd_deleted_product_ids'); } catch {}
+    productsRef.current = ALL_DEFAULT_PRODUCTS;
+    const prodSnap = JSON.stringify(ALL_DEFAULT_PRODUCTS);
+    cloudSnapshotsRef.current.products = prodSnap;
+    localStorage.setItem('wd_products', prodSnap);
     localStorage.setItem('wd_products_version', 'v9_voordeelmenus');
     setProducts(ALL_DEFAULT_PRODUCTS);
     try {
@@ -6761,16 +7029,25 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   const syncProducts = async () => {
     setSyncStatus('syncing');
     try {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        await flushOfflineQueueNow().catch(() => {});
+      }
       const data = await fsGetCollection('products');
       if (data && data.length > 0) {
         const parsed = mergeMissingVoordeelMenus(
-          data.map(fromFirestoreProduct).sort((a, b) => a.id - b.id)
+          data
+            .map(fromFirestoreProduct)
+            .filter(p => !deletedProductIdsRef.current.has(Number(p.id)))
+            .sort((a, b) => a.id - b.id)
         );
+        productsRef.current = parsed;
+        const prodSnap = JSON.stringify(parsed);
+        cloudSnapshotsRef.current.products = prodSnap;
         setProducts(parsed);
-        localStorage.setItem('wd_products', JSON.stringify(parsed));
+        localStorage.setItem('wd_products', prodSnap);
         showToast(`📦 ${parsed.length} producten (incl. keuzemenu's) gesynchroniseerd met Firebase Cloud!`, 'success');
       } else {
-        await saveProductsBatchToFirestore(products.length > 0 ? products : ALL_DEFAULT_PRODUCTS);
+        await saveProductsBatchToFirestore(productsRef.current.length > 0 ? productsRef.current : ALL_DEFAULT_PRODUCTS);
         showToast('📦 Menulijst & keuzemenu’s geüpload naar Firebase Cloud!', 'success');
       }
       setIsOnline(true);
@@ -6782,24 +7059,207 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
   };
 
-  // Inventory
+  // Inventory (ref-safe for loops & multi-device Firebase sync + total_expenses sync)
   const buyInventory = (id: number, amount: number) => {
-    const item = inventory.find(x => x.id === id);
+    const cleanAmount = Math.max(0, Number(amount) || 0);
+    if (cleanAmount <= 0) return;
+    const item = inventoryRef.current.find(x => Number(x.id) === Number(id));
     if (!item) return;
-    const cost = amount * item.cost_price;
-    const updatedItem: InventoryItem = { ...item, stock_qty: item.stock_qty + amount };
-    setInventory(prev => prev.map(x => x.id === id ? updatedItem : x));
-    setTotalExpenses(prev => prev + cost);
-    if (!shouldBlockTableWrite(`Voorraad "${item.item_name}" inkopen`)) {
-      saveInventoryItemToFirestore(updatedItem).catch(() => {});
+
+    const cost = Math.round(cleanAmount * item.cost_price * 100) / 100;
+    const updatedItem: InventoryItem = {
+      ...item,
+      stock_qty: Math.round((item.stock_qty + cleanAmount) * 100) / 100
+    };
+    const nextInv = inventoryRef.current.map(x => (Number(x.id) === Number(id) ? updatedItem : x));
+    const nextExpenses = Math.round((totalExpensesRef.current + cost) * 100) / 100;
+    const nowTs = Date.now();
+
+    inventoryRef.current = nextInv;
+    totalExpensesRef.current = nextExpenses;
+    totalExpensesUpdatedAtRef.current = nowTs;
+
+    const invSnap = JSON.stringify(nextInv);
+    cloudSnapshotsRef.current.inventory = invSnap;
+    setInventory(nextInv);
+    setTotalExpenses(nextExpenses);
+    try {
+      localStorage.setItem('wd_inventory', invSnap);
+      localStorage.setItem('wd_expenses', String(nextExpenses));
+      localStorage.setItem('wd_expenses_updated_at', String(nowTs));
+    } catch {}
+
+    if (!shouldBlockTableWrite(`Voorraad "${item.item_name}" inkopen (+${cleanAmount})`)) {
+      saveInventoryItemToFirestore(updatedItem)
+        .then(() => {
+          cloudKnownInventoryIdsRef.current.add(Number(updatedItem.id));
+          try {
+            localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(cloudKnownInventoryIdsRef.current)));
+          } catch {}
+        })
+        .catch(() => {
+          enqueueOfflineMutation({ type: 'inventory_batch', payload: [updatedItem] });
+        });
+
+      const expPatch = { total_expenses: nextExpenses, total_expenses_updated_at: nowTs };
+      savePosSettingsToFirestore(expPatch).catch(() => {
+        enqueueOfflineMutation({ type: 'pos_settings', payload: expPatch });
+      });
     }
   };
 
   const addInventoryItem = (item: Omit<InventoryItem, 'id'>) => {
     const newItem: InventoryItem = { ...item, id: Date.now() };
-    setInventory(prev => [...prev, newItem]);
+    const nextInv = [...inventoryRef.current, newItem];
+    inventoryRef.current = nextInv;
+    const invSnap = JSON.stringify(nextInv);
+    cloudSnapshotsRef.current.inventory = invSnap;
+    setInventory(nextInv);
+    try {
+      localStorage.setItem('wd_inventory', invSnap);
+    } catch {}
+
     if (!shouldBlockTableWrite(`Voorraadartikel "${item.item_name}" toevoegen`)) {
-      saveInventoryItemToFirestore(newItem).catch(() => {});
+      saveInventoryItemToFirestore(newItem)
+        .then(() => {
+          cloudKnownInventoryIdsRef.current.add(Number(newItem.id));
+          try {
+            localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(cloudKnownInventoryIdsRef.current)));
+          } catch {}
+        })
+        .catch(() => {
+          enqueueOfflineMutation({ type: 'inventory_batch', payload: [newItem] });
+        });
+    }
+  };
+
+  const updateInventoryItem = (item: InventoryItem) => {
+    const cleanItem: InventoryItem = {
+      ...item,
+      stock_qty: Math.max(0, Number(item.stock_qty) || 0),
+      min_qty: Math.max(0, Number(item.min_qty) || 0),
+      cost_price: Math.max(0, Number(item.cost_price) || 0)
+    };
+    const nextInv = inventoryRef.current.map(x => (Number(x.id) === Number(cleanItem.id) ? cleanItem : x));
+    inventoryRef.current = nextInv;
+    const invSnap = JSON.stringify(nextInv);
+    cloudSnapshotsRef.current.inventory = invSnap;
+    setInventory(nextInv);
+    try {
+      localStorage.setItem('wd_inventory', invSnap);
+    } catch {}
+
+    if (!shouldBlockTableWrite(`Voorraadartikel "${cleanItem.item_name}" bijwerken`)) {
+      saveInventoryItemToFirestore(cleanItem)
+        .then(() => {
+          cloudKnownInventoryIdsRef.current.add(Number(cleanItem.id));
+          try {
+            localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(cloudKnownInventoryIdsRef.current)));
+          } catch {}
+        })
+        .catch(() => {
+          enqueueOfflineMutation({ type: 'inventory_batch', payload: [cleanItem] });
+        });
+    }
+  };
+
+  const deleteInventoryItem = (id: number) => {
+    const target = inventoryRef.current.find(x => Number(x.id) === Number(id));
+    deletedInventoryIdsRef.current.add(Number(id));
+    cloudKnownInventoryIdsRef.current.delete(Number(id));
+    try {
+      localStorage.setItem('wd_deleted_inventory_ids', JSON.stringify(Array.from(deletedInventoryIdsRef.current)));
+      localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(cloudKnownInventoryIdsRef.current)));
+    } catch {}
+
+    const nextInv = inventoryRef.current.filter(x => Number(x.id) !== Number(id));
+    inventoryRef.current = nextInv;
+    const invSnap = JSON.stringify(nextInv);
+    cloudSnapshotsRef.current.inventory = invSnap;
+    setInventory(nextInv);
+    try {
+      localStorage.setItem('wd_inventory', invSnap);
+    } catch {}
+
+    if (!shouldBlockTableWrite(`Voorraadartikel "${target?.item_name || id}" verwijderen`)) {
+      deleteInventoryItemFromFirestore(id).catch(() => {
+        enqueueOfflineMutation({ type: 'inventory_delete', payload: { id } });
+      });
+    }
+  };
+
+  const resetTotalExpenses = async () => {
+    const nowTs = Date.now();
+    totalExpensesRef.current = 0;
+    totalExpensesUpdatedAtRef.current = nowTs;
+    setTotalExpenses(0);
+    try {
+      localStorage.setItem('wd_expenses', '0');
+      localStorage.setItem('wd_expenses_updated_at', String(nowTs));
+    } catch {}
+    if (shouldBlockTableWrite('Totale inkoopkosten resetten')) return;
+    const expPatch = { total_expenses: 0, total_expenses_updated_at: nowTs };
+    try {
+      await savePosSettingsToFirestore(expPatch);
+      showToast('Inkoopkosten teller gereset en gesynchroniseerd met cloud.', 'success');
+    } catch {
+      enqueueOfflineMutation({ type: 'pos_settings', payload: expPatch });
+      showToast('Inkoopkosten lokaal gereset (wordt gesynchroniseerd zodra online).', 'warning');
+    }
+  };
+
+  const syncInventory = async () => {
+    setSyncStatus('syncing');
+    try {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        await flushOfflineQueueNow().catch(() => {});
+      }
+      const [remoteRows, dbSettings] = await Promise.all([
+        fsGetCollection('inventory'),
+        getPosSettingsFromFirestore().catch(() => null)
+      ]);
+      if (dbSettings) {
+        applyRemoteSettings(dbSettings);
+      }
+      if (remoteRows && remoteRows.length > 0) {
+        const remoteInv = remoteRows.map(fromFirestoreInventoryItem);
+        const { merged, nextKnownCloudIds } = mergeByIdWithCloud({
+          local: inventoryRef.current,
+          remote: remoteInv,
+          knownCloudIds: cloudKnownInventoryIdsRef.current,
+          deletedIds: deletedInventoryIdsRef.current
+        });
+        merged.sort((a, b) => Number(a.id) - Number(b.id));
+        cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
+        try {
+          localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
+        } catch {}
+        const invSnap = JSON.stringify(merged);
+        cloudSnapshotsRef.current.inventory = invSnap;
+        inventoryRef.current = merged;
+        setInventory(merged);
+        localStorage.setItem('wd_inventory', invSnap);
+        showToast(`📦 ${merged.length} voorraadartikelen & inkoopkosten gesynchroniseerd!`, 'success');
+      } else {
+        const toUpload = inventoryRef.current.length > 0 ? inventoryRef.current : INITIAL_INVENTORY;
+        await saveInventoryBatchToFirestore(toUpload);
+        toUpload.forEach(item => cloudKnownInventoryIdsRef.current.add(Number(item.id)));
+        try {
+          localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(cloudKnownInventoryIdsRef.current)));
+        } catch {}
+        const expPatch = {
+          total_expenses: totalExpensesRef.current,
+          total_expenses_updated_at: totalExpensesUpdatedAtRef.current || Date.now()
+        };
+        await savePosSettingsToFirestore(expPatch).catch(() => {});
+        showToast(`📦 ${toUpload.length} voorraadartikelen & inkoopkosten geüpload naar Firebase!`, 'success');
+      }
+      setIsOnline(true);
+    } catch (err: any) {
+      console.error('Sync inventory error:', err);
+      showToast('Fout bij voorraad-sync: ' + (err?.message || 'Onbekende fout'), 'error');
+    } finally {
+      setSyncStatus('synced');
     }
   };
 
@@ -6828,15 +7288,23 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       notes,
       created_at: new Date().toISOString()
     };
-    setGiftCards(prev => [...prev, newGc]);
-    localStorage.setItem('wd_gift_cards', JSON.stringify([...giftCards, newGc]));
+    const nextCards = [...giftCardsRef.current, newGc];
+    const gcSnap = JSON.stringify(nextCards);
+    cloudSnapshotsRef.current.giftCards = gcSnap;
+    setGiftCards(nextCards);
+    try { localStorage.setItem('wd_gift_cards', gcSnap); } catch {}
 
     if (shouldBlockTableWrite(`Cadeaubon ${cleanCode} aanmaken`)) return;
 
     try {
       await saveGiftCardToFirestore(newGc);
+      cloudKnownGiftCardIdsRef.current.add(Number(newGc.id));
+      try {
+        localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(cloudKnownGiftCardIdsRef.current)));
+      } catch {}
     } catch (err) {
-      console.error('Error creating gift card in Firestore:', err);
+      console.error('Error creating gift card in Firestore (queued offline):', err);
+      enqueueOfflineMutation({ type: 'gift_card', payload: newGc });
     }
 
     // Link card to existing WerkLoyalty account if phone is provided
@@ -6856,49 +7324,79 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const topUpGiftCard = async (id: number, amount: number) => {
-    const card = giftCards.find(g => g.id === id);
+    const card = giftCardsRef.current.find(g => g.id === id);
     if (!card) return;
-    const updatedCard: GiftCard = { ...card, current_balance: card.current_balance + amount };
-    setGiftCards(prev => prev.map(g => g.id === id ? updatedCard : g));
+    const updatedCard: GiftCard = { ...card, current_balance: Math.round((card.current_balance + amount) * 100) / 100 };
+    const nextCards = giftCardsRef.current.map(g => (g.id === id ? updatedCard : g));
+    const gcSnap = JSON.stringify(nextCards);
+    cloudSnapshotsRef.current.giftCards = gcSnap;
+    setGiftCards(nextCards);
+    try { localStorage.setItem('wd_gift_cards', gcSnap); } catch {}
     if (shouldBlockTableWrite(`Cadeaubon #${id} opwaarderen`)) return;
     try {
       await saveGiftCardToFirestore(updatedCard);
     } catch (err) {
-      console.error('Error topping up gift card in Firestore:', err);
+      console.error('Error topping up gift card in Firestore (queued offline):', err);
+      enqueueOfflineMutation({ type: 'gift_card', payload: updatedCard });
     }
   };
 
   const deleteGiftCard = async (id: number) => {
-    setGiftCards(prev => prev.filter(g => g.id !== id));
+    deletedGiftCardIdsRef.current.add(Number(id));
+    cloudKnownGiftCardIdsRef.current.delete(Number(id));
+    try {
+      localStorage.setItem('wd_deleted_gift_card_ids', JSON.stringify(Array.from(deletedGiftCardIdsRef.current)));
+      localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(cloudKnownGiftCardIdsRef.current)));
+    } catch {}
+    const nextCards = giftCardsRef.current.filter(g => g.id !== id);
+    const gcSnap = JSON.stringify(nextCards);
+    cloudSnapshotsRef.current.giftCards = gcSnap;
+    setGiftCards(nextCards);
+    try { localStorage.setItem('wd_gift_cards', gcSnap); } catch {}
     if (shouldBlockTableWrite(`Cadeaubon #${id} verwijderen`)) return;
     try {
       await deleteGiftCardFromFirestore(id);
     } catch (err) {
-      console.error('Error deleting gift card from Firestore:', err);
+      console.error('Error deleting gift card from Firestore (queued offline):', err);
+      enqueueOfflineMutation({ type: 'gift_card_delete', payload: { id } });
     }
   };
 
   const createCoupon = async (coupon: Omit<Coupon, 'id'>) => {
     const newC: Coupon = { ...coupon, id: Date.now() };
-    setCoupons(prev => [...prev, newC]);
+    const nextCoupons = [...couponsRef.current, newC];
+    const cSnap = JSON.stringify(nextCoupons);
+    cloudSnapshotsRef.current.coupons = cSnap;
+    setCoupons(nextCoupons);
+    try { localStorage.setItem('wd_coupons', cSnap); } catch {}
     if (shouldBlockTableWrite(`Coupon ${newC.code} aanmaken`)) return;
     try {
       await saveCouponToFirestore(newC);
+      cloudKnownCouponIdsRef.current.add(Number(newC.id));
+      try {
+        localStorage.setItem('wd_cloud_known_coupons', JSON.stringify(Array.from(cloudKnownCouponIdsRef.current)));
+      } catch {}
     } catch (err) {
-      console.error('Error creating coupon in Firestore:', err);
+      console.error('Error creating coupon in Firestore (queued offline):', err);
+      enqueueOfflineMutation({ type: 'coupon', payload: newC });
     }
   };
 
   const toggleCouponActive = async (id: number) => {
-    const target = coupons.find(c => c.id === id);
+    const target = couponsRef.current.find(c => c.id === id);
     if (!target) return;
     const updatedCoupon: Coupon = { ...target, is_active: !target.is_active };
-    setCoupons(prev => prev.map(c => c.id === id ? updatedCoupon : c));
+    const nextCoupons = couponsRef.current.map(c => (c.id === id ? updatedCoupon : c));
+    const cSnap = JSON.stringify(nextCoupons);
+    cloudSnapshotsRef.current.coupons = cSnap;
+    setCoupons(nextCoupons);
+    try { localStorage.setItem('wd_coupons', cSnap); } catch {}
     if (shouldBlockTableWrite(`Coupon #${id} status wijzigen`)) return;
     try {
       await saveCouponToFirestore(updatedCoupon);
     } catch (err) {
-      console.error('Error toggling coupon active state in Firestore:', err);
+      console.error('Error toggling coupon active state in Firestore (queued offline):', err);
+      enqueueOfflineMutation({ type: 'coupon', payload: updatedCoupon });
     }
   };
 
@@ -7051,6 +7549,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         syncProducts,
         buyInventory,
         addInventoryItem,
+        updateInventoryItem,
+        deleteInventoryItem,
+        resetTotalExpenses,
+        syncInventory,
         createGiftCard,
         topUpGiftCard,
         deleteGiftCard,

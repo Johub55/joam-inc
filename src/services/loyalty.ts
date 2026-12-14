@@ -198,7 +198,7 @@ export function canCustomerSpinToday(customer: LoyaltyCustomer | null): SpinChec
   }
 
   // Check if customer placed an order today
-  const hasOrderToday = customer.lastOrderDate === today || (customer.ordersTodayCount && customer.ordersTodayCount > 0);
+  const hasOrderToday = customer.lastOrderDate === today;
   
   // VIP subscribers get free daily spin even without ordering first, otherwise order required
   if (!hasOrderToday && !customer.vipSubscriptionActive) {
@@ -1215,8 +1215,9 @@ export function addCoinsToCustomer(phone: string, subtotalAmount: number, paidAm
   updatedCust.totalSpent += actualPaid;
   updatedCust.currentMonthSpent = (updatedCust.currentMonthSpent || 0) + actualPaid;
   updatedCust.ordersCount += 1;
+  const isSameDay = current.lastOrderDate === today;
   updatedCust.lastOrderDate = today;
-  updatedCust.ordersTodayCount = (updatedCust.lastOrderDate === today ? (updatedCust.ordersTodayCount || 0) : 0) + 1;
+  updatedCust.ordersTodayCount = (isSameDay ? (current.ordersTodayCount || 0) : 0) + 1;
 
   // Update Tier & Level
   if (!isVipSub) {

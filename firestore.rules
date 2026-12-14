@@ -402,7 +402,8 @@ service cloud.firestore {
           'news_config', 'custom_news_items', 'order_stop_active', 'order_stop_text',
           'pickup_closed', 'order_stop_config', 'branding_config', 'custom_branding',
           'active_brand', 'master_security_pin', 'master_pin', 'tables_frozen',
-          'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config', 'updated_at'
+          'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config',
+          'total_expenses', 'total_expenses_updated_at', 'updated_at'
         ])
         && isStrLen(data.updated_at, 64)
         && (!('news_config' in data) || data.news_config is map)
@@ -419,7 +420,9 @@ service cloud.firestore {
         && (!('tables_frozen' in data) || data.tables_frozen is bool)
         && (!('blocked_devices' in data) || (data.blocked_devices is list && data.blocked_devices.size() <= 200 && (data.blocked_devices.size() == 0 || data.blocked_devices[0] is map)))
         && (!('pos_disaster_backup' in data) || (isStrLen(data.pos_disaster_backup, 900000) || data.pos_disaster_backup is map))
-        && (!('receipt_printer_config' in data) || data.receipt_printer_config is map);
+        && (!('receipt_printer_config' in data) || data.receipt_printer_config is map)
+        && (!('total_expenses' in data) || isNumRange(data.total_expenses, 0, 100000000))
+        && (!('total_expenses_updated_at' in data) || data.total_expenses_updated_at is number);
     }
 
     function isValidPosSession(data) {
@@ -661,7 +664,8 @@ service cloud.firestore {
           'news_config', 'custom_news_items', 'order_stop_active', 'order_stop_text',
           'pickup_closed', 'order_stop_config', 'branding_config', 'custom_branding',
           'active_brand', 'master_security_pin', 'master_pin', 'tables_frozen',
-          'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config', 'updated_at'
+          'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config',
+          'total_expenses', 'total_expenses_updated_at', 'updated_at'
         ]);
       allow delete: if false;
     }

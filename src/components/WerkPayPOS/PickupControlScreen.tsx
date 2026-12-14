@@ -145,6 +145,14 @@ export const PickupControlScreen: React.FC = () => {
     return () => window.removeEventListener('wd_news_config_updated', handleUpdate);
   }, []);
 
+  const persSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (persSaveTimerRef.current) clearTimeout(persSaveTimerRef.current);
+    };
+  }, []);
+
   if (!isAuthorized) {
     return (
       <div className="p-6 max-w-md mx-auto bg-slate-900 border-2 border-rose-600/60 rounded-3xl text-center shadow-2xl mt-8">
@@ -219,14 +227,6 @@ export const PickupControlScreen: React.FC = () => {
     ...DEFAULT_TV_PERSONALIZATION,
     ...(newsConfig.personalization || {})
   };
-
-  const persSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (persSaveTimerRef.current) clearTimeout(persSaveTimerRef.current);
-    };
-  }, []);
 
   const handleUpdatePersonalization = (patch: Partial<TvPersonalizationConfig>, customMsg?: string, debounceMs = 0) => {
     const nextConfig: NewsTickerConfig = {

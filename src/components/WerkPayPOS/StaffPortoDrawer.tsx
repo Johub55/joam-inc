@@ -135,6 +135,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
   // Online Peers & Incoming Streams
   const [peers, setPeers] = useState<Record<string, PortoPeer>>({});
+  const peersRef = useRef<Record<string, PortoPeer>>({});
+  peersRef.current = peers;
   const [remoteStreamIds, setRemoteStreamIds] = useState<string[]>([]);
 
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -415,7 +417,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       }
 
       if (sigType === 'PORTO_HELLO') {
-        const wasTx = Boolean(peers[fromId]?.transmitting);
+        const wasTx = Boolean(peersRef.current[fromId]?.transmitting);
         const nowTx = data.text === 'tx';
         if (!wasTx && nowTx && sigChannel === channel && connected && rogerBeepEnabled && !speakerMuted) {
           playPortoTone('rx_start');
@@ -434,7 +436,15 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         }));
 
         // Initiate WebRTC offer deterministically when both are connected on the same channel
-        if (connected && sigChannel === channel && myPeerId < fromId && !pcsRef.current.has(fromId)) {
+        const existingPc = pcsRef.current.get(fromId);
+        const needsOffer =
+          !existingPc ||
+          existingPc.connectionState === 'failed' ||
+          existingPc.connectionState === 'closed';
+        if (connected && sigChannel === channel && myPeerId < fromId && needsOffer) {
+          if (existingPc && (existingPc.connectionState === 'failed' || existingPc.connectionState === 'closed')) {
+            closePeerConnection(fromId);
+          }
           try {
             const pc = getOrCreatePeerConnection(fromId);
             const offer = await pc.createOffer();
@@ -511,7 +521,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       broadcastChanRef.current = null;
       unsub();
     };
-  }, [isStaff, myPeerId, connected, channel, rogerBeepEnabled, speakerMuted, getOrCreatePeerConnection, sendPortoSignal, closePeerConnection, peers]);
+  }, [isStaff, myPeerId, connected, channel, rogerBeepEnabled, speakerMuted, getOrCreatePeerConnection, sendPortoSignal, closePeerConnection]);
 
   // Periodic heartbeat & stale peer cleanup
   useEffect(() => {

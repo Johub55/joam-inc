@@ -352,6 +352,32 @@
         "device_id": { "type": "string", "maxLength": 128 }
       },
       "required": ["id", "desired_username", "account_holder", "question_note", "status", "created_at"]
+    },
+    "PosSettings": {
+      "title": "PosSettings",
+      "description": "Global POS settings, branding, order stop, inventory purchase totals, and receipt printer configuration",
+      "type": "object",
+      "properties": {
+        "news_config": { "type": "object" },
+        "custom_news_items": { "type": "array" },
+        "order_stop_active": { "type": "boolean" },
+        "order_stop_text": { "type": "string", "maxLength": 2000 },
+        "pickup_closed": { "type": "boolean" },
+        "order_stop_config": { "type": "object" },
+        "branding_config": { "type": "object" },
+        "custom_branding": { "type": "object" },
+        "active_brand": { "type": "string", "enum": ["werkpay", "koekploeg"], "maxLength": 32 },
+        "master_security_pin": { "type": "string", "maxLength": 32 },
+        "master_pin": { "type": "string", "maxLength": 32 },
+        "tables_frozen": { "type": "boolean" },
+        "blocked_devices": { "type": "array" },
+        "pos_disaster_backup": { "type": "object" },
+        "receipt_printer_config": { "type": "object" },
+        "total_expenses": { "type": "number" },
+        "total_expenses_updated_at": { "type": "number" },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["updated_at"]
     }
   },
   "firestore": {
@@ -368,7 +394,7 @@
     "hardware_terminals/{terminalId}": { "schema": "HardwareTerminal", "description": "Hardware pinpad terminal relay state documents" },
     "ota_releases/{releaseId}": { "schema": "OtaRelease", "description": "Wireless OTA firmware release registry" },
     "werkpay_account_requests/{requestId}": { "schema": "WerkPayAccountRequest", "description": "Pending and reviewed WerkPay account applications" },
-    "pos_settings/{settingId}": { "description": "POS settings, order stop, branding, table freeze, global receipt printer config, and news ticker config" },
+    "pos_settings/{settingId}": { "schema": "PosSettings", "description": "POS settings, order stop, branding, table freeze, inventory expenses, global receipt printer config, and news ticker config" },
     "pos_sessions/{sessionId}": { "description": "Active device presence sessions and remote monitor control state" },
     "pos_audit_logs/{logId}": { "description": "Security & audit log entries" },
     "tv_presets/{presetId}": { "description": "Pickup screen TV layout presets" },

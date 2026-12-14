@@ -495,17 +495,37 @@ export function toFirestoreInventoryItem(item: InventoryItem): Record<string, an
   };
 }
 
+export function fromFirestoreInventoryItem(raw: any): InventoryItem {
+  return {
+    id: Number(raw.id),
+    item_name: String(raw.item_name || 'Artikel'),
+    stock_qty: Number(raw.stock_qty ?? 0),
+    min_qty: Number(raw.min_qty ?? 0),
+    unit: String(raw.unit || 'stuks'),
+    cost_price: Number(raw.cost_price ?? 0),
+    supplier_name: String(raw.supplier_name || 'Leverancier')
+  };
+}
+
 export async function saveInventoryItemToFirestore(item: InventoryItem): Promise<void> {
   await fsSetDoc('inventory', inventoryDocId(item.id), toFirestoreInventoryItem(item));
 }
 
+export async function deleteInventoryItemFromFirestore(id: number): Promise<void> {
+  await fsDeleteDoc('inventory', inventoryDocId(id));
+}
+
 export async function saveInventoryBatchToFirestore(list: InventoryItem[]): Promise<void> {
   try {
-    const batch = writeBatch(db);
-    for (const item of list) {
-      batch.set(doc(db, 'inventory', inventoryDocId(item.id)), sanitizeForFirestore(toFirestoreInventoryItem(item)));
+    const chunkSize = 400;
+    for (let i = 0; i < list.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      const chunk = list.slice(i, i + chunkSize);
+      for (const item of chunk) {
+        batch.set(doc(db, 'inventory', inventoryDocId(item.id)), sanitizeForFirestore(toFirestoreInventoryItem(item)));
+      }
+      await batch.commit();
     }
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'inventory');
   }
@@ -537,6 +557,10 @@ export function toFirestoreCoupon(c: Coupon): Record<string, any> {
 
 export async function saveCouponToFirestore(c: Coupon): Promise<void> {
   await fsSetDoc('coupons', couponDocId(c.id), toFirestoreCoupon(c));
+}
+
+export async function deleteCouponFromFirestore(id: number): Promise<void> {
+  await fsDeleteDoc('coupons', couponDocId(id));
 }
 
 export function toFirestoreGiftCard(g: GiftCard): Record<string, any> {
@@ -801,6 +825,13 @@ export function toFirestoreLoyaltyCustomer(c: LoyaltyCustomer): Record<string, a
     docData.vipSubscriptionExpires = clampStr(c.vipSubscriptionExpires, 32);
   }
   if (c.vipPlan) docData.vipPlan = clampStr(c.vipPlan, 32);
+  const primaryUid = normalizeCardUid(c.cardUid);
+  if (primaryUid) docData.cardUid = primaryUid;
+  if (Array.isArray(c.nfcUids) && c.nfcUids.length > 0) {
+    docData.nfcUids = Array.from(
+      new Set(c.nfcUids.map((u) => normalizeCardUid(u)).filter(Boolean))
+    ).slice(0, 10);
+  }
 
   return docData;
 }

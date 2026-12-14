@@ -337,18 +337,22 @@ export function mergeByIdWithCloud<T extends { id: number }>(params: {
   local: T[];
   remote: T[];
   knownCloudIds: Set<number>;
+  deletedIds?: Set<number>;
 }): { merged: T[]; nextKnownCloudIds: Set<number> } {
   const nextKnownCloudIds = new Set(params.knownCloudIds);
   const byId = new Map<number, T>();
 
   for (const rItem of params.remote) {
-    nextKnownCloudIds.add(Number(rItem.id));
-    byId.set(Number(rItem.id), rItem);
+    const id = Number(rItem.id);
+    if (params.deletedIds?.has(id)) continue;
+    nextKnownCloudIds.add(id);
+    byId.set(id, rItem);
   }
 
   for (const lItem of params.local) {
     const id = Number(lItem.id);
     if (byId.has(id)) continue;
+    if (params.deletedIds?.has(id)) continue;
     if (params.remote.length > 0 && params.knownCloudIds.has(id)) {
       nextKnownCloudIds.delete(id);
       continue;
