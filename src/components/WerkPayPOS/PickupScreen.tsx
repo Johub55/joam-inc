@@ -10,9 +10,12 @@ import {
   getNewsConfig, 
   saveNewsConfig,
   getCustomNewsItems, 
+  fetchLiveNosFeed,
+  fetchNlWeatherSummary,
   REAL_NOS_FALLBACK_HEADLINES, 
   DEFAULT_TV_WIDGETS,
   DEFAULT_TV_PERSONALIZATION,
+  DEFAULT_TV_DEALS,
   NewsTickerConfig, 
   NewsItem,
   TvWidgetKey,
@@ -21,7 +24,9 @@ import {
   TvClockStyle,
   TvPersonalizationConfig,
   TvScaleMode,
-  TvColorTheme
+  TvColorTheme,
+  TvDealItem,
+  TvDealAccent
 } from '../../services/newsService';
 import { 
   Tv, 
@@ -66,36 +71,45 @@ const AutoScrollingColumn: React.FC<AutoScrollingColumnProps> = ({ children, cla
     if (!el) return;
 
     let animationFrameId: number;
-    let position = el.scrollTop;
+    let floatPos = el.scrollTop;
+    let pausedUntil = 0;
     let active = true;
+
+    const pauseOnUser = () => {
+      pausedUntil = Date.now() + 3000;
+      floatPos = el.scrollTop;
+    };
+
+    el.addEventListener('wheel', pauseOnUser, { passive: true });
+    el.addEventListener('touchstart', pauseOnUser, { passive: true });
+    el.addEventListener('pointerdown', pauseOnUser, { passive: true });
 
     const scroll = () => {
       if (!active || !el) return;
 
       const halfHeight = el.scrollHeight / 2;
-      if (halfHeight <= el.clientHeight) {
-        el.scrollTop = 0;
-        position = 0;
+      if (halfHeight <= el.clientHeight + 2) {
+        if (el.scrollTop !== 0) el.scrollTop = 0;
+        floatPos = 0;
         animationFrameId = requestAnimationFrame(scroll);
         return;
       }
 
-      // Sync with manual scrolls if the user dragged or focused an item
-      if (Math.abs(el.scrollTop - position) > 1.5) {
-        position = el.scrollTop;
+      if (Date.now() < pausedUntil) {
+        floatPos = el.scrollTop;
+        animationFrameId = requestAnimationFrame(scroll);
+        return;
       }
 
-      position += 0.35; // Continuous smooth scrolling speed
-
-      if (position >= halfHeight) {
-        position -= halfHeight;
+      floatPos += 0.42;
+      if (floatPos >= halfHeight) {
+        floatPos -= halfHeight;
       }
 
-      el.scrollTop = position;
+      el.scrollTop = Math.floor(floatPos);
       animationFrameId = requestAnimationFrame(scroll);
     };
 
-    // Delay start of scrolling slightly
     const delayTimer = setTimeout(() => {
       if (active) {
         scroll();
@@ -106,6 +120,9 @@ const AutoScrollingColumn: React.FC<AutoScrollingColumnProps> = ({ children, cla
       active = false;
       clearTimeout(delayTimer);
       if (animationFrameId) cancelAnimationFrame(animationFrameId);
+      el.removeEventListener('wheel', pauseOnUser);
+      el.removeEventListener('touchstart', pauseOnUser);
+      el.removeEventListener('pointerdown', pauseOnUser);
     };
   }, []);
 
@@ -137,59 +154,77 @@ const AutoScrollContainer: React.FC<AutoScrollContainerProps> = ({ children, cla
     let interval: ReturnType<typeof setInterval> | undefined;
     let active = true;
     let direction = 1;
-    let currentScroll = el.scrollTop;
+    let floatPos = el.scrollTop;
+    let pausedUntil = 0;
+
+    const pauseOnUser = () => {
+      pausedUntil = Date.now() + 3500;
+      floatPos = el.scrollTop;
+    };
+
+    el.addEventListener('wheel', pauseOnUser, { passive: true });
+    el.addEventListener('touchstart', pauseOnUser, { passive: true });
+    el.addEventListener('pointerdown', pauseOnUser, { passive: true });
 
     const tick = () => {
       if (!active || !el) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
       const max = el.scrollHeight - el.clientHeight;
-      if (max <= 0) {
+      if (max <= 2) {
         if (el.scrollTop !== 0) el.scrollTop = 0;
-        currentScroll = 0;
+        floatPos = 0;
+        return;
+      }
+
+      if (Date.now() < pausedUntil) {
+        floatPos = el.scrollTop;
         return;
       }
 
       if (direction === 1) {
-        currentScroll += 0.6;
-        if (currentScroll >= max) {
-          currentScroll = max;
-          el.scrollTop = currentScroll;
+        floatPos += 0.65;
+        if (floatPos >= max) {
+          floatPos = max;
+          el.scrollTop = max;
           if (interval) clearInterval(interval);
           timer = setTimeout(() => {
             if (!active) return;
             direction = -1;
-            interval = setInterval(tick, 40);
+            interval = setInterval(tick, 32);
           }, 3000);
           return;
         }
       } else {
-        currentScroll -= 1.5;
-        if (currentScroll <= 0) {
-          currentScroll = 0;
-          el.scrollTop = currentScroll;
+        floatPos -= 1.4;
+        if (floatPos <= 0) {
+          floatPos = 0;
+          el.scrollTop = 0;
           if (interval) clearInterval(interval);
           timer = setTimeout(() => {
             if (!active) return;
             direction = 1;
-            interval = setInterval(tick, 40);
+            interval = setInterval(tick, 32);
           }, 3000);
           return;
         }
       }
 
-      el.scrollTop = currentScroll;
+      el.scrollTop = Math.floor(floatPos);
     };
 
     timer = setTimeout(() => {
       if (!active) return;
-      interval = setInterval(tick, 40);
+      interval = setInterval(tick, 32);
     }, 2500);
 
     return () => {
       active = false;
       if (timer) clearTimeout(timer);
       if (interval) clearInterval(interval);
+      el.removeEventListener('wheel', pauseOnUser);
+      el.removeEventListener('touchstart', pauseOnUser);
+      el.removeEventListener('pointerdown', pauseOnUser);
     };
   }, []);
 
@@ -334,10 +369,13 @@ export const PickupScreen: React.FC = () => {
     };
   }, []);
 
+  const [nosIsLive, setNosIsLive] = useState<boolean>(false);
+  const [weatherLabel, setWeatherLabel] = useState<string>('🌤️ WEERBERICHT NL: 18°C · Licht bewolkt & droog · Wind 3 Bft');
+  const [dealSlideIndex, setDealSlideIndex] = useState<number>(0);
+
   const [nosHeadlines, setNosHeadlines] = useState<string[]>([
-    "🌤️ WEERBERICHT: Zonnig & droog in NL (19°C) · W wind 3 Bft",
+    "🌤️ WEERBERICHT NL: 18°C · Licht bewolkt & droog · Wind 3 Bft",
     'Kabinet presenteert verduurzamingspakket voor Nederlandse horeca & MKB',
-    'Lente-weer zet door met aanhoudend zonnige perioden en 20 graden in heel Nederland',
     'Consumentenvertrouwen stijgt verder door stabilisering van koopkracht',
     'Nederlandse atleten behalen goud en zilver op de Europese kampioenschappen'
   ]);
@@ -345,33 +383,33 @@ export const PickupScreen: React.FC = () => {
   useEffect(() => {
     let isMounted = true;
 
-    const rssMap = {
-      general: 'https://feeds.nos.nl/nosnieuwsgeneral',
-      sport: 'https://feeds.nos.nl/nossportgeneral',
-      tech: 'https://feeds.nos.nl/nosnieuwseconomie',
-      binnenland: 'https://feeds.nos.nl/nosnieuwsbinnenland',
-    };
+    const loadLiveFeedAndWeather = async () => {
+      const [nosRes, weatherStr] = await Promise.all([
+        fetchLiveNosFeed(nosCategory),
+        fetchNlWeatherSummary()
+      ]);
+      if (!isMounted) return;
 
-    const fetchLiveNews = async () => {
-      // Gebruik exclusief de fallback-lijst om 422/500-fouten te voorkomen
-      const fallbackList = REAL_NOS_FALLBACK_HEADLINES[nosCategory] || REAL_NOS_FALLBACK_HEADLINES.general;
-      const weatherItem = "🌤️ WEERBERICHT: Zonnig & droog in NL (19°C) · Wind W 3 Bft";
+      setNosIsLive(nosRes.isLive);
+      setWeatherLabel(weatherStr);
 
-      // Combine custom alerts + custom items
       const customAlertList = newsConfigState.isCustomAlertActive && newsConfigState.customAlertText.trim()
         ? [`🚨 ${newsConfigState.customAlertText.trim()}`]
         : [];
       const customHeadlineList = customNewsItems.map(it => `📣 [${it.category}] ${it.title}`);
+      const feedTitles = nosRes.items.map(f => `${f.title} (${f.pubDate})`);
 
-      if (isMounted) {
-        const fallbackTitles = fallbackList.map(f => `${f.title} (${f.pubDate})`);
-        setNewsArticles(fallbackList as any);
-        setNosHeadlines([...customAlertList, ...customHeadlineList, weatherItem, ...fallbackTitles]);
-      }
+      setNewsArticles(nosRes.items.map(item => ({
+        title: item.title,
+        link: item.link || 'https://nos.nl',
+        pubDate: item.pubDate,
+        description: item.description
+      })));
+      setNosHeadlines([...customAlertList, ...customHeadlineList, weatherStr, ...feedTitles]);
     };
 
-    fetchLiveNews();
-    const interval = setInterval(fetchLiveNews, 120000); // 2 min refresh
+    loadLiveFeedAndWeather();
+    const interval = setInterval(loadLiveFeedAndWeather, 120000);
     return () => {
       isMounted = false;
       clearInterval(interval);
@@ -458,17 +496,43 @@ export const PickupScreen: React.FC = () => {
     ...(newsConfigState.personalization || {}),
   };
 
+  const activeDeals: TvDealItem[] = useMemo(() => {
+    const list = Array.isArray(pers.dealsList) && pers.dealsList.length > 0 ? pers.dealsList : DEFAULT_TV_DEALS;
+    const filtered = list.filter(d => d && d.active);
+    return filtered.length > 0 ? filtered : [list[0] || DEFAULT_TV_DEALS[0]];
+  }, [pers.dealsList]);
+
+  useEffect(() => {
+    setDealSlideIndex(prev => (activeDeals.length > 0 ? prev % activeDeals.length : 0));
+  }, [activeDeals.length]);
+
+  useEffect(() => {
+    if (activeDeals.length <= 1 || pers.dealsDisplayMode !== 'carousel') return;
+    const ms = Math.max(3, Math.min(30, pers.dealsRotateSeconds || 6)) * 1000;
+    const timer = setInterval(() => {
+      setDealSlideIndex(prev => (prev + 1) % activeDeals.length);
+    }, ms);
+    return () => clearInterval(timer);
+  }, [activeDeals.length, pers.dealsDisplayMode, pers.dealsRotateSeconds]);
+
   // Real-time clock for fastfood TV screen
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
-      setTimeStr(now.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setTimeStr(
+        now.toLocaleTimeString(
+          'nl-NL',
+          pers.showClockSeconds
+            ? { hour: '2-digit', minute: '2-digit', second: '2-digit' }
+            : { hour: '2-digit', minute: '2-digit' }
+        )
+      );
       setDateStr(now.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
     };
     updateTime();
     const interval = setInterval(updateTime, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [pers.showClockSeconds]);
 
   // Fetch custom presets from Firebase Firestore on mount
   useEffect(() => {
@@ -1232,7 +1296,7 @@ export const PickupScreen: React.FC = () => {
 
                   return (
                     <div 
-                      className={`whitespace-nowrap flex items-center ${newsConfigState.paused ? '' : 'animate-marquee'}`}
+                      className={`whitespace-nowrap inline-flex items-center w-max ${newsConfigState.paused ? '' : 'animate-marquee'}`}
                       style={{ animationDuration: `${headlineDuration}s` }}
                     >
                       {renderHeadlineSet('setA')}
@@ -1251,6 +1315,64 @@ export const PickupScreen: React.FC = () => {
       );
     }
 
+    const tvFontClass =
+      pers.fontStyle === 'pixel'
+        ? 'font-mono'
+        : pers.fontStyle === 'editorial'
+        ? 'font-serif'
+        : pers.fontStyle === 'condensed'
+        ? 'font-sans tracking-tight'
+        : 'font-sans';
+
+    const panelRadiusClass =
+      pers.cardRadius === 'sharp'
+        ? 'rounded-lg'
+        : pers.cardRadius === 'soft'
+        ? 'rounded-[2rem]'
+        : 'rounded-3xl';
+
+    const cardRadiusClass =
+      pers.cardRadius === 'sharp'
+        ? 'rounded-md'
+        : pers.cardRadius === 'soft'
+        ? 'rounded-3xl'
+        : 'rounded-2xl';
+
+    const readyHighlightClass =
+      pers.readyHighlightStyle === 'pulse'
+        ? 'ring-2 ring-emerald-400/70 shadow-[0_0_24px_rgba(16,185,129,0.35)]'
+        : pers.readyHighlightStyle === 'solid'
+        ? 'border-2 border-emerald-300 shadow-lg'
+        : 'animate-ready-glow';
+
+    const dealAccentStyleMap: Record<TvDealAccent, { box: string; badge: string; price: string }> = {
+      amber: {
+        box: 'from-amber-500/25 via-orange-500/20 to-amber-500/10 border-amber-400/60',
+        badge: 'bg-amber-400/20 text-amber-200 border-amber-400/40',
+        price: 'bg-amber-400 text-slate-950'
+      },
+      rose: {
+        box: 'from-rose-500/25 via-pink-500/20 to-rose-500/10 border-rose-400/60',
+        badge: 'bg-rose-400/20 text-rose-200 border-rose-400/40',
+        price: 'bg-rose-400 text-slate-950'
+      },
+      emerald: {
+        box: 'from-emerald-500/25 via-teal-500/20 to-emerald-500/10 border-emerald-400/60',
+        badge: 'bg-emerald-400/20 text-emerald-200 border-emerald-400/40',
+        price: 'bg-emerald-400 text-slate-950'
+      },
+      cyan: {
+        box: 'from-cyan-500/25 via-sky-500/20 to-cyan-500/10 border-cyan-400/60',
+        badge: 'bg-cyan-400/20 text-cyan-200 border-cyan-400/40',
+        price: 'bg-cyan-400 text-slate-950'
+      },
+      purple: {
+        box: 'from-purple-500/25 via-indigo-500/20 to-purple-500/10 border-purple-400/60',
+        badge: 'bg-purple-400/20 text-purple-200 border-purple-400/40',
+        price: 'bg-purple-400 text-slate-950'
+      }
+    };
+
     // 2. NORMAL ACTIVE TV SCREEN WITH SLIDESHOW
     return (
       <div 
@@ -1262,7 +1384,7 @@ export const PickupScreen: React.FC = () => {
             setIsAudioUnlocked(true);
           }
         }}
-        className={`fixed inset-0 z-50 ${activeTheme.rootBg} text-white flex flex-col p-[calc(clamp(0.75rem,1.2vw,1.75rem)*var(--tv-k,1))] select-none overflow-hidden`}
+        className={`fixed inset-0 z-50 ${activeTheme.rootBg} ${tvFontClass} text-white flex flex-col p-[calc(clamp(0.75rem,1.2vw,1.75rem)*var(--tv-k,1))] select-none overflow-hidden`}
       >
         {renderBackgroundPattern()}
 
@@ -1304,7 +1426,7 @@ export const PickupScreen: React.FC = () => {
                 <div className="flex-1 overflow-hidden relative h-[calc(clamp(1.6rem,2.2vw,2.8rem)*var(--tv-k,1))] flex items-center mx-2 min-w-0">
                   {newsConfigState.customAlertText.length > 32 ? (
                     <div 
-                      className="whitespace-nowrap flex items-center animate-marquee"
+                      className="whitespace-nowrap inline-flex items-center w-max animate-marquee"
                       style={{ animationDuration: `${Math.max(14, Math.round(newsConfigState.customAlertText.length * 0.28))}s` }}
                     >
                       <span className="font-black text-slate-950 text-[length:calc(clamp(1rem,1.45vw,1.9rem)*var(--tv-k,1))] tracking-tight uppercase pr-16 flex items-center gap-4 shrink-0">
@@ -1328,7 +1450,7 @@ export const PickupScreen: React.FC = () => {
                 </div>
               </div>
             ) : clockStyle === 'pixel' ? (
-              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 rounded-2xl bg-slate-950 border-4 border-slate-800 ${pers.accentGlow ? 'shadow-[0_0_35px_rgba(34,197,94,0.28)]' : ''} flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-2 ring-emerald-500/40`}>
+              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 ${cardRadiusClass} bg-slate-950 border-4 border-slate-800 ${pers.accentGlow ? 'shadow-[0_0_35px_rgba(34,197,94,0.28)]' : ''} flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-2 ring-emerald-500/40`}>
                 <div 
                   className="absolute inset-0 opacity-25 pointer-events-none" 
                   style={{
@@ -1339,35 +1461,41 @@ export const PickupScreen: React.FC = () => {
 
                 <div className="flex items-center justify-center relative z-10">
                   <span className="font-mono font-black text-[length:calc(clamp(1.85rem,3.3vw,4.4rem)*var(--tv-k,1))] leading-none text-emerald-400 tracking-[0.16em] drop-shadow-[0_0_18px_rgba(34,197,94,0.95)] uppercase tabular-nums">
-                    {timeStr || '12:00:00'}
+                    {timeStr || (pers.showClockSeconds ? '12:00:00' : '12:00')}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-center w-full gap-2 text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-mono font-black text-emerald-300/90 uppercase tracking-widest mt-1 relative z-10 border-t border-emerald-900/60 pt-0.5">
-                  <span>{dateStr || 'VANDAAG'}</span>
-                </div>
+                {pers.showDateOnClock && (
+                  <div className="flex items-center justify-center w-full gap-2 text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-mono font-black text-emerald-300/90 uppercase tracking-widest mt-1 relative z-10 border-t border-emerald-900/60 pt-0.5">
+                    <span>{dateStr || 'VANDAAG'}</span>
+                  </div>
+                )}
               </div>
             ) : clockStyle === 'neon' ? (
-              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 rounded-2xl bg-slate-900/90 border-2 border-amber-500/45 ${pers.accentGlow ? 'shadow-[0_0_30px_rgba(245,158,11,0.25)]' : ''} flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-1 ring-amber-400/20`}>
+              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 ${cardRadiusClass} bg-slate-900/90 border-2 border-amber-500/45 ${pers.accentGlow ? 'shadow-[0_0_30px_rgba(245,158,11,0.25)]' : ''} flex flex-col items-center backdrop-blur-md relative overflow-hidden ring-1 ring-amber-400/20`}>
                 <div className="absolute inset-0 bg-gradient-to-r from-amber-500/10 via-amber-400/15 to-amber-500/10 pointer-events-none" />
                 <div className="flex items-center gap-2.5 relative z-10">
                   <span className="w-3 h-3 rounded-full bg-amber-400 animate-pulse shadow-[0_0_10px_#f59e0b]" />
                   <span className="font-mono font-black text-[length:calc(clamp(1.85rem,3.3vw,4.4rem)*var(--tv-k,1))] leading-none text-amber-300 tracking-widest drop-shadow-[0_0_16px_rgba(251,191,36,0.7)] tabular-nums">
-                    {timeStr || '12:00:00'}
+                    {timeStr || (pers.showClockSeconds ? '12:00:00' : '12:00')}
                   </span>
                 </div>
-                <span className="text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black text-amber-200/90 uppercase tracking-widest mt-1 relative z-10">
-                  {dateStr || 'VANDAAG'}
-                </span>
+                {pers.showDateOnClock && (
+                  <span className="text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black text-amber-200/90 uppercase tracking-widest mt-1 relative z-10">
+                    {dateStr || 'VANDAAG'}
+                  </span>
+                )}
               </div>
             ) : (
-              <div className="px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 rounded-2xl bg-slate-900 border border-slate-700 shadow-xl flex flex-col items-center">
+              <div className={`px-[calc(clamp(1.2rem,2.2vw,3rem)*var(--tv-k,1))] py-2 ${cardRadiusClass} bg-slate-900 border border-slate-700 shadow-xl flex flex-col items-center`}>
                 <span className="font-mono font-black text-[length:calc(clamp(1.75rem,3vw,4rem)*var(--tv-k,1))] leading-none text-white tracking-wider tabular-nums">
-                  {timeStr || '12:00:00'}
+                  {timeStr || (pers.showClockSeconds ? '12:00:00' : '12:00')}
                 </span>
-                <span className="text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-bold text-slate-300 uppercase tracking-wider mt-1">
-                  {dateStr || 'VANDAAG'}
-                </span>
+                {pers.showDateOnClock && (
+                  <span className="text-[length:calc(clamp(0.65rem,0.85vw,1.1rem)*var(--tv-k,1))] font-bold text-slate-300 uppercase tracking-wider mt-1">
+                    {dateStr || 'VANDAAG'}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -1460,7 +1588,7 @@ export const PickupScreen: React.FC = () => {
             return (
               <div className={`grid ${gridColsClass} gap-3.5 shrink-0`}>
                 {activeWidgets.waitTime && (
-                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
+                  <div className={`px-4 py-2.5 ${cardRadiusClass} border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
                     <div className="flex items-center gap-2.5 min-w-0">
                       <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">⏱️</span>
                       <div className="min-w-0">
@@ -1478,24 +1606,114 @@ export const PickupScreen: React.FC = () => {
                   </div>
                 )}
 
-                {activeWidgets.deal && (
-                  <div className={`px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shadow-lg bg-gradient-to-r ${activeTheme.dealBox}`}>
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">🔥</span>
-                      <div className="min-w-0">
-                        <span className="text-[length:calc(clamp(0.65rem,0.8vw,1.05rem)*var(--tv-k,1))] font-black uppercase tracking-wider block opacity-90">
-                          Dagdeal / Promo van de Dag
+                {activeWidgets.deal && (() => {
+                  const currentDeal = activeDeals[dealSlideIndex % activeDeals.length] || activeDeals[0];
+                  const accentStyle = dealAccentStyleMap[currentDeal?.accent || 'amber'] || dealAccentStyleMap.amber;
+
+                  if (pers.dealsDisplayMode === 'cards' && activeDeals.length > 1) {
+                    const shownDeals = activeDeals.slice(0, 3);
+                    return (
+                      <div className={`px-3 py-2 ${cardRadiusClass} border bg-slate-900/90 ${activeTheme.panelBorder} flex items-stretch gap-2 overflow-hidden shadow-lg`}>
+                        {shownDeals.map((d) => {
+                          const ds = dealAccentStyleMap[d.accent] || dealAccentStyleMap.amber;
+                          return (
+                            <div key={d.id} className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border bg-gradient-to-br ${ds.box} flex items-center justify-between gap-2`}>
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[length:calc(clamp(1rem,1.35vw,1.8rem)*var(--tv-k,1))] shrink-0">{d.emoji}</span>
+                                <div className="min-w-0">
+                                  {d.badge && (
+                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border inline-block leading-none mb-0.5 ${ds.badge}`}>
+                                      {d.badge}
+                                    </span>
+                                  )}
+                                  <p className="text-[length:calc(clamp(0.72rem,0.92vw,1.25rem)*var(--tv-k,1))] font-black text-white truncate">
+                                    {d.title}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                {d.oldPrice && (
+                                  <span className="block text-[9px] line-through text-slate-300/80 font-mono leading-none">{d.oldPrice}</span>
+                                )}
+                                <span className={`${ds.price} font-mono font-black text-[length:calc(clamp(0.75rem,0.95vw,1.3rem)*var(--tv-k,1))] px-2 py-0.5 rounded-lg inline-block tabular-nums`}>
+                                    {d.price}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  }
+
+                  if (pers.dealsDisplayMode === 'ticker' && activeDeals.length > 1) {
+                    const dealDuration = Math.max(12, activeDeals.length * 7);
+                    const renderDealTrack = (prefix: string) => (
+                      <div className="inline-flex items-center gap-6 pr-6 shrink-0">
+                        {activeDeals.map((d) => {
+                          const ds = dealAccentStyleMap[d.accent] || dealAccentStyleMap.amber;
+                          return (
+                            <span key={`${prefix}_${d.id}`} className="inline-flex items-center gap-2 shrink-0">
+                              <span className="text-lg">{d.emoji}</span>
+                              {d.badge && (
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase border ${ds.badge}`}>{d.badge}</span>
+                              )}
+                              <span className="font-black text-white text-[length:calc(clamp(0.85rem,1.1vw,1.45rem)*var(--tv-k,1))]">{d.title}</span>
+                              {d.oldPrice && <span className="line-through text-slate-400 text-xs font-mono">{d.oldPrice}</span>}
+                              <span className={`${ds.price} px-2 py-0.5 rounded-lg font-mono font-black text-xs`}>{d.price}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    );
+                    return (
+                      <div className={`px-3.5 py-2.5 ${cardRadiusClass} border bg-gradient-to-r ${accentStyle.box} flex items-center gap-3 overflow-hidden shadow-lg`}>
+                        <span className="px-2 py-1 rounded-lg bg-slate-950/70 text-amber-300 font-black text-[10px] uppercase tracking-wider shrink-0">
+                          🔥 DEALS ({activeDeals.length})
                         </span>
-                        <span className="text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black block truncate text-white">
-                          {pers.dealTitle.trim() || (hasCustomBrand ? `${brandEmoji} ${brandTitle} Special Deal` : '🍔 Werkdonalds Super Deal Menu + Drank')}
+                        <div className="flex-1 overflow-hidden relative flex items-center min-w-0">
+                          <div className="whitespace-nowrap inline-flex items-center w-max animate-marquee" style={{ animationDuration: `${dealDuration}s` }}>
+                            {renderDealTrack('dlA')}
+                            {renderDealTrack('dlB')}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className={`px-4 py-2.5 ${cardRadiusClass} border flex items-center justify-between gap-3 shadow-lg bg-gradient-to-r ${accentStyle.box} transition-all duration-300`}>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">{currentDeal.emoji || '🔥'}</span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[length:calc(clamp(0.62rem,0.78vw,1rem)*var(--tv-k,1))] font-black uppercase tracking-wider opacity-90">
+                              Dagdeal {activeDeals.length > 1 ? `${(dealSlideIndex % activeDeals.length) + 1}/${activeDeals.length}` : ''}
+                            </span>
+                            {currentDeal.badge && (
+                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${accentStyle.badge}`}>
+                                {currentDeal.badge}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black block truncate text-white">
+                            {currentDeal.title}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        {currentDeal.oldPrice && (
+                          <span className="text-[length:calc(clamp(0.75rem,0.95vw,1.2rem)*var(--tv-k,1))] line-through text-slate-300/80 font-mono">
+                            {currentDeal.oldPrice}
+                          </span>
+                        )}
+                        <span className={`${accentStyle.price} font-mono font-black text-[length:calc(clamp(0.9rem,1.25vw,1.65rem)*var(--tv-k,1))] px-3 py-1 rounded-xl shadow tabular-nums`}>
+                          {currentDeal.price}
                         </span>
                       </div>
                     </div>
-                    <span className="bg-amber-400 text-slate-950 font-mono font-black text-[length:calc(clamp(0.9rem,1.25vw,1.65rem)*var(--tv-k,1))] px-3 py-1 rounded-xl shadow shrink-0 tabular-nums">
-                      {pers.dealPrice.trim() || '€8,95'}
-                    </span>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {activeWidgets.stats && (
                   <div className={`px-4 py-2 rounded-2xl border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
@@ -1624,7 +1842,7 @@ export const PickupScreen: React.FC = () => {
                 ];
 
             const renderPrepSection = (expanded: boolean) => (
-              <section className={`flex flex-col rounded-3xl p-4 shadow-xl overflow-hidden transition ${
+              <section className={`flex flex-col ${panelRadiusClass} p-4 shadow-xl overflow-hidden transition ${
                 expanded ? 'h-full' : 'flex-1 min-h-0'
               } ${activeTheme.panelBg} border-2 ${
                 clockStyle === 'pixel'
@@ -1690,7 +1908,7 @@ export const PickupScreen: React.FC = () => {
                     ) : (
                       <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-3' : 'grid-cols-2 gap-2.5'}`}>
                         {preparingOrders.map(o => (
-                          <div key={o.no} className={`p-3 rounded-2xl border animate-order-pop ${
+                          <div key={o.no} className={`p-3 ${cardRadiusClass} border animate-order-pop ${
                             clockStyle === 'pixel' ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200' : `${activeTheme.prepCard} text-white`
                           }`}>
                             <div className="flex items-center justify-between gap-2">
@@ -1723,7 +1941,7 @@ export const PickupScreen: React.FC = () => {
                     ) : (
                       <div className={`grid ${expanded ? 'grid-cols-2 xl:grid-cols-3 gap-3' : 'grid-cols-2 gap-2.5'}`}>
                         {packingOrders.map(o => (
-                          <div key={o.no} className={`p-3 rounded-2xl border animate-order-pop ${
+                          <div key={o.no} className={`p-3 ${cardRadiusClass} border animate-order-pop ${
                             clockStyle === 'pixel' ? 'bg-blue-950/40 border-blue-500/30 text-blue-200' : 'bg-slate-950 border-blue-500/35 text-white'
                           }`}>
                             <div className="flex items-center justify-between gap-2">
@@ -1749,7 +1967,7 @@ export const PickupScreen: React.FC = () => {
             );
 
             const renderReadySection = (expanded: boolean) => (
-              <section className={`rounded-3xl p-4 shadow-2xl flex flex-col overflow-hidden transition ${
+              <section className={`${panelRadiusClass} p-4 shadow-2xl flex flex-col overflow-hidden transition ${
                 expanded ? 'h-full' : 'flex-1 min-h-0'
               } ${
                 clockStyle === 'pixel'
@@ -1794,7 +2012,7 @@ export const PickupScreen: React.FC = () => {
                         return (
                           <div
                             key={o.no}
-                            className={`p-3.5 rounded-2xl border flex flex-col justify-between animate-ready-glow ${
+                            className={`p-3.5 ${cardRadiusClass} border flex flex-col justify-between ${readyHighlightClass} ${
                               isCurrentAnnounced
                                 ? 'bg-emerald-900 border-2 border-amber-400 scale-[1.02]'
                                 : clockStyle === 'pixel'
@@ -2047,7 +2265,7 @@ export const PickupScreen: React.FC = () => {
 
                 return (
                   <div 
-                    className={`whitespace-nowrap flex items-center ${newsConfigState.paused ? '' : 'animate-marquee'}`}
+                    className={`whitespace-nowrap inline-flex items-center w-max ${newsConfigState.paused ? '' : 'animate-marquee'}`}
                     style={{ animationDuration: `${headlineDuration}s` }}
                   >
                     {renderHeadlineSet('setA')}
@@ -2061,6 +2279,12 @@ export const PickupScreen: React.FC = () => {
               NOS LIVE • {timeStr}
             </div>
           </footer>
+        )}
+
+        {pers.customFooterNote.trim() && (
+          <div className={`relative z-10 mt-2 px-4 py-1.5 rounded-xl border ${activeTheme.panelBorder} ${activeTheme.panelBg} text-center text-[length:calc(clamp(0.72rem,0.92vw,1.2rem)*var(--tv-k,1))] font-bold text-slate-200 shrink-0`}>
+            {pers.customFooterNote.trim()}
+          </div>
         )}
       </div>
     );
@@ -2078,8 +2302,8 @@ export const PickupScreen: React.FC = () => {
           setIsAudioUnlocked(true);
         }
       }}
-      className={`flex-1 flex flex-col overflow-hidden select-none relative bg-slate-950 p-3 sm:p-5 ${
-        isEmbedMode ? 'h-screen' : 'h-[calc(100vh-108px)]'
+      className={`flex-1 min-h-0 flex flex-col overflow-hidden select-none relative bg-slate-950 p-3 sm:p-5 ${
+        isEmbedMode ? 'h-screen' : ''
       }`}
     >
       {/* Control Toolbar */}
@@ -2216,12 +2440,12 @@ export const PickupScreen: React.FC = () => {
           </p>
         </div>
       ) : (
-        <div className="flex-1 flex flex-col gap-4 pt-3 overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col gap-4 pt-3 overflow-hidden">
           
-          <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-6 overflow-hidden">
+          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 gap-4 lg:gap-6 overflow-y-auto md:overflow-hidden custom-scroll">
             
             {/* COLUMN 1: WORDT BEREID */}
-            <div className="flex flex-col bg-slate-900/90 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl overflow-hidden">
+            <div className="flex flex-col min-h-[340px] md:min-h-0 bg-slate-900/90 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-xl overflow-hidden">
               <div className="flex items-center justify-between pb-3.5 border-b border-slate-800">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center shadow-inner">
@@ -2405,7 +2629,7 @@ export const PickupScreen: React.FC = () => {
             </div>
 
             {/* COLUMN 2: GEREED OM AF TE HALEN */}
-            <div className="flex flex-col bg-slate-900 border-2 border-emerald-500/50 rounded-3xl p-4 sm:p-6 shadow-2xl overflow-hidden ring-1 ring-emerald-500/30">
+            <div className="flex flex-col min-h-[340px] md:min-h-0 bg-slate-900 border-2 border-emerald-500/50 rounded-3xl p-4 sm:p-6 shadow-2xl overflow-hidden ring-1 ring-emerald-500/30">
               <div className="flex items-center justify-between pb-3.5 border-b border-slate-800">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shadow-inner">
@@ -3008,7 +3232,7 @@ export const PickupScreen: React.FC = () => {
             <div className="grid grid-cols-4 gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setNosCategory('general')}
+                onClick={() => { setNosCategory('general'); syncTvConfigUpdate({ category: 'general' }); }}
                 className={`py-2 px-3 rounded-xl border text-xs font-black transition flex items-center justify-center gap-1.5 ${
                   nosCategory === 'general' ? 'bg-rose-600 border-rose-500 text-white shadow' : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
                 }`}
@@ -3018,7 +3242,7 @@ export const PickupScreen: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setNosCategory('sport')}
+                onClick={() => { setNosCategory('sport'); syncTvConfigUpdate({ category: 'sport' }); }}
                 className={`py-2 px-3 rounded-xl border text-xs font-black transition flex items-center justify-center gap-1.5 ${
                   nosCategory === 'sport' ? 'bg-amber-600 border-amber-500 text-white shadow' : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
                 }`}
@@ -3028,7 +3252,7 @@ export const PickupScreen: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setNosCategory('tech')}
+                onClick={() => { setNosCategory('tech'); syncTvConfigUpdate({ category: 'tech' }); }}
                 className={`py-2 px-3 rounded-xl border text-xs font-black transition flex items-center justify-center gap-1.5 ${
                   nosCategory === 'tech' ? 'bg-sky-600 border-sky-500 text-white shadow' : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
                 }`}
@@ -3038,7 +3262,7 @@ export const PickupScreen: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setNosCategory('binnenland')}
+                onClick={() => { setNosCategory('binnenland'); syncTvConfigUpdate({ category: 'binnenland' }); }}
                 className={`py-2 px-3 rounded-xl border text-xs font-black transition flex items-center justify-center gap-1.5 ${
                   nosCategory === 'binnenland' ? 'bg-emerald-600 border-emerald-500 text-white shadow' : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-white'
                 }`}
@@ -3053,16 +3277,18 @@ export const PickupScreen: React.FC = () => {
                 <span className="text-xl animate-bounce">🌤️</span>
                 <div>
                   <span className="font-black block uppercase text-[10px] opacity-80">ACTUEEL WEER NEDERLAND</span>
-                  <span className="font-bold">18°C · Half bewolkt &amp; droog · Wind W 3 Bft</span>
+                  <span className="font-bold">{weatherLabel}</span>
                 </div>
               </div>
-              <span className="bg-sky-900/60 border border-sky-400/40 px-2.5 py-1 rounded-xl text-[10px] font-mono font-black">
-                KNMI Live
+              <span className={`px-2.5 py-1 rounded-xl text-[10px] font-mono font-black border ${
+                nosIsLive ? 'bg-emerald-900/50 border-emerald-400/40 text-emerald-300' : 'bg-sky-900/60 border-sky-400/40 text-sky-200'
+              }`}>
+                {nosIsLive ? 'NOS RSS Live' : 'KNMI / Fallback'}
               </span>
             </div>
 
             {/* Articles List */}
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+            <div className="flex-1 overflow-y-auto custom-scroll space-y-2.5 pr-1">
               {newsArticles.length === 0 ? (
                 <div className="text-center py-8 text-slate-500 font-bold text-xs">
                   Aan het laden van live nieuwsberichten...
@@ -3075,8 +3301,8 @@ export const PickupScreen: React.FC = () => {
                         {art.title}
                       </h3>
                       {art.pubDate && (
-                        <span className="text-[10px] font-mono text-slate-500 shrink-0 bg-slate-900 px-2 py-0.5 rounded-lg border border-slate-800">
-                          {new Date(art.pubDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0 bg-slate-900 px-2 py-0.5 rounded-lg border border-slate-800">
+                          {art.pubDate}
                         </span>
                       )}
                     </div>
@@ -3088,7 +3314,7 @@ export const PickupScreen: React.FC = () => {
                     )}
 
                     <div className="pt-1 flex items-center justify-between text-[11px]">
-                      <span className="text-rose-400 font-bold">NOS Live Nieuws</span>
+                      <span className="text-rose-400 font-bold">{nosIsLive ? 'NOS Live Direct' : 'NOS Nieuwsoverzicht'}</span>
                       <a
                         href={art.link}
                         target="_blank"

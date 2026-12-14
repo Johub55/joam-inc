@@ -740,7 +740,7 @@ export const CustomReceiptScreen: React.FC = () => {
   const caps = receiptPrinter.getCapabilities();
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-108px)] overflow-y-auto bg-slate-950 p-4 sm:p-6 space-y-5">
+    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-5">
       {!activeReceiptOrder && !activeCustomReceipt && (
         <style>{`@page { size: ${preset.pageCssSize}; margin: ${isA4 ? '12mm' : '1mm'}; }`}</style>
       )}

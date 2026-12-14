@@ -375,6 +375,8 @@
         "receipt_printer_config": { "type": "object" },
         "total_expenses": { "type": "number" },
         "total_expenses_updated_at": { "type": "number" },
+        "porto_channels": { "type": "array" },
+        "porto_emergency_alert": { "type": "object" },
         "updated_at": { "type": "string", "maxLength": 64 }
       },
       "required": ["updated_at"]

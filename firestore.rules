@@ -403,7 +403,8 @@ service cloud.firestore {
           'pickup_closed', 'order_stop_config', 'branding_config', 'custom_branding',
           'active_brand', 'master_security_pin', 'master_pin', 'tables_frozen',
           'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config',
-          'total_expenses', 'total_expenses_updated_at', 'updated_at'
+          'total_expenses', 'total_expenses_updated_at',
+          'porto_channels', 'porto_emergency_alert', 'updated_at'
         ])
         && isStrLen(data.updated_at, 64)
         && (!('news_config' in data) || data.news_config is map)
@@ -422,14 +423,17 @@ service cloud.firestore {
         && (!('pos_disaster_backup' in data) || (isStrLen(data.pos_disaster_backup, 900000) || data.pos_disaster_backup is map))
         && (!('receipt_printer_config' in data) || data.receipt_printer_config is map)
         && (!('total_expenses' in data) || isNumRange(data.total_expenses, 0, 100000000))
-        && (!('total_expenses_updated_at' in data) || data.total_expenses_updated_at is number);
+        && (!('total_expenses_updated_at' in data) || data.total_expenses_updated_at is number)
+        && (!('porto_channels' in data) || (data.porto_channels is list && data.porto_channels.size() <= 30 && (data.porto_channels.size() == 0 || data.porto_channels[0] is map)))
+        && (!('porto_emergency_alert' in data) || data.porto_emergency_alert == null || data.porto_emergency_alert is map);
     }
 
     function isValidPosSession(data) {
       return data.keys().hasAll(['device_id', 'user_name', 'last_seen'])
         && data.keys().hasOnly([
           'device_id', 'ip_address', 'user_name', 'user_agent', 'app_mode', 'pos_screen',
-          'last_seen', 'device_label', 'viewport', 'tv_mode', 'remote_command', 'special_screen'
+          'last_seen', 'device_label', 'viewport', 'tv_mode',
+          'pairing_code', 'pairing_request', 'remote_command', 'special_screen'
         ])
         && isStrLen(data.device_id, 128)
         && isStrLen(data.user_name, 120)
@@ -441,6 +445,8 @@ service cloud.firestore {
         && (!('device_label' in data) || isStrLen(data.device_label, 120))
         && (!('viewport' in data) || isStrLen(data.viewport, 32))
         && (!('tv_mode' in data) || data.tv_mode is bool)
+        && (!('pairing_code' in data) || isStrLen(data.pairing_code, 16))
+        && (!('pairing_request' in data) || data.pairing_request == null || data.pairing_request is map)
         && (!('remote_command' in data) || data.remote_command == null || data.remote_command is map)
         && (!('special_screen' in data) || data.special_screen == null || data.special_screen is map);
     }
@@ -665,7 +671,8 @@ service cloud.firestore {
           'pickup_closed', 'order_stop_config', 'branding_config', 'custom_branding',
           'active_brand', 'master_security_pin', 'master_pin', 'tables_frozen',
           'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config',
-          'total_expenses', 'total_expenses_updated_at', 'updated_at'
+          'total_expenses', 'total_expenses_updated_at',
+          'porto_channels', 'porto_emergency_alert', 'updated_at'
         ]);
       allow delete: if false;
     }

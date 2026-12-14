@@ -680,6 +680,7 @@ export async function savePosSessionToFirestore(session: {
   last_seen: string;
   viewport?: string;
   tv_mode?: boolean;
+  pairing_code?: string;
 }): Promise<void> {
   const payload: Record<string, any> = {
     device_id: clampStr(session.device_id, 128),
@@ -692,6 +693,7 @@ export async function savePosSessionToFirestore(session: {
   };
   if (session.viewport) payload.viewport = clampStr(session.viewport, 32);
   if (typeof session.tv_mode === 'boolean') payload.tv_mode = session.tv_mode;
+  if (session.pairing_code) payload.pairing_code = clampStr(session.pairing_code, 16);
   await fsSetDoc('pos_sessions', sessionDocId(session.device_id), payload, { merge: true });
 }
 
@@ -707,6 +709,9 @@ export async function sendRemoteSessionUpdateToFirestore(
     last_seen: clampStr(rest.last_seen || fallbackSession?.last_seen, 64, new Date().toISOString())
   };
   if (rest.device_label !== undefined) baseFields.device_label = clampStr(rest.device_label, 120);
+  if (rest.pairing_request !== undefined) {
+    baseFields.pairing_request = rest.pairing_request ? sanitizeForFirestore(rest.pairing_request) : null;
+  }
   if (rest.remote_command !== undefined) {
     baseFields.remote_command = rest.remote_command ? sanitizeForFirestore(rest.remote_command) : null;
   }

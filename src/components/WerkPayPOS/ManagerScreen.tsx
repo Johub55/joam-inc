@@ -1181,7 +1181,7 @@ export const ManagerScreen: React.FC = () => {
   }
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-108px)] overflow-y-auto bg-slate-950 p-4 sm:p-6 space-y-6">
+    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-6">
       
       {/* Top Header & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
@@ -6352,6 +6352,7 @@ export const ManagerScreen: React.FC = () => {
         isOpen={showRemoteMonitorModal}
         onClose={() => setShowRemoteMonitorModal(false)}
         initialDeviceId={remoteMonitorTarget}
+        bypassPairing={true}
       />
     </div>
   );

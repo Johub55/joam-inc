@@ -222,7 +222,7 @@ export const WalletScreen: React.FC = () => {
   const userOrders = orders.filter(o => isUserOrder(o));
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-108px)] overflow-y-auto bg-slate-950 p-4 sm:p-6 space-y-6">
+    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-6">
       
       {/* Top Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">

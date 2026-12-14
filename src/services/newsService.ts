@@ -8,6 +8,7 @@ export interface NewsItem {
   category: string; // e.g. "NOS Binnenland", "NOS Sport", "NOS Economie", "NOS Tech", "Eetzaal Actie"
   pubDate: string;
   link?: string;
+  description?: string;
   source: 'NOS Live Direct' | 'Aangepast Bericht' | 'Weerbericht';
   isUrgent?: boolean;
 }
@@ -19,6 +20,22 @@ export type TvScaleMode = 'auto' | 'compact' | 'tv_large' | 'tv_xl';
 export type TvColorTheme = 'midnight' | 'obsidian' | 'emerald' | 'amber' | 'crimson' | 'brand';
 export type TvBackgroundStyle = 'radial' | 'grid' | 'pixel_dots' | 'minimal';
 export type TvCardDensity = 'balanced' | 'large_numbers' | 'ultra_bold';
+export type TvDealAccent = 'amber' | 'rose' | 'emerald' | 'cyan' | 'purple';
+export type TvDealsDisplayMode = 'carousel' | 'ticker' | 'cards';
+export type TvFontStyle = 'modern' | 'pixel' | 'condensed' | 'editorial';
+export type TvCardRadius = 'rounded' | 'sharp' | 'soft';
+export type TvReadyHighlightStyle = 'glow' | 'pulse' | 'solid';
+
+export interface TvDealItem {
+  id: string;
+  title: string;
+  price: string;
+  oldPrice?: string;
+  badge?: string;
+  emoji: string;
+  accent: TvDealAccent;
+  active: boolean;
+}
 
 export interface TvPersonalizationConfig {
   tvScale: TvScaleMode;
@@ -31,10 +48,52 @@ export interface TvPersonalizationConfig {
   showWelcomeBanner: boolean;
   dealTitle: string;
   dealPrice: string;
+  dealsList: TvDealItem[];
+  dealsDisplayMode: TvDealsDisplayMode;
+  dealsRotateSeconds: number;
+  fontStyle: TvFontStyle;
+  cardRadius: TvCardRadius;
+  readyHighlightStyle: TvReadyHighlightStyle;
+  showClockSeconds: boolean;
+  showDateOnClock: boolean;
+  customFooterNote: string;
   showItemDetailsOnReady: boolean;
   showOrderNames: boolean;
   accentGlow: boolean;
 }
+
+export const DEFAULT_TV_DEALS: TvDealItem[] = [
+  {
+    id: 'deal_super_menu',
+    title: 'Werkdonalds Super Deal Menu + Drank',
+    price: '€8,95',
+    oldPrice: '€11,50',
+    badge: 'POPULAIR',
+    emoji: '🍔',
+    accent: 'amber',
+    active: true
+  },
+  {
+    id: 'deal_stroopwafel',
+    title: '2e Verse Stroopwafel Halve Prijs',
+    price: '€2,25',
+    oldPrice: '€3,50',
+    badge: 'KOEKPLOEG',
+    emoji: '🧇',
+    accent: 'rose',
+    active: true
+  },
+  {
+    id: 'deal_friet_saus',
+    title: 'Grote Friet + Snack + Saus Combo',
+    price: '€6,50',
+    oldPrice: '€8,20',
+    badge: 'DAGDEAL',
+    emoji: '🍟',
+    accent: 'emerald',
+    active: true
+  }
+];
 
 export const DEFAULT_TV_PERSONALIZATION: TvPersonalizationConfig = {
   tvScale: 'auto',
@@ -47,6 +106,15 @@ export const DEFAULT_TV_PERSONALIZATION: TvPersonalizationConfig = {
   showWelcomeBanner: false,
   dealTitle: 'Werkdonalds Super Deal Menu + Drank',
   dealPrice: '€8,95',
+  dealsList: DEFAULT_TV_DEALS,
+  dealsDisplayMode: 'carousel',
+  dealsRotateSeconds: 6,
+  fontStyle: 'modern',
+  cardRadius: 'rounded',
+  readyHighlightStyle: 'glow',
+  showClockSeconds: true,
+  showDateOnClock: true,
+  customFooterNote: '',
   showItemDetailsOnReady: false,
   showOrderNames: true,
   accentGlow: true
@@ -105,9 +173,53 @@ export const DEFAULT_NEWS_CONFIG: NewsTickerConfig = {
   personalization: { ...DEFAULT_TV_PERSONALIZATION }
 };
 
+function normalizeDealsList(rawPers: Partial<TvPersonalizationConfig>): TvDealItem[] {
+  if (Array.isArray(rawPers.dealsList) && rawPers.dealsList.length > 0) {
+    return rawPers.dealsList
+      .filter((d) => d && typeof d === 'object')
+      .slice(0, 12)
+      .map((d, idx) => ({
+        id: String(d.id || `deal_${idx}_${Date.now()}`),
+        title: String(d.title || 'Aanbieding').slice(0, 120),
+        price: String(d.price || '€0,00').slice(0, 24),
+        oldPrice: d.oldPrice ? String(d.oldPrice).slice(0, 24) : '',
+        badge: d.badge ? String(d.badge).slice(0, 24) : '',
+        emoji: String(d.emoji || '🔥').slice(0, 8),
+        accent:
+          d.accent === 'rose' || d.accent === 'emerald' || d.accent === 'cyan' || d.accent === 'purple'
+            ? d.accent
+            : 'amber',
+        active: typeof d.active === 'boolean' ? d.active : true
+      }));
+  }
+  const hasCustomLegacy =
+    (rawPers.dealTitle && rawPers.dealTitle !== DEFAULT_TV_PERSONALIZATION.dealTitle) ||
+    (rawPers.dealPrice && rawPers.dealPrice !== DEFAULT_TV_PERSONALIZATION.dealPrice);
+  if (hasCustomLegacy) {
+    return [
+      {
+        id: 'deal_legacy_primary',
+        title: String(rawPers.dealTitle || DEFAULT_TV_PERSONALIZATION.dealTitle),
+        price: String(rawPers.dealPrice || DEFAULT_TV_PERSONALIZATION.dealPrice),
+        oldPrice: '',
+        badge: 'DAGDEAL',
+        emoji: '🔥',
+        accent: 'amber',
+        active: true
+      },
+      ...DEFAULT_TV_DEALS.slice(1)
+    ];
+  }
+  return DEFAULT_TV_DEALS.map((d) => ({ ...d }));
+}
+
 export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): NewsTickerConfig {
-  const parsed = raw && typeof raw === 'object' ? raw : {};
-  const rawPers = (parsed.personalization && typeof parsed.personalization === 'object') ? parsed.personalization : {};
+  const parsed: Record<string, any> = raw && typeof raw === 'object' ? raw : {};
+  const rawPers: Record<string, any> =
+    parsed.personalization && typeof parsed.personalization === 'object' ? parsed.personalization : {};
+  const mergedDeals = normalizeDealsList(rawPers);
+  const firstActive = mergedDeals.find((d) => d.active) || mergedDeals[0];
+
   return {
     ...DEFAULT_NEWS_CONFIG,
     ...parsed,
@@ -124,7 +236,33 @@ export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): New
     },
     personalization: {
       ...DEFAULT_TV_PERSONALIZATION,
-      ...rawPers
+      ...rawPers,
+      dealsList: mergedDeals,
+      dealTitle: firstActive?.title || rawPers.dealTitle || DEFAULT_TV_PERSONALIZATION.dealTitle,
+      dealPrice: firstActive?.price || rawPers.dealPrice || DEFAULT_TV_PERSONALIZATION.dealPrice,
+      dealsDisplayMode:
+        rawPers.dealsDisplayMode === 'ticker' || rawPers.dealsDisplayMode === 'cards'
+          ? rawPers.dealsDisplayMode
+          : 'carousel',
+      dealsRotateSeconds:
+        typeof rawPers.dealsRotateSeconds === 'number' && rawPers.dealsRotateSeconds >= 3 && rawPers.dealsRotateSeconds <= 30
+          ? rawPers.dealsRotateSeconds
+          : 6,
+      fontStyle:
+        rawPers.fontStyle === 'pixel' || rawPers.fontStyle === 'condensed' || rawPers.fontStyle === 'editorial'
+          ? rawPers.fontStyle
+          : 'modern',
+      cardRadius:
+        rawPers.cardRadius === 'sharp' || rawPers.cardRadius === 'soft'
+          ? rawPers.cardRadius
+          : 'rounded',
+      readyHighlightStyle:
+        rawPers.readyHighlightStyle === 'pulse' || rawPers.readyHighlightStyle === 'solid'
+          ? rawPers.readyHighlightStyle
+          : 'glow',
+      showClockSeconds: typeof rawPers.showClockSeconds === 'boolean' ? rawPers.showClockSeconds : true,
+      showDateOnClock: typeof rawPers.showDateOnClock === 'boolean' ? rawPers.showDateOnClock : true,
+      customFooterNote: typeof rawPers.customFooterNote === 'string' ? rawPers.customFooterNote : ''
     }
   };
 }
@@ -152,7 +290,6 @@ export function saveNewsConfig(cfg: NewsTickerConfig) {
     window.dispatchEvent(new Event('wd_news_config_updated'));
     broadcastSync('SYNC_NEWS_CONFIG', { config: normalized, customItems: getCustomNewsItems() });
 
-    // Cloud sync to Firestore pos_settings
     setDoc(doc(db, 'pos_settings', 'default'), {
       news_config: normalized,
       custom_news_items: getCustomNewsItems(),
@@ -181,7 +318,6 @@ export function saveCustomNewsItems(items: NewsItem[]) {
     window.dispatchEvent(new Event('wd_news_config_updated'));
     broadcastSync('SYNC_NEWS_CONFIG', { config: getNewsConfig(), customItems: items });
 
-    // Cloud sync to Firestore pos_settings
     setDoc(doc(db, 'pos_settings', 'default'), {
       news_config: getNewsConfig(),
       custom_news_items: items,
@@ -192,7 +328,6 @@ export function saveCustomNewsItems(items: NewsItem[]) {
   }
 }
 
-// Global listener setup for BroadcastChannel and window storage events
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
     if (e.key === CONFIG_KEY || e.key === CUSTOM_ITEMS_KEY || e.key === 'wd_news_ts') {
@@ -218,19 +353,17 @@ if (typeof window !== 'undefined') {
   } catch {}
 }
 
-// Authentic live NOS feeds URLs
-export const NOS_RSS_FEEDS = {
-  general: 'https://feeds.nos.nl/nosnieuwsgeneral',
+export const NOS_RSS_FEEDS: Record<'general' | 'binnenland' | 'sport' | 'tech', string> = {
+  general: 'https://feeds.nos.nl/nosnieuwsalgemeen',
   binnenland: 'https://feeds.nos.nl/nosnieuwsbinnenland',
-  sport: 'https://feeds.nos.nl/nossportgeneral',
+  sport: 'https://feeds.nos.nl/nossportalgemeen',
   tech: 'https://feeds.nos.nl/nosnieuwseconomie'
 };
 
-// Rich authentic NOS fallbacks with realistic NOS timestamps
 export const REAL_NOS_FALLBACK_HEADLINES: Record<string, NewsItem[]> = {
   general: [
     { id: 'nos_1', title: 'Kabinet presenteert verduurzamingssubsidies voor de Nederlandse horeca', category: 'NOS Binnenland', pubDate: 'Zojuist', source: 'NOS Live Direct', link: 'https://nos.nl' },
-    { id: 'nos_2', title: 'Lente-weer zet door met aanhoudend zonnige perioden en 20 graden', category: 'NOS Weer', pubDate: '12 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
+    { id: 'nos_2', title: 'Weer in Nederland: overwegend droog met zonnige perioden', category: 'NOS Weer', pubDate: '12 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_3', title: 'Consumentenvertrouwen stijgt verder door stabilisering van koopkracht', category: 'NOS Economie', pubDate: '34 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_4', title: 'Spoorvernieuwing Randstad afgerond: snellere intercityverbindingen', category: 'NOS Nieuws', pubDate: '1 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_5', title: 'Nederlandse innovaties voor duurzame voedselverpakkingen bekroond', category: 'NOS Tech', pubDate: '2 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
@@ -238,14 +371,14 @@ export const REAL_NOS_FALLBACK_HEADLINES: Record<string, NewsItem[]> = {
   ],
   binnenland: [
     { id: 'nos_b1', title: 'NS breidt spitsdienstregeling uit met extra intercity’s op drukke trajecten', category: 'NOS Binnenland', pubDate: 'Zojuist', source: 'NOS Live Direct', link: 'https://nos.nl' },
-    { id: 'nos_b2', title: 'CBS: Elektrische fietsen verringen autogebruik voor korte ritten in steden', category: 'NOS Binnenland', pubDate: '18 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
+    { id: 'nos_b2', title: 'CBS: Elektrische fietsen verlagen autogebruik voor korte ritten in steden', category: 'NOS Binnenland', pubDate: '18 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_b3', title: 'Gemeenten investeren extra miljoenen in groene en hittebestendige buurten', category: 'NOS Binnenland', pubDate: '45 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_b4', title: 'Landelijke opschoondag breekt record met duizenden vrijwilligers', category: 'NOS Binnenland', pubDate: '2 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' }
   ],
   sport: [
     { id: 'nos_s1', title: 'Nederlandse atleten pakken goud op de Europese estafette-kampioenschappen', category: 'NOS Sport', pubDate: 'Zojuist', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_s2', title: 'Formule 1: Spannende kwalificatierace belooft spektakel op het circuit', category: 'NOS Sport', pubDate: '25 min geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
-    { id: 'nos_s3', title: 'Oranje voorbereiding op stoom voor cruciale EK-kwalificatiewedstrijd', category: 'NOS Sport', pubDate: '1 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
+    { id: 'nos_s3', title: 'Oranje voorbereiding op stoom voor cruciale interlandperiode', category: 'NOS Sport', pubDate: '1 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' },
     { id: 'nos_s4', title: 'Nederlandse wielrenners oppermachtig in klassieke voorjaarskoers', category: 'NOS Sport', pubDate: '2 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' }
   ],
   tech: [
@@ -255,3 +388,133 @@ export const REAL_NOS_FALLBACK_HEADLINES: Record<string, NewsItem[]> = {
     { id: 'nos_t4', title: 'Nederlandse batterij-innovatie laadt vrachtwagens in 10 minuten op', category: 'NOS Tech', pubDate: '1 uur geleden', source: 'NOS Live Direct', link: 'https://nos.nl' }
   ]
 };
+
+const nosFeedCache: Record<string, { ts: number; items: NewsItem[]; isLive: boolean }> = {};
+let weatherCache: { ts: number; label: string } | null = null;
+
+function formatRelativeNl(rawDate: string): string {
+  const ts = Date.parse(rawDate);
+  if (!Number.isFinite(ts)) return rawDate || 'Zojuist';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin <= 2) return 'Zojuist';
+  if (diffMin < 60) return `${diffMin} min geleden`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} uur geleden`;
+  return new Date(ts).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+}
+
+function stripHtmlTags(raw: string): string {
+  return String(raw || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseNosRssXml(xmlText: string, categoryLabel: string): NewsItem[] {
+  if (!xmlText || !xmlText.includes('<item')) return [];
+  const parser = new DOMParser();
+  const docXml = parser.parseFromString(xmlText, 'text/xml');
+  const nodes = Array.from(docXml.querySelectorAll('item')).slice(0, 12);
+  const parsed: NewsItem[] = [];
+  nodes.forEach((node, idx) => {
+    const title = stripHtmlTags(node.querySelector('title')?.textContent || '');
+    const link = String(node.querySelector('link')?.textContent || 'https://nos.nl').trim();
+    const pubDate = formatRelativeNl(node.querySelector('pubDate')?.textContent || '');
+    const description = stripHtmlTags(node.querySelector('description')?.textContent || '');
+    if (title) {
+      parsed.push({
+        id: `nos_live_${idx}_${title.slice(0, 14).replace(/[^a-zA-Z0-9]/g, '')}`,
+        title,
+        category: categoryLabel,
+        pubDate,
+        link,
+        description,
+        source: 'NOS Live Direct'
+      });
+    }
+  });
+  return parsed;
+}
+
+export async function fetchLiveNosFeed(
+  category: 'general' | 'binnenland' | 'sport' | 'tech'
+): Promise<{ items: NewsItem[]; isLive: boolean }> {
+  const cached = nosFeedCache[category];
+  if (cached && Date.now() - cached.ts < 120_000) {
+    return { items: cached.items, isLive: cached.isLive };
+  }
+
+  const catLabels: Record<typeof category, string> = {
+    general: 'NOS Nieuws',
+    binnenland: 'NOS Binnenland',
+    sport: 'NOS Sport',
+    tech: 'NOS Economie & Tech'
+  };
+  const feedUrl = NOS_RSS_FEEDS[category] || NOS_RSS_FEEDS.general;
+
+  const proxyAttempts = [
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(feedUrl)}`,
+    `https://corsproxy.io/?url=${encodeURIComponent(feedUrl)}`
+  ];
+
+  for (const url of proxyAttempts) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    try {
+      const resp = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      if (!resp.ok) continue;
+      const xml = await resp.text();
+      const parsed = parseNosRssXml(xml, catLabels[category]);
+      if (parsed.length > 0) {
+        nosFeedCache[category] = { ts: Date.now(), items: parsed, isLive: true };
+        return { items: parsed, isLive: true };
+      }
+    } catch {
+      // try next proxy
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const fallback = REAL_NOS_FALLBACK_HEADLINES[category] || REAL_NOS_FALLBACK_HEADLINES.general;
+  nosFeedCache[category] = { ts: Date.now(), items: fallback, isLive: false };
+  return { items: fallback, isLive: false };
+}
+
+export async function fetchNlWeatherSummary(): Promise<string> {
+  if (weatherCache && Date.now() - weatherCache.ts < 600_000) {
+    return weatherCache.label;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const resp = await fetch(
+      'https://api.open-meteo.com/v1/forecast?latitude=52.09&longitude=5.12&current=temperature_2m,wind_speed_10m,weather_code',
+      { signal: ctrl.signal }
+    );
+    if (resp.ok) {
+      const data = await resp.json();
+      const temp = Math.round(Number(data?.current?.temperature_2m ?? 18));
+      const windKmh = Number(data?.current?.wind_speed_10m ?? 14);
+      const code = Number(data?.current?.weather_code ?? 2);
+      const bft = Math.max(1, Math.min(9, Math.round(windKmh / 6)));
+      const icon = code <= 1 ? '☀️' : code <= 3 ? '⛅' : code >= 61 ? '🌧️' : '🌤️';
+      const desc = code <= 1 ? 'Helder & zonnig' : code <= 3 ? 'Licht bewolkt & droog' : code >= 61 ? 'Wisselvallig met regen' : 'Aangenaam weer';
+      const label = `${icon} WEERBERICHT NL: ${temp}°C · ${desc} · Wind ${bft} Bft`;
+      weatherCache = { ts: Date.now(), label };
+      return label;
+    }
+  } catch {
+    // fallback below
+  } finally {
+    clearTimeout(timer);
+  }
+  const fallbackLabel = '🌤️ WEERBERICHT NL: Overwegend droog · Aangename temperatuur';
+  weatherCache = { ts: Date.now(), label: fallbackLabel };
+  return fallbackLabel;
+}

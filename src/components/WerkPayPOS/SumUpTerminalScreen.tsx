@@ -1054,7 +1054,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
       {/* Compact WerkPin Mobile App Header (only shown when auto-opened in small screen shell without full POS headers) */}
       {isCompactMobileShell && (
         <div className="px-4 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">

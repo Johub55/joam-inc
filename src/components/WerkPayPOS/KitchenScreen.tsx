@@ -455,7 +455,7 @@ export const KitchenScreen: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 flex flex-col h-[calc(100vh-108px)] overflow-hidden bg-slate-950 p-3 sm:p-5 space-y-3">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-slate-950 p-3 sm:p-5 space-y-3">
       
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
@@ -1028,7 +1028,7 @@ export const KitchenScreen: React.FC = () => {
       </div>
 
       {/* Orders Grid */}
-      <div className="flex-1 overflow-y-auto pr-1">
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scroll pr-1">
         {displayedOrders.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-8 text-slate-500">
             <div className="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-3xl mb-3">

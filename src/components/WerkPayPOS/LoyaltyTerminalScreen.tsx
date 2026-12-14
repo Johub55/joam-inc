@@ -368,7 +368,7 @@ export const LoyaltyTerminalScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans select-none relative overflow-hidden">
+    <div className="flex-1 min-h-0 bg-slate-950 text-slate-100 flex flex-col font-sans select-none relative overflow-hidden">
       
       {/* Background Ambient Glow FX */}
       <div className="absolute top-0 left-1/4 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -456,7 +456,7 @@ export const LoyaltyTerminalScreen: React.FC = () => {
       </header>
 
       {/* Main Terminal View */}
-      <div className="flex-1 p-4 sm:p-6 max-w-6xl mx-auto w-full flex flex-col justify-center z-10 overflow-y-auto">
+      <div className="flex-1 min-h-0 p-4 sm:p-6 max-w-6xl mx-auto w-full flex flex-col z-10 overflow-y-auto custom-scroll">
 
         {/* STATE 1: ACTIVE CUSTOMER DASHBOARD */}
         {activeCustomer ? (

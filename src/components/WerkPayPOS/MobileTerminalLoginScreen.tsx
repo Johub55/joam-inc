@@ -129,7 +129,7 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
+    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 text-slate-100">
       {/* Compact Mobile Header */}
       <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-4 py-3">
         <div className="max-w-md w-full mx-auto flex items-center justify-between gap-3">

@@ -28,6 +28,9 @@ import type {
   PosSession,
   RemoteSessionCommand,
   RemoteSpecialScreen,
+  RemotePairingRequest,
+  PortoChannel,
+  PortoEmergencyAlert,
   WerkPayAccountRequest
 } from '../types';
 import { showToast } from '../services/appToast';
@@ -179,6 +182,31 @@ const getMajorityStatus = (items: any[]): OrderStatus => {
 
 export type { PosSession };
 
+export const DEFAULT_PORTO_CHANNELS: PortoChannel[] = [
+  { id: 'porto:algemeen', label: 'Algemeen Team', short: 'Algemeen', emoji: '📻', isDefault: true },
+  { id: 'porto:kassa', label: 'Balie & Kassa', short: 'Kassa', emoji: '💳', isDefault: true },
+  { id: 'porto:keuken', label: 'Keuken', short: 'Keuken', emoji: '🍔', isDefault: true },
+  { id: 'porto:manager', label: 'Managers', short: 'Manager', emoji: '🛡️', isDefault: true }
+];
+
+const normalizePortoChannelsList = (raw: any): PortoChannel[] => {
+  if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_PORTO_CHANNELS;
+  const cleaned: PortoChannel[] = raw
+    .filter((c: any) => c && typeof c === 'object' && typeof c.id === 'string' && c.id.trim())
+    .slice(0, 30)
+    .map((c: any) => ({
+      id: String(c.id).trim().slice(0, 64),
+      label: String(c.label || c.short || 'Kanaal').trim().slice(0, 60),
+      short: String(c.short || c.label || 'Kanaal').trim().slice(0, 24),
+      emoji: String(c.emoji || '📻').trim().slice(0, 8),
+      ...(c.password ? { password: String(c.password).slice(0, 64) } : {}),
+      locked: Boolean(c.locked && c.password),
+      isDefault: Boolean(c.isDefault || DEFAULT_PORTO_CHANNELS.some(d => d.id === c.id))
+    }));
+  if (cleaned.length === 0) return DEFAULT_PORTO_CHANNELS;
+  return cleaned;
+};
+
 const parsePosSessionRow = (s: any): PosSession => ({
   device_id: String(s.device_id || ''),
   ip_address: String(s.ip_address || 'Onbekend'),
@@ -190,6 +218,8 @@ const parsePosSessionRow = (s: any): PosSession => ({
   device_label: s.device_label ? String(s.device_label) : undefined,
   viewport: s.viewport ? String(s.viewport) : undefined,
   tv_mode: typeof s.tv_mode === 'boolean' ? s.tv_mode : undefined,
+  pairing_code: s.pairing_code ? String(s.pairing_code) : undefined,
+  pairing_request: s.pairing_request && typeof s.pairing_request === 'object' ? (s.pairing_request as RemotePairingRequest) : null,
   remote_command: s.remote_command && typeof s.remote_command === 'object' ? (s.remote_command as RemoteSessionCommand) : null,
   special_screen: s.special_screen && typeof s.special_screen === 'object' ? (s.special_screen as RemoteSpecialScreen) : null
 });
@@ -414,10 +444,19 @@ interface AppContextType {
   unblockDeviceOrIp: (value: string) => Promise<{ success: boolean; message: string }>;
   blockAllOtherDevices: () => Promise<{ success: boolean; message: string }>;
   activeSessions: PosSession[];
+  myLiveSession: PosSession | null;
+  myPairingCode: string;
   currentSessionSpecialScreen: RemoteSpecialScreen | null;
   sendRemoteSessionCommand: (targetDeviceId: string, cmd: Omit<RemoteSessionCommand, 'command_id' | 'issued_at' | 'issued_by'>) => Promise<{ success: boolean; message: string }>;
   setSessionSpecialScreen: (targetDeviceId: string, screen: RemoteSpecialScreen | null) => Promise<{ success: boolean; message: string }>;
   renameSessionDevice: (targetDeviceId: string, label: string) => Promise<{ success: boolean; message: string }>;
+  requestSessionPairingCode: (targetDeviceId: string) => Promise<{ success: boolean; message: string }>;
+  dismissMyPairingRequest: () => Promise<void>;
+  portoChannels: PortoChannel[];
+  savePortoChannels: (channels: PortoChannel[]) => Promise<{ success: boolean; message: string }>;
+  portoEmergencyAlert: PortoEmergencyAlert | null;
+  sendPortoEmergencyAlert: (text: string) => Promise<{ success: boolean; message: string }>;
+  clearPortoEmergencyAlert: () => Promise<void>;
   accountRequests: WerkPayAccountRequest[];
   submitAccountRequest: (params: {
     desiredUsername: string;
@@ -596,6 +635,41 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [tablesFrozen, setTablesFrozenState] = useState<boolean>(() => {
     return localStorage.getItem('wd_tables_frozen') === 'true';
+  });
+
+  const [myPairingCode] = useState<string>(() => {
+    try {
+      const existing = sessionStorage.getItem('wd_monitor_pair_code');
+      if (existing && /^\d{6}$/.test(existing)) return existing;
+      const generated = String(Math.floor(100000 + Math.random() * 900000));
+      sessionStorage.setItem('wd_monitor_pair_code', generated);
+      return generated;
+    } catch {
+      return String(Math.floor(100000 + Math.random() * 900000));
+    }
+  });
+
+  const [portoChannels, setPortoChannels] = useState<PortoChannel[]>(() => {
+    try {
+      const raw = localStorage.getItem('wd_porto_channels');
+      return raw ? normalizePortoChannelsList(JSON.parse(raw)) : DEFAULT_PORTO_CHANNELS;
+    } catch {
+      return DEFAULT_PORTO_CHANNELS;
+    }
+  });
+
+  const [portoEmergencyAlert, setPortoEmergencyAlert] = useState<PortoEmergencyAlert | null>(() => {
+    try {
+      const raw = localStorage.getItem('wd_porto_emergency_alert');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.text === 'string' && Date.now() - Number(parsed.ts || 0) < 180000) {
+        return parsed as PortoEmergencyAlert;
+      }
+      return null;
+    } catch {
+      return null;
+    }
   });
 
   const [pending2FALogin, setPending2FALogin] = useState<{ user: PosUser | BankAccount; loginType: 'pos' | 'werkpay' } | null>(null);
@@ -2383,7 +2457,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     sessions: '',
     blocked: '',
     news: '',
-    receiptPrinter: ''
+    receiptPrinter: '',
+    portoChannels: '',
+    portoEmergency: ''
   });
 
   // Apply parsed settings snapshot helper (reused by fetchCloudData and pos_settings subscription)
@@ -2505,6 +2581,50 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setSavedReceiptSize(normalizedPrinterCfg.receiptSize);
         try {
           localStorage.setItem('wd_receipt_printer_config', printerSnap);
+        } catch {}
+      }
+    }
+
+    if (dbSettings.porto_channels && Array.isArray(dbSettings.porto_channels)) {
+      const normalizedChannels = normalizePortoChannelsList(dbSettings.porto_channels);
+      const chanSnap = JSON.stringify(normalizedChannels);
+      if (chanSnap !== cloudSnapshotsRef.current.portoChannels) {
+        cloudSnapshotsRef.current.portoChannels = chanSnap;
+        setPortoChannels(normalizedChannels);
+        try {
+          localStorage.setItem('wd_porto_channels', chanSnap);
+        } catch {}
+      }
+    }
+
+    if ('porto_emergency_alert' in dbSettings) {
+      const remoteAlert = dbSettings.porto_emergency_alert;
+      const isValidAlert = Boolean(
+        remoteAlert &&
+        typeof remoteAlert === 'object' &&
+        typeof remoteAlert.text === 'string' &&
+        remoteAlert.text.trim() &&
+        Date.now() - Number(remoteAlert.ts || 0) < 180000
+      );
+      const normalizedAlert: PortoEmergencyAlert | null = isValidAlert
+        ? {
+            id: String(remoteAlert.id || `em_${remoteAlert.ts || Date.now()}`),
+            text: String(remoteAlert.text).trim().slice(0, 500),
+            senderName: String(remoteAlert.senderName || 'Team'),
+            senderRole: String(remoteAlert.senderRole || 'Medewerker'),
+            ts: Number(remoteAlert.ts || Date.now())
+          }
+        : null;
+      const emSnap = JSON.stringify(normalizedAlert);
+      if (emSnap !== cloudSnapshotsRef.current.portoEmergency) {
+        cloudSnapshotsRef.current.portoEmergency = emSnap;
+        setPortoEmergencyAlert(normalizedAlert);
+        try {
+          if (normalizedAlert) {
+            localStorage.setItem('wd_porto_emergency_alert', emSnap);
+          } else {
+            localStorage.removeItem('wd_porto_emergency_alert');
+          }
         } catch {}
       }
     }
@@ -3133,7 +3253,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           user_agent: deviceType,
           last_seen: new Date().toISOString(),
           viewport,
-          tv_mode: tvModeActive
+          tv_mode: tvModeActive,
+          pairing_code: myPairingCode
         });
       } catch {
         // silent
@@ -3143,7 +3264,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     sendHeartbeat();
     const interval = setInterval(sendHeartbeat, 12000);
     return () => clearInterval(interval);
-  }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen]);
+  }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, myPairingCode]);
 
   // Live Firebase Cloud Firestore Realtime Subscriptions
   useEffect(() => {
@@ -5802,6 +5923,93 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
   };
 
+  const requestSessionPairingCode = async (targetDeviceId: string): Promise<{ success: boolean; message: string }> => {
+    const target = activeSessions.find(s => s.device_id === targetDeviceId);
+    const req: RemotePairingRequest = {
+      from_device_id: deviceId,
+      from_name: currentPosUser?.name || currentPosUser?.username || 'Medewerker',
+      requested_at: Date.now()
+    };
+    try {
+      await sendRemoteSessionUpdateToFirestore(targetDeviceId, {
+        pairing_request: req,
+        fallbackSession: target || undefined
+      });
+      return {
+        success: true,
+        message: `Bluetooth-koppelcode wordt nu getoond op ${target?.device_label || target?.user_name || targetDeviceId}!`
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Koppelcode opvragen mislukt.' };
+    }
+  };
+
+  const dismissMyPairingRequest = async (): Promise<void> => {
+    if (!deviceId) return;
+    setActiveSessions(prev =>
+      prev.map(s => (s.device_id === deviceId ? { ...s, pairing_request: null } : s))
+    );
+    try {
+      await sendRemoteSessionUpdateToFirestore(deviceId, {
+        pairing_request: null,
+        fallbackSession: myLiveSession || undefined
+      });
+    } catch {}
+  };
+
+  const savePortoChannels = async (channels: PortoChannel[]): Promise<{ success: boolean; message: string }> => {
+    const normalized = normalizePortoChannelsList(channels);
+    const chanSnap = JSON.stringify(normalized);
+    cloudSnapshotsRef.current.portoChannels = chanSnap;
+    setPortoChannels(normalized);
+    try {
+      localStorage.setItem('wd_porto_channels', chanSnap);
+    } catch {}
+    try {
+      await savePosSettingsToFirestore({ porto_channels: normalized });
+      return { success: true, message: 'Porto kanalen opgeslagen & gesynchroniseerd!' };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Kanalen opslaan naar cloud mislukt.' };
+    }
+  };
+
+  const sendPortoEmergencyAlert = async (text: string): Promise<{ success: boolean; message: string }> => {
+    const clean = text.trim().slice(0, 400);
+    if (!clean) {
+      return { success: false, message: 'Typ eerst een noodmelding.' };
+    }
+    const alertObj: PortoEmergencyAlert = {
+      id: `em_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      text: clean,
+      senderName: currentPosUser?.name || currentPosUser?.username || 'Medewerker',
+      senderRole: currentPosUser?.is_admin ? 'Manager' : 'Medewerker',
+      ts: Date.now()
+    };
+    const emSnap = JSON.stringify(alertObj);
+    cloudSnapshotsRef.current.portoEmergency = emSnap;
+    setPortoEmergencyAlert(alertObj);
+    try {
+      localStorage.setItem('wd_porto_emergency_alert', emSnap);
+    } catch {}
+    try {
+      await savePosSettingsToFirestore({ porto_emergency_alert: alertObj });
+      return { success: true, message: 'Noodmelding direct naar alle collega\'s verstuurd!' };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Versturen van noodmelding mislukt.' };
+    }
+  };
+
+  const clearPortoEmergencyAlert = async (): Promise<void> => {
+    cloudSnapshotsRef.current.portoEmergency = 'null';
+    setPortoEmergencyAlert(null);
+    try {
+      localStorage.removeItem('wd_porto_emergency_alert');
+    } catch {}
+    try {
+      await savePosSettingsToFirestore({ porto_emergency_alert: null });
+    } catch {}
+  };
+
   // WerkPay Account Requests (Submit, Approve, Reject with reason)
   const submitAccountRequest = async (params: {
     desiredUsername: string;
@@ -7607,10 +7815,19 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         unblockDeviceOrIp,
         blockAllOtherDevices,
         activeSessions,
+        myLiveSession,
+        myPairingCode,
         currentSessionSpecialScreen,
         sendRemoteSessionCommand,
         setSessionSpecialScreen,
         renameSessionDevice,
+        requestSessionPairingCode,
+        dismissMyPairingRequest,
+        portoChannels,
+        savePortoChannels,
+        portoEmergencyAlert,
+        sendPortoEmergencyAlert,
+        clearPortoEmergencyAlert,
         accountRequests,
         submitAccountRequest,
         approveAccountRequest,

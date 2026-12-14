@@ -19,7 +19,11 @@ import {
   RotateCcw,
   Pencil,
   Laptop,
-  Smartphone
+  Smartphone,
+  Bluetooth,
+  Lock,
+  Unlock,
+  KeyRound
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { PosSession, RemoteSpecialScreen, SpecialScreenAccent, SpecialScreenPreset } from '../../types';
@@ -32,6 +36,7 @@ interface RemoteMonitorModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialDeviceId?: string | null;
+  bypassPairing?: boolean;
 }
 
 const SPECIAL_PRESETS: Array<{
@@ -99,7 +104,8 @@ const SPECIAL_PRESETS: Array<{
 export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
   isOpen,
   onClose,
-  initialDeviceId
+  initialDeviceId,
+  bypassPairing = false
 }) => {
   const {
     activeSessions,
@@ -107,6 +113,7 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
     sendRemoteSessionCommand,
     setSessionSpecialScreen,
     renameSessionDevice,
+    requestSessionPairingCode,
     orders,
     products,
     activeBrand,
@@ -124,6 +131,17 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
   const [nowTime, setNowTime] = useState<string>('');
   const [nowDate, setNowDate] = useState<string>('');
   const [newsCfg, setNewsCfg] = useState(() => getNewsConfig());
+  const [pairCodeInput, setPairCodeInput] = useState<string>('');
+  const [pairError, setPairError] = useState<string>('');
+  const [requestingCode, setRequestingCode] = useState<boolean>(false);
+  const [pairedCodes, setPairedCodes] = useState<Record<string, string>>(() => {
+    try {
+      const raw = sessionStorage.getItem('wd_paired_monitor_codes');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Special Screen Builder State
   const [spPreset, setSpPreset] = useState<SpecialScreenPreset>('welcome');
@@ -182,6 +200,8 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
   useEffect(() => {
     if (!selectedSession) return;
     setLabelDraft(selectedSession.device_label || '');
+    setPairCodeInput('');
+    setPairError('');
     if (selectedSession.special_screen?.active) {
       const sp = selectedSession.special_screen;
       setSpPreset(sp.preset || 'custom');
@@ -276,6 +296,61 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
   const prepOrders = orders.filter(o => isOrderInProgress(o.status) && o.orderType !== 'delivery').slice(0, 6);
   const readyOrders = orders.filter(o => isOrderReady(o.status) && o.orderType !== 'delivery').slice(0, 6);
   const kitchenOpen = orders.filter(o => o.status === 'new' || isOrderInProgress(o.status)).slice(0, 6);
+
+  const isSessionPaired = (session?: PosSession | null): boolean => {
+    if (!session) return false;
+    if (bypassPairing) return true;
+    if (session.device_id === deviceId) return true;
+    if (!session.pairing_code) return false;
+    return pairedCodes[session.device_id] === session.pairing_code;
+  };
+
+  const selectedPaired = isSessionPaired(selectedSession);
+
+  const handleRequestPairingCodeOnTarget = async () => {
+    if (!selectedSession) return;
+    setRequestingCode(true);
+    setPairError('');
+    const res = await requestSessionPairingCode(selectedSession.device_id);
+    setRequestingCode(false);
+    if (res.success) {
+      showToast(res.message, 'info');
+    } else {
+      setPairError(res.message);
+    }
+  };
+
+  const handleVerifyPairingCode = () => {
+    if (!selectedSession) return;
+    const cleanInput = pairCodeInput.replace(/\s+/g, '').trim();
+    if (!selectedSession.pairing_code) {
+      setPairError('Doelmonitor heeft nog geen actieve koppelcode gestuurd. Wacht enkele seconden of vernieuw het andere scherm.');
+      return;
+    }
+    if (cleanInput !== selectedSession.pairing_code) {
+      setPairError('Onjuiste koppelcode! Controleer de 6 cijfers die op de andere monitor verschijnen.');
+      return;
+    }
+    const next = { ...pairedCodes, [selectedSession.device_id]: selectedSession.pairing_code };
+    setPairedCodes(next);
+    try {
+      sessionStorage.setItem('wd_paired_monitor_codes', JSON.stringify(next));
+    } catch {}
+    setPairCodeInput('');
+    setPairError('');
+    showToast(`Monitor gekoppeld: ${selectedSession.device_label || selectedSession.user_name}!`, 'success');
+  };
+
+  const handleUnpairSelected = () => {
+    if (!selectedSession) return;
+    const next = { ...pairedCodes };
+    delete next[selectedSession.device_id];
+    setPairedCodes(next);
+    try {
+      sessionStorage.setItem('wd_paired_monitor_codes', JSON.stringify(next));
+    } catch {}
+    showToast('Monitor ontkoppeld.', 'info');
+  };
 
   const renderLiveMonitorPreview = (session: PosSession, large: boolean) => {
     if (session.special_screen?.active) {
@@ -443,9 +518,16 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                 <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-black uppercase">
                   {activeSessions.length} online
                 </span>
+                {bypassPairing && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black uppercase">
+                    Ops Toegang
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-400">
-                Bekijk een live preview van monitoren die je niet ziet, wissel schermen en stuur een Speciaal Beeld.
+                {bypassPairing
+                  ? 'Directe Ops toegang zonder Bluetooth-koppelcode: bekijk live previews, wissel schermen en stuur een Speciaal Beeld.'
+                  : 'Koppel andere schermen via de 6-cijferige Bluetooth-koppelcode, bekijk live previews en stuur een Speciaal Beeld.'}
               </p>
             </div>
           </div>
@@ -544,9 +626,19 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                             ✨ Speciaal Beeld
                           </span>
                         )}
-                        {isMe && (
+                        {isMe ? (
                           <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold">
                             Dit scherm
+                          </span>
+                        ) : isSessionPaired(s) ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold flex items-center gap-1">
+                            <Unlock className="w-2.5 h-2.5" />
+                            <span>Gekoppeld</span>
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold flex items-center gap-1">
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Code vereist</span>
                           </span>
                         )}
                       </div>
@@ -589,38 +681,115 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
               </div>
             ) : (
               <>
-                {/* Selected Monitor Header + Rename */}
-                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 flex-1 min-w-[220px]">
-                    <Pencil className="w-4 h-4 text-cyan-400 shrink-0" />
-                    <input
-                      type="text"
-                      value={labelDraft}
-                      onChange={e => setLabelDraft(e.target.value)}
-                      placeholder="Geef monitor een naam (bijv. Achterste TV Balie)"
-                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await renameSessionDevice(selectedSession.device_id, labelDraft);
-                        showToast(res.message, res.success ? 'success' : 'error');
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black transition shrink-0"
-                    >
-                      Naam Opslaan
-                    </button>
-                  </div>
+                {!selectedPaired ? (
+                  <div className="p-6 sm:p-8 rounded-3xl bg-slate-950 border-2 border-cyan-500/40 shadow-2xl space-y-5 text-center">
+                    <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center text-cyan-300 mx-auto">
+                      <Bluetooth className="w-8 h-8" />
+                    </div>
+                    <div className="space-y-1.5 max-w-md mx-auto">
+                      <h3 className="text-lg font-black text-white">
+                        Bluetooth-stijl Monitor Koppeling Vereist
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Om <strong className="text-white">{selectedSession.device_label || selectedSession.user_name}</strong> te bekijken en te besturen, klik je op de knop hieronder om de 6-cijferige koppelcode op die monitor te tonen en vul je de code in.
+                      </p>
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setEnlargedPreview(prev => !prev)}
-                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700"
-                  >
-                    {enlargedPreview ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                    <span>{enlargedPreview ? 'Normale Preview' : 'Vergroot Preview'}</span>
-                  </button>
-                </div>
+                    <div className="flex flex-col items-center gap-3 max-w-sm mx-auto">
+                      <button
+                        type="button"
+                        disabled={requestingCode}
+                        onClick={handleRequestPairingCodeOnTarget}
+                        className="w-full py-2.5 px-4 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/50 text-cyan-200 font-black text-xs flex items-center justify-center gap-2 transition"
+                      >
+                        <Bluetooth className="w-4 h-4" />
+                        <span>{requestingCode ? 'Code opvragen...' : 'Toon Koppelcode op Monitor'}</span>
+                      </button>
+
+                      <div className="w-full flex items-center gap-2">
+                        <div className="relative flex-1">
+                          <KeyRound className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={7}
+                            value={pairCodeInput}
+                            onChange={e => {
+                              setPairCodeInput(e.target.value.replace(/[^\d\s]/g, ''));
+                              setPairError('');
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') handleVerifyPairingCode();
+                            }}
+                            placeholder="6-cijferige code"
+                            className="w-full bg-slate-900 border-2 border-slate-700 focus:border-cyan-400 rounded-xl pl-9 pr-3 py-2.5 text-center font-mono text-base font-black tracking-[0.25em] text-white outline-none"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleVerifyPairingCode}
+                          className="py-2.5 px-5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 font-black text-xs shadow-lg transition shrink-0"
+                        >
+                          Koppel
+                        </button>
+                      </div>
+
+                      {pairError && (
+                        <p className="text-xs font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 w-full">
+                          {pairError}
+                        </p>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      Tip: via het Ops Menu (Manager Beveiliging) heb je altijd directe toegang zonder koppelcode.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Selected Monitor Header + Rename */}
+                    <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                        <Pencil className="w-4 h-4 text-cyan-400 shrink-0" />
+                        <input
+                          type="text"
+                          value={labelDraft}
+                          onChange={e => setLabelDraft(e.target.value)}
+                          placeholder="Geef monitor een naam (bijv. Achterste TV Balie)"
+                          className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await renameSessionDevice(selectedSession.device_id, labelDraft);
+                            showToast(res.message, res.success ? 'success' : 'error');
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black transition shrink-0"
+                        >
+                          Naam Opslaan
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {!bypassPairing && selectedSession.device_id !== deviceId && (
+                          <button
+                            type="button"
+                            onClick={handleUnpairSelected}
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-slate-300 hover:text-rose-300 text-xs font-bold border border-slate-700 transition"
+                          >
+                            Ontkoppelen
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEnlargedPreview(prev => !prev)}
+                          className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700"
+                        >
+                          {enlargedPreview ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                          <span>{enlargedPreview ? 'Normale Preview' : 'Vergroot Preview'}</span>
+                        </button>
+                      </div>
+                    </div>
 
                 {/* LIVE 16:9 PREVIEW STAGE */}
                 <div className="rounded-2xl bg-slate-950 border-2 border-slate-800 overflow-hidden shadow-2xl">
@@ -889,6 +1058,8 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                     </button>
                   </div>
                 </div>
+                  </>
+                )}
               </>
             )}
           </div>

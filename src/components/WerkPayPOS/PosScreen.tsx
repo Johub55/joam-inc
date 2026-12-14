@@ -811,10 +811,10 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   };
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row h-[calc(100vh-125px)] sm:h-[calc(100vh-130px)] max-h-[880px] my-2 sm:my-3 mx-2 sm:mx-4 rounded-2xl border border-slate-800/80 shadow-2xl bg-slate-950 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row my-2 sm:my-3 mx-2 sm:mx-4 rounded-2xl border border-slate-800/80 shadow-2xl bg-slate-950 overflow-hidden">
       
       {/* Main Container */}
-      <div className="relative flex-1 flex flex-col min-w-0 border-r border-slate-800 overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex flex-col min-w-0 border-r border-slate-800 overflow-hidden">
         
         {/* Full-screen Overlay if Order Stop is active AND blockPickup is true AND no managerBypass */}
         {orderStopActive && orderStopConfig?.blockPickup && !managerBypass && (
@@ -996,7 +996,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         </div>
 
         {/* Products Grid */}
-        <div className="flex-1 overflow-y-auto p-4">
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll p-4">
           {filteredProducts.length === 0 ? (
             <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-6 text-slate-400 space-y-2">
               <span className="text-4xl">{effectiveBranding.emoji}</span>
@@ -1027,7 +1027,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       </div>
 
       {/* RIGHT SIDE: Dynamic Cart Sidebar */}
-      <div className="w-full lg:w-96 flex flex-col bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 overflow-hidden">
+      <div className="w-full lg:w-96 max-h-[42vh] lg:max-h-none min-h-0 flex flex-col bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 overflow-hidden">
         
         {/* Cart Header */}
         <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/40">
@@ -1055,7 +1055,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         </div>
 
         {/* Cart Item List */}
-        <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll p-3.5 space-y-2.5">
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-6 text-slate-500">
               <div className="w-16 h-16 rounded-full bg-slate-800/50 flex items-center justify-center text-3xl mb-3">

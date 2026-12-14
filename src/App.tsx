@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Bluetooth, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Header } from './components/Header';
 import { PosScreen } from './components/WerkPayPOS/PosScreen';
 import { ReceiptModal } from './components/WerkPayPOS/ReceiptModal';
@@ -53,8 +53,17 @@ const MainLayout: React.FC = () => {
     bankAccounts,
     logoutPos,
     isSystemLocked,
-    setIsSystemLocked
+    setIsSystemLocked,
+    myLiveSession,
+    myPairingCode,
+    dismissMyPairingRequest,
+    portoEmergencyAlert,
+    clearPortoEmergencyAlert
   } = useApp();
+
+  const [dismissedPairingTs, setDismissedPairingTs] = useState<number>(0);
+  const [dismissedEmergencyId, setDismissedEmergencyId] = useState<string>('');
+  const lastEmergencyChimeRef = useRef<string>('');
 
   const [showGithubModal, setShowGithubModal] = useState<boolean>(false);
   const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
@@ -192,6 +201,45 @@ const MainLayout: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [currentPosUser, setIsSystemLocked]);
 
+  const activePairingRequest = React.useMemo(() => {
+    const req = myLiveSession?.pairing_request;
+    if (!req || !req.requested_at) return null;
+    if (Date.now() - Number(req.requested_at) > 90000) return null;
+    if (dismissedPairingTs === Number(req.requested_at)) return null;
+    return req;
+  }, [myLiveSession, dismissedPairingTs]);
+
+  const activeEmergencyAlert = React.useMemo(() => {
+    if (isEmbedMode || !isLoggedInStaff || !portoEmergencyAlert) return null;
+    if (Date.now() - Number(portoEmergencyAlert.ts || 0) > 180000) return null;
+    if (dismissedEmergencyId === portoEmergencyAlert.id) return null;
+    return portoEmergencyAlert;
+  }, [isEmbedMode, isLoggedInStaff, portoEmergencyAlert, dismissedEmergencyId]);
+
+  useEffect(() => {
+    if (!activeEmergencyAlert) return;
+    if (lastEmergencyChimeRef.current === activeEmergencyAlert.id) return;
+    lastEmergencyChimeRef.current = activeEmergencyAlert.id;
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      [0, 0.18, 0.36].forEach((offset, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(idx % 2 === 0 ? 960 : 1220, ctx.currentTime + offset);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime + offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.14);
+        osc.start(ctx.currentTime + offset);
+        osc.stop(ctx.currentTime + offset + 0.15);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 700);
+    } catch {}
+  }, [activeEmergencyAlert]);
+
   if (isBlocked) {
     return (
       <div className="fixed inset-0 bg-slate-950 flex items-center justify-center p-6 text-center z-[999999]">
@@ -232,7 +280,7 @@ const MainLayout: React.FC = () => {
   }
 
   return (
-    <div className={`min-h-screen text-slate-100 flex flex-col font-sans select-none antialiased ${currentPosUser?.theme || 'bg-slate-950'}`}>
+    <div className={`h-[100dvh] overflow-hidden text-slate-100 flex flex-col font-sans select-none antialiased ${currentPosUser?.theme || 'bg-slate-950'}`}>
       {/* GitHub Deployment Auto-Update Listener & Banner */}
       <AutoUpdateBanner />
 
@@ -246,7 +294,7 @@ const MainLayout: React.FC = () => {
       />
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col overflow-hidden">
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {showMobilePhonePortal ? (
             <MobileTerminalLoginScreen
               initialTab="order"
@@ -310,25 +358,25 @@ const MainLayout: React.FC = () => {
 
           {/* Split screen testing mode: POS left, WerkPay Bank right */}
           {appMode === 'split' && (
-            <div className="flex-1 flex flex-col lg:flex-row h-[calc(100vh-108px)] overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-slate-800">
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden divide-y lg:divide-y-0 lg:divide-x divide-slate-800">
               {/* Left side: POS Kassa */}
-              <div className="flex-1 flex flex-col overflow-hidden">
-                <div className="px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-amber-300 font-bold text-xs flex items-center justify-between">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <div className="px-4 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-amber-300 font-bold text-xs flex items-center justify-between shrink-0">
                   <span>🍔 Werkdonalds Kassa (Bestellen &amp; Afrekenen)</span>
                   <span className="text-[10px] text-slate-400">Live Test Mode</span>
                 </div>
-                <div className="flex-1 overflow-hidden">
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <PosScreen onOpenPaymentModal={() => setShowPaymentModal(true)} />
                 </div>
               </div>
 
               {/* Right side: WerkPay Bank */}
-              <div className="flex-1 flex flex-col overflow-hidden">
-                <div className="px-4 py-1.5 bg-cyan-500/10 border-b border-cyan-500/20 text-cyan-300 font-bold text-xs flex items-center justify-between">
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <div className="px-4 py-1.5 bg-cyan-500/10 border-b border-cyan-500/20 text-cyan-300 font-bold text-xs flex items-center justify-between shrink-0">
                   <span>💳 WerkPay Digitale Bank (Saldo &amp; Transacties)</span>
                   <span className="text-[10px] text-slate-400">Realtime Saldo Updates</span>
                 </div>
-                <div className="flex-1 overflow-hidden">
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <WalletScreen />
                 </div>
               </div>
@@ -386,6 +434,90 @@ const MainLayout: React.FC = () => {
           onClose={() => setShowStaffPorto(prev => !prev)}
           onStatusChange={setPortoStatus}
         />
+      )}
+
+      {/* Bluetooth-style Monitor Pairing Code Overlay */}
+      {activePairingRequest && (
+        <div className="fixed inset-0 z-[220] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border-2 border-cyan-400 rounded-3xl p-6 sm:p-8 shadow-2xl text-center space-y-5 animate-fadeIn">
+            <div className="w-16 h-16 rounded-2xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300 mx-auto animate-pulse">
+              <Bluetooth className="w-8 h-8" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-[11px] font-black uppercase tracking-widest text-cyan-300">
+                Monitor Koppelingsverzoek
+              </p>
+              <h2 className="text-xl font-black text-white">
+                Bluetooth-koppelcode
+              </h2>
+              <p className="text-xs text-slate-400">
+                <strong className="text-slate-200">{activePairingRequest.from_name}</strong> wil dit scherm op afstand bekijken of beheren. Voer deze code in op het andere apparaat:
+              </p>
+            </div>
+
+            <div className="py-5 px-4 rounded-2xl bg-slate-950 border-2 border-cyan-500/40 font-mono text-4xl sm:text-5xl font-black tracking-[0.22em] text-cyan-300 select-text">
+              {myPairingCode.slice(0, 3)} {myPairingCode.slice(3)}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDismissedPairingTs(Number(activePairingRequest.requested_at));
+                dismissMyPairingRequest();
+              }}
+              className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-black text-xs flex items-center justify-center gap-2 transition"
+            >
+              <X className="w-4 h-4" />
+              <span>Sluiten</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Global Staff Porto Emergency Text Alert Banner */}
+      {activeEmergencyAlert && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[210] w-[calc(100vw-2rem)] max-w-2xl bg-rose-950/95 backdrop-blur-md border-2 border-rose-500 rounded-2xl p-4 shadow-[0_0_40px_rgba(244,63,94,0.45)] animate-fadeIn">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0 animate-pulse">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <div className="flex-1 min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-rose-300">
+                  🚨 PORTO NOODMELDING — {activeEmergencyAlert.senderName} ({activeEmergencyAlert.senderRole})
+                </span>
+                <span className="text-[10px] font-mono text-rose-300/80">
+                  {new Date(activeEmergencyAlert.ts).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              </div>
+              <p className="text-sm sm:text-base font-black text-white leading-snug break-words">
+                {activeEmergencyAlert.text}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDismissedEmergencyId(activeEmergencyAlert.id)}
+                  className="px-3 py-1.5 rounded-xl bg-white text-rose-950 hover:bg-rose-100 font-black text-xs flex items-center gap-1.5 transition"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Gelezen / Sluit</span>
+                </button>
+                {(currentPosUser?.is_admin || currentPosUser?.perms?.includes('manager')) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedEmergencyId(activeEmergencyAlert.id);
+                      clearPortoEmergencyAlert();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-rose-900/70 hover:bg-rose-800 border border-rose-400/50 text-rose-100 font-bold text-xs transition"
+                  >
+                    Wis voor iedereen
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

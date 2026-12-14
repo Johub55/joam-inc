@@ -440,6 +440,12 @@ export interface RemoteSessionCommand {
   issued_at: number;
 }
 
+export interface RemotePairingRequest {
+  from_device_id: string;
+  from_name: string;
+  requested_at: number;
+}
+
 export interface PosSession {
   device_id: string;
   ip_address: string;
@@ -451,8 +457,28 @@ export interface PosSession {
   device_label?: string;
   viewport?: string;
   tv_mode?: boolean;
+  pairing_code?: string;
+  pairing_request?: RemotePairingRequest | null;
   remote_command?: RemoteSessionCommand | null;
   special_screen?: RemoteSpecialScreen | null;
+}
+
+export interface PortoChannel {
+  id: string;
+  label: string;
+  short: string;
+  emoji: string;
+  password?: string;
+  locked?: boolean;
+  isDefault?: boolean;
+}
+
+export interface PortoEmergencyAlert {
+  id: string;
+  text: string;
+  senderName: string;
+  senderRole: string;
+  ts: number;
 }
 
 export type AccountRequestStatus = 'pending' | 'approved' | 'rejected';

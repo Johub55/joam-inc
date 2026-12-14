@@ -32,6 +32,8 @@ import {
   DEFAULT_TV_PERSONALIZATION,
   NewsTickerConfig,
   NewsItem,
+  fetchLiveNosFeed,
+  DEFAULT_TV_DEALS,
   REAL_NOS_FALLBACK_HEADLINES,
   TvWidgetKey,
   TvViewMode,
@@ -40,7 +42,13 @@ import {
   TvScaleMode,
   TvColorTheme,
   TvBackgroundStyle,
-  TvCardDensity
+  TvCardDensity,
+  TvDealItem,
+  TvDealAccent,
+  TvDealsDisplayMode,
+  TvFontStyle,
+  TvCardRadius,
+  TvReadyHighlightStyle
 } from '../../services/newsService';
 import { AudioFX } from '../../services/audio';
 import { isOrderInProgress, isOrderReady } from '../../services/orderStatus';
@@ -123,7 +131,18 @@ export const PickupControlScreen: React.FC = () => {
   const [customAlertInput, setCustomAlertInput] = useState<string>(newsConfig.customAlertText);
   const [newHeadlineTitle, setNewHeadlineTitle] = useState<string>('');
   const [newHeadlineCategory, setNewHeadlineCategory] = useState<string>('NOS Binnenland');
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
+  const [liveNosHeadlines, setLiveNosHeadlines] = useState<NewsItem[]>(
+    () => REAL_NOS_FALLBACK_HEADLINES[newsConfig.category] || REAL_NOS_FALLBACK_HEADLINES.general
+  );
+  const [nosIsLive, setNosIsLive] = useState<boolean>(false);
+
+  // New deal draft inputs
+  const [newDealEmoji, setNewDealEmoji] = useState<string>('🔥');
+  const [newDealTitle, setNewDealTitle] = useState<string>('');
+  const [newDealPrice, setNewDealPrice] = useState<string>('');
+  const [newDealOldPrice, setNewDealOldPrice] = useState<string>('');
+  const [newDealBadge, setNewDealBadge] = useState<string>('ACTIE');
+  const [newDealAccent, setNewDealAccent] = useState<TvDealAccent>('amber');
 
   const [pinInput, setPinInput] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
@@ -144,6 +163,19 @@ export const PickupControlScreen: React.FC = () => {
     window.addEventListener('wd_news_config_updated', handleUpdate);
     return () => window.removeEventListener('wd_news_config_updated', handleUpdate);
   }, []);
+
+  // Load live NOS RSS headlines for simulator & list
+  useEffect(() => {
+    let active = true;
+    fetchLiveNosFeed(newsConfig.category).then(({ items, isLive }) => {
+      if (!active) return;
+      setLiveNosHeadlines(items);
+      setNosIsLive(isLive);
+    });
+    return () => {
+      active = false;
+    };
+  }, [newsConfig.category]);
 
   const persSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -201,12 +233,7 @@ export const PickupControlScreen: React.FC = () => {
     );
   }
 
-  const showTempSuccess = (msg: string) => {
-    setSaveSuccessMsg(msg);
-    setTimeout(() => setSaveSuccessMsg(''), 3000);
-  };
-
-  const handleUpdateConfig = (updates: Partial<NewsTickerConfig>, customMsg?: string) => {
+  const handleUpdateConfig = (updates: Partial<NewsTickerConfig>) => {
     const updated: NewsTickerConfig = {
       ...newsConfig,
       ...updates,
@@ -220,7 +247,6 @@ export const PickupControlScreen: React.FC = () => {
     };
     setNewsConfig(updated);
     saveNewsConfig(updated);
-    showTempSuccess(customMsg || 'TV & Nieuwsbalk instellingen live bijgewerkt op het afhaalscherm!');
   };
 
   const currentPersonalization: TvPersonalizationConfig = {
@@ -228,10 +254,16 @@ export const PickupControlScreen: React.FC = () => {
     ...(newsConfig.personalization || {})
   };
 
-  const handleUpdatePersonalization = (patch: Partial<TvPersonalizationConfig>, customMsg?: string, debounceMs = 0) => {
+  const handleUpdatePersonalization = (patch: Partial<TvPersonalizationConfig>, debounceMs = 0) => {
+    const nextPers: TvPersonalizationConfig = { ...currentPersonalization, ...patch };
+    const firstActive = (nextPers.dealsList || []).find((d) => d.active) || (nextPers.dealsList || [])[0];
+    if (firstActive && patch.dealsList) {
+      nextPers.dealTitle = firstActive.title;
+      nextPers.dealPrice = firstActive.price;
+    }
     const nextConfig: NewsTickerConfig = {
       ...newsConfig,
-      personalization: { ...currentPersonalization, ...patch },
+      personalization: nextPers,
       lastUpdated: Date.now()
     };
     setNewsConfig(nextConfig);
@@ -242,11 +274,9 @@ export const PickupControlScreen: React.FC = () => {
     if (debounceMs > 0) {
       persSaveTimerRef.current = setTimeout(() => {
         saveNewsConfig(nextConfig);
-        showTempSuccess(customMsg || 'TV personalisatie & schaal live bijgewerkt!');
       }, debounceMs);
     } else {
       saveNewsConfig(nextConfig);
-      showTempSuccess(customMsg || 'TV personalisatie & schaal live bijgewerkt!');
     }
   };
 
@@ -256,15 +286,11 @@ export const PickupControlScreen: React.FC = () => {
       ...newsConfig.widgets,
       [key]: !newsConfig.widgets[key]
     };
-    const meta = TV_WIDGET_ITEMS.find((w) => w.key === key);
-    handleUpdateConfig(
-      { widgets: nextWidgets },
-      `${meta?.label || key} ${nextWidgets[key] ? 'ingeschakeld' : 'uitgeschakeld'} op het TV-scherm!`
-    );
+    handleUpdateConfig({ widgets: nextWidgets });
   };
 
   const handleApplyTvPreset = (
-    label: string,
+    _label: string,
     patch: {
       tvView: TvViewMode;
       layout: 'split_50' | 'menu_focus' | 'pickup_focus';
@@ -272,7 +298,7 @@ export const PickupControlScreen: React.FC = () => {
       widgets: Record<TvWidgetKey, boolean>;
     }
   ) => {
-    handleUpdateConfig(patch, `Preset "${label}" live toegepast op het TV-scherm!`);
+    handleUpdateConfig(patch);
   };
 
   const handleAddCustomItem = (e: React.FormEvent) => {
@@ -292,17 +318,50 @@ export const PickupControlScreen: React.FC = () => {
     setCustomItems(updated);
     saveCustomNewsItems(updated);
     setNewHeadlineTitle('');
-    showTempSuccess('Aangepast nieuwsbericht toegevoegd aan de ticker!');
   };
 
   const handleDeleteCustomItem = (id: string) => {
     const updated = customItems.filter((it) => it.id !== id);
     setCustomItems(updated);
     saveCustomNewsItems(updated);
-    showTempSuccess('Bericht verwijderd uit de nieuwsfeed.');
   };
 
-  const fallbackList = REAL_NOS_FALLBACK_HEADLINES[newsConfig.category] || REAL_NOS_FALLBACK_HEADLINES.general;
+  const handleAddDeal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDealTitle.trim() || !newDealPrice.trim()) return;
+    const newDeal: TvDealItem = {
+      id: `deal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: newDealTitle.trim(),
+      price: newDealPrice.trim(),
+      oldPrice: newDealOldPrice.trim(),
+      badge: newDealBadge.trim().toUpperCase(),
+      emoji: newDealEmoji.trim() || '🔥',
+      accent: newDealAccent,
+      active: true
+    };
+    handleUpdatePersonalization({
+      dealsList: [...(currentPersonalization.dealsList || DEFAULT_TV_DEALS), newDeal]
+    });
+    setNewDealTitle('');
+    setNewDealPrice('');
+    setNewDealOldPrice('');
+  };
+
+  const handleUpdateDealItem = (id: string, patch: Partial<TvDealItem>, debounceMs = 0) => {
+    const nextDeals = (currentPersonalization.dealsList || []).map((d) =>
+      d.id === id ? { ...d, ...patch } : d
+    );
+    handleUpdatePersonalization({ dealsList: nextDeals }, debounceMs);
+  };
+
+  const handleDeleteDealItem = (id: string) => {
+    const nextDeals = (currentPersonalization.dealsList || []).filter((d) => d.id !== id);
+    handleUpdatePersonalization({ dealsList: nextDeals });
+  };
+
+  const fallbackList = liveNosHeadlines.length > 0
+    ? liveNosHeadlines
+    : (REAL_NOS_FALLBACK_HEADLINES[newsConfig.category] || REAL_NOS_FALLBACK_HEADLINES.general);
   const currentTvHeadlines = [
     ...(newsConfig.isCustomAlertActive
       ? [
@@ -329,7 +388,7 @@ export const PickupControlScreen: React.FC = () => {
   const activeWidgetCount = Object.values(currentWidgets).filter(Boolean).length;
 
   return (
-    <div className="flex-1 bg-slate-950 text-slate-100 p-3 sm:p-6 overflow-y-auto custom-scroll space-y-5">
+    <div className="flex-1 min-h-0 bg-slate-950 text-slate-100 p-3 sm:p-6 overflow-y-auto custom-scroll space-y-5">
       {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
         <div className="flex items-center gap-3">
@@ -421,8 +480,12 @@ export const PickupControlScreen: React.FC = () => {
           </button>
         </div>
 
-        {/* Live Balie Quick Counter */}
+        {/* Live Balie Quick Counter + Quiet Sync Badge */}
         <div className="flex items-center gap-4 px-3 text-xs tabular-nums">
+          <div className="hidden sm:flex items-center gap-1 text-[10px] font-bold text-emerald-300/90">
+            <Check className="w-3.5 h-3.5" />
+            <span>Direct live</span>
+          </div>
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
             <span className="text-slate-400 font-bold">Bereiden:</span>
@@ -436,14 +499,6 @@ export const PickupControlScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Success Notification Banner */}
-      {saveSuccessMsg && (
-        <div className="p-3 bg-emerald-500/20 border border-emerald-500/40 rounded-2xl text-emerald-300 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top duration-200">
-          <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{saveSuccessMsg}</span>
-        </div>
-      )}
-
       {/* TAB 1: NIEUWSBALK & SPOEDBERICHTEN */}
       {activeTab === 'ticker' && (
         <div className="space-y-6">
@@ -451,9 +506,11 @@ export const PickupControlScreen: React.FC = () => {
           <div className="p-4 bg-slate-900 border-2 border-rose-600/50 rounded-3xl space-y-3 shadow-2xl relative overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
               <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping" />
                 <span className="text-xs font-black uppercase font-mono tracking-wider text-rose-400">
                   Live TV Simulator (Onderste Nieuwsbalk)
+                </span>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${nosIsLive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-300'}`}>
+                  {nosIsLive ? 'NOS RSS Live' : 'NOS Standaard Feed'}
                 </span>
               </div>
 
@@ -485,23 +542,39 @@ export const PickupControlScreen: React.FC = () => {
               </div>
 
               <div className="flex-1 overflow-hidden mx-2 relative h-6 flex items-center">
-                <div className={`whitespace-nowrap flex items-center gap-6 ${newsConfig.paused ? '' : 'animate-marquee'}`}>
-                  {[...currentTvHeadlines, ...currentTvHeadlines].map((item, idx) => (
-                    <span key={idx} className="flex items-center gap-2.5 shrink-0 text-xs font-bold">
-                      {item.isUrgent ? (
-                        <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded-md text-[10px]">
-                          🚨 SPOED
+                {(() => {
+                  const totalChars = currentTvHeadlines.map(h => h.title).join(' ').length;
+                  const baseSpeed = newsConfig.speedSeconds || 22;
+                  const simDuration = Math.max(12, Math.round((Math.max(120, totalChars) / 14) * (baseSpeed / 22)));
+                  const renderTrack = (prefix: string) => (
+                    <div className="inline-flex items-center gap-6 pr-6 shrink-0">
+                      {currentTvHeadlines.map((item, idx) => (
+                        <span key={`${prefix}_${idx}`} className="inline-flex items-center gap-2.5 shrink-0 text-xs font-bold">
+                          {item.isUrgent ? (
+                            <span className="px-2 py-0.5 bg-amber-500 text-slate-950 font-black rounded-md text-[10px]">
+                              🚨 SPOED
+                            </span>
+                          ) : (
+                            <span className="text-rose-500 font-black">●</span>
+                          )}
+                          <span className={item.isUrgent ? 'text-amber-300 font-black' : 'text-slate-100'}>
+                            {item.title}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">({item.pubDate})</span>
                         </span>
-                      ) : (
-                        <span className="text-rose-500 font-black">●</span>
-                      )}
-                      <span className={item.isUrgent ? 'text-amber-300 font-black' : 'text-slate-100'}>
-                        {item.title}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-mono">({item.pubDate})</span>
-                    </span>
-                  ))}
-                </div>
+                      ))}
+                    </div>
+                  );
+                  return (
+                    <div
+                      className={`whitespace-nowrap inline-flex items-center w-max ${newsConfig.paused ? '' : 'animate-marquee'}`}
+                      style={{ animationDuration: `${simDuration}s` }}
+                    >
+                      {renderTrack('simA')}
+                      {renderTrack('simB')}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="text-amber-400 font-mono font-bold text-xs shrink-0 px-2">NOS LIVE</div>
@@ -1188,10 +1261,7 @@ export const PickupControlScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() =>
-                  handleUpdateConfig(
-                    { personalization: { ...DEFAULT_TV_PERSONALIZATION } },
-                    'TV personalisatie hersteld naar standaard!'
-                  )
+                  handleUpdateConfig({ personalization: { ...DEFAULT_TV_PERSONALIZATION } })
                 }
                 className="px-3 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-300 flex items-center gap-1.5 transition"
               >
@@ -1218,7 +1288,7 @@ export const PickupControlScreen: React.FC = () => {
                     Thema: {currentPersonalization.colorTheme}
                   </span>
                   <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
-                    Nummers: {currentPersonalization.cardDensity}
+                    Font: {currentPersonalization.fontStyle}
                   </span>
                 </div>
               </div>
@@ -1227,12 +1297,18 @@ export const PickupControlScreen: React.FC = () => {
                   ✨ {currentPersonalization.welcomeBannerText}
                 </div>
               )}
-              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
-                <span className="font-bold text-amber-200 truncate">
-                  🔥 {currentPersonalization.dealTitle || 'Dagdeal'}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-black text-[10px]">
+                    {currentPersonalization.dealsDisplayMode.toUpperCase()} · {(currentPersonalization.dealsList || []).filter(d => d.active).length} actief
+                  </span>
+                  <span className="font-bold text-amber-200 truncate">
+                    {(currentPersonalization.dealsList || []).find(d => d.active)?.emoji || '🔥'}{' '}
+                    {(currentPersonalization.dealsList || []).find(d => d.active)?.title || currentPersonalization.dealTitle || 'Dagdeal'}
+                  </span>
+                </div>
                 <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-mono font-black shrink-0">
-                  {currentPersonalization.dealPrice || '€8,95'}
+                  {(currentPersonalization.dealsList || []).find(d => d.active)?.price || currentPersonalization.dealPrice || '€8,95'}
                 </span>
               </div>
             </div>
@@ -1402,14 +1478,116 @@ export const PickupControlScreen: React.FC = () => {
                   </button>
                 </div>
               </div>
+              {/* Extra Typografie, Hoekstijl, Klaar-accent & Klokopties */}
+              <div className="space-y-3 pt-2 border-t border-slate-800">
+                <label className="text-xs font-bold text-slate-300 block">Lettertype &amp; Sfeer:</label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {([
+                    { id: 'modern' as TvFontStyle, label: 'Modern Strak' },
+                    { id: 'pixel' as TvFontStyle, label: 'Arcade / Mono' },
+                    { id: 'condensed' as TvFontStyle, label: 'Sport / Compact' },
+                    { id: 'editorial' as TvFontStyle, label: 'Bistro Klassiek' }
+                  ]).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => handleUpdatePersonalization({ fontStyle: f.id })}
+                      className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition ${
+                        currentPersonalization.fontStyle === f.id
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-slate-400 block">Paneel Hoeken:</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { id: 'rounded' as TvCardRadius, label: 'Rond' },
+                        { id: 'soft' as TvCardRadius, label: 'Zacht' },
+                        { id: 'sharp' as TvCardRadius, label: 'Strak' }
+                      ]).map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => handleUpdatePersonalization({ cardRadius: r.id })}
+                          className={`py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                            currentPersonalization.cardRadius === r.id
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {r.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-slate-400 block">Klaar-kaart Effect:</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {([
+                        { id: 'glow' as TvReadyHighlightStyle, label: 'Gloed' },
+                        { id: 'pulse' as TvReadyHighlightStyle, label: 'Puls' },
+                        { id: 'solid' as TvReadyHighlightStyle, label: 'Rustig' }
+                      ]).map((ef) => (
+                        <button
+                          key={ef.id}
+                          type="button"
+                          onClick={() => handleUpdatePersonalization({ readyHighlightStyle: ef.id })}
+                          className={`py-1.5 rounded-lg border text-[11px] font-bold transition ${
+                            currentPersonalization.readyHighlightStyle === ef.id
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {ef.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleUpdatePersonalization({ showClockSeconds: !currentPersonalization.showClockSeconds })}
+                    className={`py-2 px-3 rounded-xl border text-[11px] font-bold flex items-center justify-between transition ${
+                      currentPersonalization.showClockSeconds
+                        ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <span>Seconden op klok</span>
+                    <span>{currentPersonalization.showClockSeconds ? 'AAN' : 'UIT'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdatePersonalization({ showDateOnClock: !currentPersonalization.showDateOnClock })}
+                    className={`py-2 px-3 rounded-xl border text-[11px] font-bold flex items-center justify-between transition ${
+                      currentPersonalization.showDateOnClock
+                        ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <span>Datum onder klok</span>
+                    <span>{currentPersonalization.showDateOnClock ? 'AAN' : 'UIT'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
-            {/* Rechterkolom: Eigen Teksten, Banner, Dagdeal & Kaartdetails */}
+            {/* Rechterkolom: Eigen Teksten, Banner, Multi-Deals Balk & Kaartdetails */}
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-5">
               <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
                 <Type className="w-5 h-5 text-amber-400" />
                 <h3 className="text-sm font-black text-white uppercase tracking-wider">
-                  2. Eigen Teksten, Dagdeal &amp; Kaart Details
+                  2. Teksten, Multi-Deals Balk &amp; Kaart Details
                 </h3>
               </div>
 
@@ -1419,7 +1597,7 @@ export const PickupControlScreen: React.FC = () => {
                   <input
                     type="text"
                     value={currentPersonalization.customTitle}
-                    onChange={(e) => handleUpdatePersonalization({ customTitle: e.target.value }, undefined, 600)}
+                    onChange={(e) => handleUpdatePersonalization({ customTitle: e.target.value }, 600)}
                     onBlur={() => handleUpdatePersonalization({})}
                     placeholder="Laat leeg voor merknaam..."
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
@@ -1430,12 +1608,25 @@ export const PickupControlScreen: React.FC = () => {
                   <input
                     type="text"
                     value={currentPersonalization.customSubtitle}
-                    onChange={(e) => handleUpdatePersonalization({ customSubtitle: e.target.value }, undefined, 600)}
+                    onChange={(e) => handleUpdatePersonalization({ customSubtitle: e.target.value }, 600)}
                     onBlur={() => handleUpdatePersonalization({})}
                     placeholder="Bijv. Vers uit onze keuken!"
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
                   />
                 </div>
+              </div>
+
+              {/* Extra voettekst / onderregel */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-300 block">Extra Balie / Voettekst (optioneel):</label>
+                <input
+                  type="text"
+                  value={currentPersonalization.customFooterNote}
+                  onChange={(e) => handleUpdatePersonalization({ customFooterNote: e.target.value }, 600)}
+                  onBlur={() => handleUpdatePersonalization({})}
+                  placeholder="Bijv. Gratis WiFi: WerkdonaldsGast · Allergenen op aanvraag"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
+                />
               </div>
 
               {/* Welkomstbanner */}
@@ -1462,40 +1653,207 @@ export const PickupControlScreen: React.FC = () => {
                 <input
                   type="text"
                   value={currentPersonalization.welcomeBannerText}
-                  onChange={(e) => handleUpdatePersonalization({ welcomeBannerText: e.target.value }, undefined, 600)}
+                  onChange={(e) => handleUpdatePersonalization({ welcomeBannerText: e.target.value }, 600)}
                   onBlur={() => handleUpdatePersonalization({})}
                   placeholder="Welkomsttekst voor gasten..."
                   className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-cyan-400 outline-none"
                 />
               </div>
 
-              {/* Dagdeal Tekst & Prijs */}
-              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
-                <span className="text-xs font-black text-amber-300 block">🔥 Dagdeal Widget Aanpassen</span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div className="sm:col-span-2">
-                    <label className="text-[10px] font-bold text-slate-400 block mb-1">Aanbieding Titel:</label>
-                    <input
-                      type="text"
-                      value={currentPersonalization.dealTitle}
-                      onChange={(e) => handleUpdatePersonalization({ dealTitle: e.target.value }, undefined, 600)}
-                      onBlur={() => handleUpdatePersonalization({})}
-                      placeholder="Bijv. Werkdonalds Super Deal Menu + Drank"
-                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-amber-400 outline-none"
-                    />
-                  </div>
+              {/* Betere Multi-Deal Balk */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-amber-500/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 block mb-1">Prijs:</label>
-                    <input
-                      type="text"
-                      value={currentPersonalization.dealPrice}
-                      onChange={(e) => handleUpdatePersonalization({ dealPrice: e.target.value }, undefined, 600)}
-                      onBlur={() => handleUpdatePersonalization({})}
-                      placeholder="€8,95"
-                      className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono font-bold text-amber-300 placeholder-slate-500 focus:border-amber-400 outline-none"
-                    />
+                    <span className="text-xs font-black text-amber-300 block">🔥 Deals Balk (Meerdere Deals)</span>
+                    <span className="text-[10px] text-slate-400">Kies hoe meerdere deals bovenop het TV-scherm lopen</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {([
+                      { id: 'carousel' as TvDealsDisplayMode, label: 'Carrousel' },
+                      { id: 'ticker' as TvDealsDisplayMode, label: 'Lopende Balk' },
+                      { id: 'cards' as TvDealsDisplayMode, label: 'Kaarten' }
+                    ]).map((dm) => (
+                      <button
+                        key={dm.id}
+                        type="button"
+                        onClick={() => handleUpdatePersonalization({ dealsDisplayMode: dm.id })}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-black border transition ${
+                          currentPersonalization.dealsDisplayMode === dm.id
+                            ? 'bg-amber-500 text-slate-950 border-amber-400'
+                            : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        {dm.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
+
+                {currentPersonalization.dealsDisplayMode === 'carousel' && (
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-400 font-bold">Wisseltijd tussen deals:</span>
+                    <div className="flex gap-1.5">
+                      {[4, 6, 10].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => handleUpdatePersonalization({ dealsRotateSeconds: sec })}
+                          className={`px-2 py-0.5 rounded font-mono font-bold border ${
+                            currentPersonalization.dealsRotateSeconds === sec
+                              ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                              : 'bg-slate-900 border-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Bestaande Deals Lijst */}
+                <div className="space-y-2 max-h-56 overflow-y-auto custom-scroll pr-1">
+                  {(currentPersonalization.dealsList || []).map((deal) => (
+                    <div
+                      key={deal.id}
+                      className={`p-2.5 rounded-xl border space-y-2 ${
+                        deal.active ? 'bg-slate-900 border-slate-700' : 'bg-slate-900/40 border-slate-800/70 opacity-65'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={deal.emoji}
+                          onChange={(e) => handleUpdateDealItem(deal.id, { emoji: e.target.value }, 500)}
+                          className="w-9 text-center px-1 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs"
+                          title="Emoji"
+                        />
+                        <input
+                          type="text"
+                          value={deal.title}
+                          onChange={(e) => handleUpdateDealItem(deal.id, { title: e.target.value }, 500)}
+                          placeholder="Deal titel..."
+                          className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-bold outline-none focus:border-amber-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateDealItem(deal.id, { active: !deal.active })}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-black shrink-0 ${
+                            deal.active ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {deal.active ? 'Aan' : 'Uit'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDealItem(deal.id)}
+                          className="p-1 rounded-lg bg-slate-950 hover:bg-rose-600 text-rose-400 hover:text-white transition shrink-0"
+                          title="Verwijder deal"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        <input
+                          type="text"
+                          value={deal.price}
+                          onChange={(e) => handleUpdateDealItem(deal.id, { price: e.target.value }, 500)}
+                          placeholder="Prijs (€6,50)"
+                          className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-mono font-bold text-amber-300 outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={deal.oldPrice || ''}
+                          onChange={(e) => handleUpdateDealItem(deal.id, { oldPrice: e.target.value }, 500)}
+                          placeholder="Van-prijs"
+                          className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-mono text-slate-400 outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={deal.badge || ''}
+                          onChange={(e) => handleUpdateDealItem(deal.id, { badge: e.target.value.toUpperCase() }, 500)}
+                          placeholder="Label (ACTIE)"
+                          className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-mono text-cyan-300 uppercase outline-none"
+                        />
+                        <select
+                          value={deal.accent}
+                          onChange={(e) => handleUpdateDealItem(deal.id, { accent: e.target.value as TvDealAccent })}
+                          className="px-1.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 outline-none"
+                        >
+                          <option value="amber">Amber</option>
+                          <option value="rose">Rood</option>
+                          <option value="emerald">Groen</option>
+                          <option value="cyan">Cyaan</option>
+                          <option value="purple">Paars</option>
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Nieuwe Deal Toevoegen */}
+                <form onSubmit={handleAddDeal} className="pt-2 border-t border-slate-800 space-y-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                    + Nieuwe Deal Toevoegen aan Deals Balk
+                  </span>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={newDealEmoji}
+                      onChange={(e) => setNewDealEmoji(e.target.value)}
+                      className="w-9 text-center px-1 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                      placeholder="🔥"
+                    />
+                    <input
+                      type="text"
+                      value={newDealTitle}
+                      onChange={(e) => setNewDealTitle(e.target.value)}
+                      placeholder="Naam nieuwe deal (bijv. 2x Burger Voordeel)"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    <input
+                      type="text"
+                      value={newDealPrice}
+                      onChange={(e) => setNewDealPrice(e.target.value)}
+                      placeholder="€9,95"
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono font-bold text-amber-300 outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newDealOldPrice}
+                      onChange={(e) => setNewDealOldPrice(e.target.value)}
+                      placeholder="Van €12"
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-slate-400 outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newDealBadge}
+                      onChange={(e) => setNewDealBadge(e.target.value)}
+                      placeholder="ACTIE"
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-cyan-300 uppercase outline-none"
+                    />
+                    <select
+                      value={newDealAccent}
+                      onChange={(e) => setNewDealAccent(e.target.value as TvDealAccent)}
+                      className="px-1.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 outline-none"
+                    >
+                      <option value="amber">Amber</option>
+                      <option value="rose">Rood</option>
+                      <option value="emerald">Groen</option>
+                      <option value="cyan">Cyaan</option>
+                      <option value="purple">Paars</option>
+                    </select>
+                    <button
+                      type="submit"
+                      className="px-2 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center justify-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Voeg toe</span>
+                    </button>
+                  </div>
+                </form>
               </div>
 
               {/* Bestelkaart Details */}

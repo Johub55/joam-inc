@@ -11,11 +11,20 @@ import {
   Power,
   Minimize2,
   Sliders,
-  AlertCircle
+  AlertCircle,
+  Lock,
+  Unlock,
+  Plus,
+  Trash2,
+  Settings,
+  AlertTriangle,
+  Send,
+  KeyRound
 } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import { DEFAULT_PORTO_CHANNELS, useApp } from '../../context/AppContext';
 import { fsSetDoc, fsSubscribeCollection } from '../../services/firebase';
 import { showToast } from '../../services/appToast';
+import type { PortoChannel } from '../../types';
 
 interface StaffPortoDrawerProps {
   isOpen: boolean;
@@ -29,28 +38,20 @@ interface StaffPortoDrawerProps {
   }) => void;
 }
 
-type PortoChannelId = 'porto:algemeen' | 'porto:kassa' | 'porto:keuken' | 'porto:manager';
-
 interface PortoPeer {
   id: string;
   name: string;
   role: string;
-  channel: PortoChannelId;
+  channel: string;
   transmitting: boolean;
   lastSeen: number;
 }
 
-const PORTO_CHANNELS: Array<{ id: PortoChannelId; label: string; short: string; emoji: string }> = [
-  { id: 'porto:algemeen', label: 'Algemeen Team', short: 'Algemeen', emoji: '📻' },
-  { id: 'porto:kassa', label: 'Balie & Kassa', short: 'Kassa', emoji: '💳' },
-  { id: 'porto:keuken', label: 'Keuken', short: 'Keuken', emoji: '🍔' },
-  { id: 'porto:manager', label: 'Managers', short: 'Manager', emoji: '🛡️' }
-];
-
 const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' }
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' }
   ]
 };
 
@@ -97,12 +98,29 @@ function playPortoTone(kind: 'tx_start' | 'tx_end' | 'rx_start') {
   } catch {}
 }
 
+function isTypingInEditable(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  if (target.closest('[contenteditable="true"]')) return true;
+  return false;
+}
+
 export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   isOpen,
   onClose,
   onStatusChange
 }) => {
-  const { currentPosUser, deviceId } = useApp();
+  const {
+    currentPosUser,
+    deviceId,
+    portoChannels,
+    savePortoChannels,
+    portoEmergencyAlert,
+    sendPortoEmergencyAlert,
+    clearPortoEmergencyAlert
+  } = useApp();
 
   const myPeerId = useMemo(
     () => `p_${(deviceId || 'dev').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 14)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -117,14 +135,52 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       !currentPosUser.is_terminal_locked
   );
 
-  const [channel, setChannel] = useState<PortoChannelId>('porto:algemeen');
+  const isManager = Boolean(
+    currentPosUser &&
+      (currentPosUser.is_admin ||
+        currentPosUser.perms?.includes('manager') ||
+        currentPosUser.username?.toLowerCase() === 'joas')
+  );
+
+  const channels = portoChannels.length > 0 ? portoChannels : DEFAULT_PORTO_CHANNELS;
+
+  const [channel, setChannel] = useState<string>('porto:algemeen');
   const [connected, setConnected] = useState<boolean>(false);
   const [handsfreeOpenMic, setHandsfreeOpenMic] = useState<boolean>(false);
   const [pttHeld, setPttHeld] = useState<boolean>(false);
+  const pttHeldRef = useRef<boolean>(false);
+  pttHeldRef.current = pttHeld;
   const [speakerMuted, setSpeakerMuted] = useState<boolean>(false);
   const [rogerBeepEnabled, setRogerBeepEnabled] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
+
+  // Channel Password Unlock State
+  const [unlockedPasswords, setUnlockedPasswords] = useState<Record<string, string>>(() => {
+    try {
+      const raw = sessionStorage.getItem('wd_porto_unlocked');
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [pendingLockedChannel, setPendingLockedChannel] = useState<PortoChannel | null>(null);
+  const [unlockInput, setUnlockInput] = useState<string>('');
+  const [unlockError, setUnlockError] = useState<string>('');
+
+  // Manager Channel Admin State
+  const [showChannelAdmin, setShowChannelAdmin] = useState<boolean>(false);
+  const [newChanEmoji, setNewChanEmoji] = useState<string>('📡');
+  const [newChanName, setNewChanName] = useState<string>('');
+  const [newChanPassword, setNewChanPassword] = useState<string>('');
+  const [editingPassId, setEditingPassId] = useState<string | null>(null);
+  const [editingPassValue, setEditingPassValue] = useState<string>('');
+
+  // Emergency Alert Composer State
+  const [showEmergencyBox, setShowEmergencyBox] = useState<boolean>(false);
+  const [emergencyDraft, setEmergencyDraft] = useState<string>('');
+  const [sendingEmergency, setSendingEmergency] = useState<boolean>(false);
 
   // Audio Devices (Microphones & Earphones / Audio Output)
   const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
@@ -141,6 +197,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const audioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const seenSignalsRef = useRef<Set<string>>(new Set());
@@ -150,6 +207,60 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const audioAnalyserCtxRef = useRef<AudioContext | null>(null);
 
   const isTransmitting = connected && (pttHeld || handsfreeOpenMic);
+
+  const isChannelUnlocked = useCallback(
+    (ch: PortoChannel): boolean => {
+      if (!ch.locked || !ch.password) return true;
+      return unlockedPasswords[ch.id] === ch.password;
+    },
+    [unlockedPasswords]
+  );
+
+  // Keep active channel valid if deleted or locked remotely
+  useEffect(() => {
+    const match = channels.find(c => c.id === channel);
+    if (!match) {
+      setChannel(channels[0]?.id || 'porto:algemeen');
+      return;
+    }
+    if (!isChannelUnlocked(match)) {
+      const openCh = channels.find(c => isChannelUnlocked(c));
+      if (openCh) {
+        setChannel(openCh.id);
+      }
+    }
+  }, [channels, channel, isChannelUnlocked]);
+
+  const tryPlayAudioElement = useCallback(
+    (el: HTMLAudioElement) => {
+      el.volume = 1;
+      el.muted = speakerMuted;
+      const anyEl = el as any;
+      if (selectedSinkId && typeof anyEl.setSinkId === 'function') {
+        anyEl.setSinkId(selectedSinkId).catch(() => {});
+      }
+      if (!speakerMuted && el.srcObject) {
+        el.play()
+          .then(() => setAudioBlocked(false))
+          .catch(() => setAudioBlocked(true));
+      }
+    },
+    [speakerMuted, selectedSinkId]
+  );
+
+  const unlockAllAudioPlayback = useCallback(() => {
+    setAudioBlocked(false);
+    audioElsRef.current.forEach(el => {
+      el.volume = 1;
+      el.muted = speakerMuted;
+      el.play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+    });
+    if (audioAnalyserCtxRef.current && audioAnalyserCtxRef.current.state === 'suspended') {
+      audioAnalyserCtxRef.current.resume().catch(() => {});
+    }
+  }, [speakerMuted]);
 
   // Enumerate microphones and earphones
   const refreshAudioDevices = useCallback(async () => {
@@ -175,13 +286,9 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   // Apply selected audio output (oortjes) and mute state to all active peer audio elements
   useEffect(() => {
     audioElsRef.current.forEach(el => {
-      el.muted = speakerMuted;
-      const anyEl = el as any;
-      if (selectedSinkId && typeof anyEl.setSinkId === 'function') {
-        anyEl.setSinkId(selectedSinkId).catch(() => {});
-      }
+      tryPlayAudioElement(el);
     });
-  }, [selectedSinkId, speakerMuted, remoteStreamIds]);
+  }, [selectedSinkId, speakerMuted, remoteStreamIds, tryPlayAudioElement]);
 
   // Enable/disable outgoing mic track cleanly based on PTT / Handsfree
   useEffect(() => {
@@ -235,11 +342,16 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       } catch {}
       pcsRef.current.delete(peerId);
     }
+    pendingIceRef.current.delete(peerId);
     if (remoteStreamsRef.current.has(peerId)) {
       remoteStreamsRef.current.delete(peerId);
       setRemoteStreamIds(Array.from(remoteStreamsRef.current.keys()));
     }
-    audioElsRef.current.delete(peerId);
+    const audioEl = audioElsRef.current.get(peerId);
+    if (audioEl) {
+      audioEl.srcObject = null;
+      audioElsRef.current.delete(peerId);
+    }
   }, []);
 
   const stopPorto = useCallback(
@@ -261,7 +373,11 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         } catch {}
         pcsRef.current.delete(pid);
       });
+      pendingIceRef.current.clear();
       remoteStreamsRef.current.clear();
+      audioElsRef.current.forEach(el => {
+        el.srcObject = null;
+      });
       audioElsRef.current.clear();
       setRemoteStreamIds([]);
       if (localStreamRef.current) {
@@ -271,24 +387,28 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       setMicLevel(0);
       setPttHeld(false);
       setHandsfreeOpenMic(false);
+      setAudioBlocked(false);
       setConnected(false);
     },
     [connected, sendPortoSignal, channel]
   );
 
-  const startPorto = async () => {
+  const startPorto = async (overrideMicId?: string) => {
     setErrorMsg('');
+    setAudioBlocked(false);
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setErrorMsg('Microfoon niet ondersteund in deze browser.');
       return;
     }
+
+    const micIdToUse = overrideMicId !== undefined ? overrideMicId : selectedMicId;
 
     try {
       const audioConstraint: MediaTrackConstraints = {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
-        ...(selectedMicId ? { deviceId: { exact: selectedMicId } } : {})
+        ...(micIdToUse ? { deviceId: { exact: micIdToUse } } : {})
       };
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
       stream.getAudioTracks().forEach(t => {
@@ -301,6 +421,9 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const ctx = new AudioCtx();
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
           audioAnalyserCtxRef.current = ctx;
           const src = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
@@ -339,7 +462,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     if (connected) {
       stopPorto(false);
       setTimeout(() => {
-        startPorto();
+        startPorto(micId);
       }, 120);
     }
   };
@@ -351,10 +474,26 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     } catch {}
   };
 
+  const flushPendingIceCandidates = useCallback(async (peerId: string, pc: RTCPeerConnection) => {
+    const queued = pendingIceRef.current.get(peerId);
+    if (!queued || queued.length === 0) return;
+    pendingIceRef.current.delete(peerId);
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {}
+    }
+  }, []);
+
   const getOrCreatePeerConnection = useCallback(
     (remoteId: string): RTCPeerConnection => {
       const existing = pcsRef.current.get(remoteId);
-      if (existing) return existing;
+      if (existing && existing.connectionState !== 'failed' && existing.connectionState !== 'closed') {
+        return existing;
+      }
+      if (existing) {
+        closePeerConnection(remoteId);
+      }
 
       const pc = new RTCPeerConnection(ICE_SERVERS);
       if (localStreamRef.current) {
@@ -375,10 +514,26 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       };
 
       pc.ontrack = event => {
-        const stream = event.streams[0];
-        if (!stream) return;
+        const stream = event.streams?.[0] || new MediaStream([event.track]);
         remoteStreamsRef.current.set(remoteId, stream);
         setRemoteStreamIds(Array.from(remoteStreamsRef.current.keys()));
+        const existingAudio = audioElsRef.current.get(remoteId);
+        if (existingAudio) {
+          if (existingAudio.srcObject !== stream) {
+            existingAudio.srcObject = stream;
+          }
+          tryPlayAudioElement(existingAudio);
+        }
+        event.track.onunmute = () => {
+          const el = audioElsRef.current.get(remoteId);
+          if (el) tryPlayAudioElement(el);
+        };
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+          closePeerConnection(remoteId);
+        }
       };
 
       pc.onconnectionstatechange = () => {
@@ -390,7 +545,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       pcsRef.current.set(remoteId, pc);
       return pc;
     },
-    [sendPortoSignal, channel, closePeerConnection]
+    [sendPortoSignal, channel, closePeerConnection, tryPlayAudioElement]
   );
 
   // Signaling listener (BroadcastChannel + Firestore phone_signals)
@@ -403,7 +558,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
       const sigType = data.type;
       const fromId = String(data.fromId || '');
-      const sigChannel = String(data.targetId || 'porto:algemeen') as PortoChannelId;
+      const sigChannel = String(data.targetId || 'porto:algemeen');
       if (!fromId) return;
 
       if (sigType === 'PORTO_BYE') {
@@ -440,14 +595,15 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         const needsOffer =
           !existingPc ||
           existingPc.connectionState === 'failed' ||
-          existingPc.connectionState === 'closed';
+          existingPc.connectionState === 'closed' ||
+          existingPc.iceConnectionState === 'disconnected';
         if (connected && sigChannel === channel && myPeerId < fromId && needsOffer) {
-          if (existingPc && (existingPc.connectionState === 'failed' || existingPc.connectionState === 'closed')) {
+          if (existingPc) {
             closePeerConnection(fromId);
           }
           try {
             const pc = getOrCreatePeerConnection(fromId);
-            const offer = await pc.createOffer();
+            const offer = await pc.createOffer({ offerToReceiveAudio: true });
             await pc.setLocalDescription(offer);
             sendPortoSignal({
               type: 'PORTO_OFFER',
@@ -466,7 +622,16 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       if (sigType === 'PORTO_OFFER' && data.sdp) {
         try {
           const pc = getOrCreatePeerConnection(fromId);
+          if (pc.signalingState !== 'stable') {
+            if (myPeerId > fromId) {
+              // Polite peer rolls back local offer
+              await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+            } else {
+              return;
+            }
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          await flushPendingIceCandidates(fromId, pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           sendPortoSignal({
@@ -481,13 +646,20 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
           const pc = pcsRef.current.get(fromId);
           if (pc && pc.signalingState === 'have-local-offer') {
             await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+            await flushPendingIceCandidates(fromId, pc);
           }
         } catch {}
       } else if (sigType === 'PORTO_ICE' && data.candidate) {
         try {
           const pc = pcsRef.current.get(fromId);
-          if (pc) {
+          if (pc && pc.remoteDescription && pc.remoteDescription.type) {
             await pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
+          } else {
+            const q = pendingIceRef.current.get(fromId) || [];
+            if (q.length < 40) {
+              q.push(data.candidate);
+              pendingIceRef.current.set(fromId, q);
+            }
           }
         } catch {}
       }
@@ -521,7 +693,18 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       broadcastChanRef.current = null;
       unsub();
     };
-  }, [isStaff, myPeerId, connected, channel, rogerBeepEnabled, speakerMuted, getOrCreatePeerConnection, sendPortoSignal, closePeerConnection]);
+  }, [
+    isStaff,
+    myPeerId,
+    connected,
+    channel,
+    rogerBeepEnabled,
+    speakerMuted,
+    getOrCreatePeerConnection,
+    sendPortoSignal,
+    closePeerConnection,
+    flushPendingIceCandidates
+  ]);
 
   // Periodic heartbeat & stale peer cleanup
   useEffect(() => {
@@ -553,46 +736,159 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         }
         return changed ? next : prev;
       });
-    }, 6000);
+    }, 5000);
 
     return () => clearInterval(hb);
   }, [isStaff, connected, channel, isTransmitting, sendPortoSignal, closePeerConnection]);
 
-  // Reset peer connections when switching channel while connected
-  const handleChannelChange = (nextChannel: PortoChannelId) => {
-    if (nextChannel === channel) return;
+  const switchChannelDirect = (nextChannelId: string) => {
+    if (nextChannelId === channel) return;
     if (connected) {
       sendPortoSignal({ type: 'PORTO_BYE', targetId: channel }).catch(() => {});
       pcsRef.current.forEach((_, pid) => closePeerConnection(pid));
     }
-    setChannel(nextChannel);
+    setChannel(nextChannelId);
   };
 
-  // Global Alt+M PTT shortcut while connected
+  const handleSelectChannelClick = (ch: PortoChannel) => {
+    if (ch.id === channel) return;
+    if (!isChannelUnlocked(ch)) {
+      setPendingLockedChannel(ch);
+      setUnlockInput('');
+      setUnlockError('');
+      return;
+    }
+    setPendingLockedChannel(null);
+    switchChannelDirect(ch.id);
+  };
+
+  const handleConfirmUnlockChannel = () => {
+    if (!pendingLockedChannel) return;
+    if (unlockInput.trim() !== String(pendingLockedChannel.password || '')) {
+      setUnlockError('Onjuist kanaalwachtwoord!');
+      return;
+    }
+    const nextUnlocked = {
+      ...unlockedPasswords,
+      [pendingLockedChannel.id]: String(pendingLockedChannel.password || '')
+    };
+    setUnlockedPasswords(nextUnlocked);
+    try {
+      sessionStorage.setItem('wd_porto_unlocked', JSON.stringify(nextUnlocked));
+    } catch {}
+    const targetId = pendingLockedChannel.id;
+    setPendingLockedChannel(null);
+    setUnlockInput('');
+    setUnlockError('');
+    switchChannelDirect(targetId);
+    showToast(`Kanaal ontgrendeld!`, 'success');
+  };
+
+  const handleCreateChannel = async () => {
+    const cleanName = newChanName.trim().slice(0, 48);
+    if (!cleanName) {
+      showToast('Vul eerst een kanaalnaam in.', 'warning');
+      return;
+    }
+    const pwd = newChanPassword.trim().slice(0, 64);
+    const newCh: PortoChannel = {
+      id: `porto:c_${Date.now().toString(36)}`,
+      label: cleanName,
+      short: cleanName.slice(0, 14),
+      emoji: (newChanEmoji.trim() || '📻').slice(0, 6),
+      ...(pwd ? { password: pwd, locked: true } : { locked: false }),
+      isDefault: false
+    };
+    const next = [...channels, newCh];
+    if (pwd) {
+      const nextU = { ...unlockedPasswords, [newCh.id]: pwd };
+      setUnlockedPasswords(nextU);
+      try { sessionStorage.setItem('wd_porto_unlocked', JSON.stringify(nextU)); } catch {}
+    }
+    setNewChanName('');
+    setNewChanPassword('');
+    const res = await savePortoChannels(next);
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const handleSaveChannelPassword = async (chId: string, newPass: string) => {
+    const cleanPass = newPass.trim().slice(0, 64);
+    const next = channels.map(c =>
+      c.id === chId
+        ? {
+            ...c,
+            password: cleanPass || undefined,
+            locked: Boolean(cleanPass)
+          }
+        : c
+    );
+    if (cleanPass) {
+      const nextU = { ...unlockedPasswords, [chId]: cleanPass };
+      setUnlockedPasswords(nextU);
+      try { sessionStorage.setItem('wd_porto_unlocked', JSON.stringify(nextU)); } catch {}
+    }
+    setEditingPassId(null);
+    setEditingPassValue('');
+    const res = await savePortoChannels(next);
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const handleDeleteChannel = async (chId: string) => {
+    const next = channels.filter(c => c.id !== chId || c.isDefault);
+    if (channel === chId) {
+      switchChannelDirect(next[0]?.id || 'porto:algemeen');
+    }
+    const res = await savePortoChannels(next);
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const handleSendEmergencyAlert = async () => {
+    setSendingEmergency(true);
+    const res = await sendPortoEmergencyAlert(emergencyDraft);
+    setSendingEmergency(false);
+    if (res.success) {
+      setEmergencyDraft('');
+      setShowEmergencyBox(false);
+      showToast(res.message, 'warning');
+    } else {
+      showToast(res.message, 'error');
+    }
+  };
+
+  // Global Spacebar Push-To-Talk shortcut while connected (ignored when typing in inputs/textareas/selects)
   useEffect(() => {
     if (!isStaff || !connected) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && (e.key === 'm' || e.key === 'M') && !e.repeat) {
-        e.preventDefault();
+      if (e.code !== 'Space') return;
+      if (handsfreeOpenMic || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTypingInEditable(e.target) || isTypingInEditable(document.activeElement)) return;
+      e.preventDefault();
+      if (!e.repeat && !pttHeldRef.current) {
         setPttHeld(true);
         if (rogerBeepEnabled) playPortoTone('tx_start');
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'm' || e.key === 'M' || !e.altKey) {
-        setPttHeld(prev => {
-          if (prev && rogerBeepEnabled) playPortoTone('tx_end');
-          return false;
-        });
+      if (e.code !== 'Space') return;
+      if (!pttHeldRef.current) return;
+      e.preventDefault();
+      setPttHeld(false);
+      if (rogerBeepEnabled) playPortoTone('tx_end');
+    };
+    const onWindowBlur = () => {
+      if (pttHeldRef.current) {
+        setPttHeld(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
     };
-  }, [isStaff, connected, rogerBeepEnabled]);
+  }, [isStaff, connected, handsfreeOpenMic, rogerBeepEnabled]);
 
   // Cleanup on unmount or logout
   useEffect(() => {
@@ -613,7 +909,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     [peers, channel]
   );
   const activeSpeakers = channelPeers.filter(p => p.transmitting);
-  const currentChanMeta = PORTO_CHANNELS.find(c => c.id === channel) || PORTO_CHANNELS[0];
+  const currentChanMeta = channels.find(c => c.id === channel) || channels[0] || DEFAULT_PORTO_CHANNELS[0];
 
   // Inform Header of current Porto state
   useEffect(() => {
@@ -630,8 +926,11 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
   return (
     <>
-      {/* Hidden WebRTC Remote Audio Elements routed to selected earphones (sinkId) */}
-      <div className="hidden" aria-hidden="true">
+      {/* Offscreen non-display:none Audio Elements so browsers never suspend WebRTC audio playback */}
+      <div
+        className="fixed -left-[9999px] -top-[9999px] w-px h-px opacity-0 pointer-events-none"
+        aria-hidden="true"
+      >
         {remoteStreamIds.map(pid => (
           <audio
             key={pid}
@@ -646,11 +945,9 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
               const stream = remoteStreamsRef.current.get(pid);
               if (stream && el.srcObject !== stream) {
                 el.srcObject = stream;
-              }
-              el.muted = speakerMuted;
-              const anyEl = el as any;
-              if (selectedSinkId && typeof anyEl.setSinkId === 'function') {
-                anyEl.setSinkId(selectedSinkId).catch(() => {});
+                tryPlayAudioElement(el);
+              } else {
+                el.muted = speakerMuted;
               }
             }}
           />
@@ -684,8 +981,18 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
             }`}
           >
             <Mic className="w-3.5 h-3.5" />
-            <span>{isTransmitting ? 'ZENDEN LIVE' : 'Houd in: Spreek'}</span>
+            <span>{isTransmitting ? 'ZENDEN LIVE' : 'Spreek (Spatiebalk)'}</span>
           </button>
+
+          {audioBlocked && (
+            <button
+              type="button"
+              onClick={unlockAllAudioPlayback}
+              className="px-2.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] animate-pulse"
+            >
+              🔊 Audio aan
+            </button>
+          )}
 
           <button
             type="button"
@@ -710,7 +1017,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
       {/* Main Walkie-Talkie Drawer */}
       {isOpen && (
-        <div className="fixed bottom-4 left-4 z-[96] w-[calc(100vw-2rem)] sm:w-[390px] bg-slate-900 border-2 border-slate-700 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+        <div className="fixed bottom-4 left-4 z-[96] w-[calc(100vw-2rem)] sm:w-[410px] bg-slate-900 border-2 border-slate-700 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
           {/* Header */}
           <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
@@ -733,12 +1040,24 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                   )}
                 </h3>
                 <p className="text-[10px] text-slate-400">
-                  Directe spraak voor oortjes &amp; headsets
+                  Directe spraak, kanalen &amp; noodmeldingen
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowEmergencyBox(prev => !prev)}
+                className={`p-1.5 rounded-lg border transition ${
+                  showEmergencyBox
+                    ? 'bg-rose-600 text-white border-rose-400'
+                    : 'bg-rose-500/15 hover:bg-rose-500/30 border-rose-500/40 text-rose-300'
+                }`}
+                title="Stuur tekst-noodmelding"
+              >
+                <AlertTriangle className="w-4 h-4" />
+              </button>
               {connected && (
                 <button
                   type="button"
@@ -760,28 +1079,265 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
           </div>
 
           <div className="p-4 space-y-4 overflow-y-auto custom-scroll">
-            {/* Channel Selector */}
-            <div className="space-y-1.5">
-              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                Porto Kanaal
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                {PORTO_CHANNELS.map(ch => (
+            {/* Browser Audio Autoplay Unlock Banner */}
+            {connected && audioBlocked && (
+              <button
+                type="button"
+                onClick={unlockAllAudioPlayback}
+                className="w-full p-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg animate-pulse"
+              >
+                <Volume2 className="w-4 h-4" />
+                <span>🔊 Klik hier om binnenkomende Porto audio af te spelen!</span>
+              </button>
+            )}
+
+            {/* Emergency Text Alert Composer */}
+            {showEmergencyBox && (
+              <div className="p-3 rounded-2xl bg-rose-950/60 border-2 border-rose-500/60 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between text-rose-300 font-black">
+                  <span className="flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-400" />
+                    <span>🚨 Noodmelding met Tekst Sturen</span>
+                  </span>
                   <button
-                    key={ch.id}
                     type="button"
-                    onClick={() => handleChannelChange(ch.id)}
-                    className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition ${
-                      channel === ch.id
-                        ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                    onClick={() => setShowEmergencyBox(false)}
+                    className="text-rose-300/70 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="text-[11px] text-rose-200/80">
+                  Verschijnt direct als opvallende melding met geluidssignaal op alle actieve kassa- en keukenschermen.
+                </p>
+                <textarea
+                  rows={2}
+                  value={emergencyDraft}
+                  onChange={e => setEmergencyDraft(e.target.value)}
+                  placeholder="Typ bijv. Direct hulp nodig bij balie / Voorraad op / Spoedmelding..."
+                  className="w-full bg-slate-950 border border-rose-500/50 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-rose-400"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={sendingEmergency || !emergencyDraft.trim()}
+                    onClick={handleSendEmergencyAlert}
+                    className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black text-xs flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{sendingEmergency ? 'Versturen...' : 'Verstuur Noodmelding'}</span>
+                  </button>
+                  {portoEmergencyAlert && isManager && (
+                    <button
+                      type="button"
+                      onClick={() => clearPortoEmergencyAlert()}
+                      className="py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 font-bold text-xs"
+                    >
+                      Wis actieve
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Channel Selector + Manager Channel Admin Button */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Porto Kanaal
+                </label>
+                {isManager && (
+                  <button
+                    type="button"
+                    onClick={() => setShowChannelAdmin(prev => !prev)}
+                    className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition ${
+                      showChannelAdmin
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
                         : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
                     }`}
                   >
-                    <span>{ch.emoji}</span>
-                    <span className="truncate">{ch.label}</span>
+                    <Settings className="w-3 h-3" />
+                    <span>Kanalen &amp; Wachtwoorden</span>
                   </button>
-                ))}
+                )}
               </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {channels.map(ch => {
+                  const lockedForMe = !isChannelUnlocked(ch);
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => handleSelectChannelClick(ch)}
+                      className={`p-2 rounded-xl border text-left text-xs font-bold flex items-center justify-between gap-1.5 transition ${
+                        channel === ch.id
+                          ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span>{ch.emoji}</span>
+                        <span className="truncate">{ch.label}</span>
+                      </span>
+                      {ch.locked && ch.password && (
+                        lockedForMe ? (
+                          <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                        ) : (
+                          <Unlock className="w-3 h-3 text-emerald-400 shrink-0" />
+                        )
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Password Prompt for Locked Channel */}
+              {pendingLockedChannel && (
+                <div className="p-3 rounded-2xl bg-slate-950 border border-amber-500/50 space-y-2 text-xs mt-2">
+                  <div className="flex items-center justify-between text-amber-300 font-black">
+                    <span className="flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Wachtwoord vereist: {pendingLockedChannel.emoji} {pendingLockedChannel.label}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingLockedChannel(null)}
+                      className="text-slate-400 hover:text-white"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      value={unlockInput}
+                      onChange={e => {
+                        setUnlockInput(e.target.value);
+                        setUnlockError('');
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') handleConfirmUnlockChannel();
+                      }}
+                      placeholder="Kanaalwachtwoord..."
+                      className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-xs focus:outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleConfirmUnlockChannel}
+                      className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs"
+                    >
+                      Open
+                    </button>
+                  </div>
+                  {unlockError && <p className="text-[11px] font-bold text-rose-400">{unlockError}</p>}
+                </div>
+              )}
+
+              {/* Manager Channel & Password Admin Panel */}
+              {showChannelAdmin && isManager && (
+                <div className="p-3 rounded-2xl bg-slate-950 border border-cyan-500/40 space-y-3 text-xs mt-2">
+                  <div className="text-[11px] font-black text-cyan-300">
+                    Porto Kanalen Beheren
+                  </div>
+
+                  {/* Create new channel */}
+                  <div className="grid grid-cols-12 gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={4}
+                      value={newChanEmoji}
+                      onChange={e => setNewChanEmoji(e.target.value)}
+                      placeholder="📻"
+                      className="col-span-2 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-center text-white"
+                    />
+                    <input
+                      type="text"
+                      value={newChanName}
+                      onChange={e => setNewChanName(e.target.value)}
+                      placeholder="Nieuwe kanaalnaam"
+                      className="col-span-5 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white"
+                    />
+                    <input
+                      type="text"
+                      value={newChanPassword}
+                      onChange={e => setNewChanPassword(e.target.value)}
+                      placeholder="Wachtwoord (opt.)"
+                      className="col-span-3 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCreateChannel}
+                      className="col-span-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black flex items-center justify-center"
+                      title="Kanaal toevoegen"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Existing channel security list */}
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scroll pr-1">
+                    {channels.map(ch => (
+                      <div key={ch.id} className="p-2 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-200 truncate">
+                            {ch.emoji} {ch.label}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingPassId === ch.id) {
+                                  setEditingPassId(null);
+                                } else {
+                                  setEditingPassId(ch.id);
+                                  setEditingPassValue(ch.password || '');
+                                }
+                              }}
+                              className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 ${
+                                ch.locked
+                                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                  : 'bg-slate-800 border-slate-700 text-slate-300'
+                              }`}
+                            >
+                              {ch.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                              <span>{ch.locked ? 'Slot' : 'Open'}</span>
+                            </button>
+                            {!ch.isDefault && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteChannel(ch.id)}
+                                className="p-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300"
+                                title="Verwijder kanaal"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {editingPassId === ch.id && (
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <input
+                              type="text"
+                              value={editingPassValue}
+                              onChange={e => setEditingPassValue(e.target.value)}
+                              placeholder="Leeg laten = geen wachtwoord"
+                              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveChannelPassword(ch.id, editingPassValue)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black text-[10px]"
+                            >
+                              Opslaan
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Earphones & Mic Routing */}
@@ -872,7 +1428,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
             {!connected ? (
               <button
                 type="button"
-                onClick={startPorto}
+                onClick={() => startPorto()}
                 className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition"
               >
                 <Headphones className="w-5 h-5" />
@@ -912,7 +1468,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                       ? '🎙️ Handsfree Oortjes Open (Live)'
                       : isTransmitting
                       ? '🔴 ZENDEN... (Laat los om te stoppen)'
-                      : 'Ingedrukt houden om te spreken (of Alt+M)'}
+                      : 'Ingedrukt houden om te spreken (of Spatiebalk)'}
                   </span>
                 </button>
 
@@ -975,31 +1531,41 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                 </p>
               ) : (
                 <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1 custom-scroll">
-                  {channelPeers.map(p => (
-                    <div
-                      key={p.id}
-                      className={`px-2.5 py-2 rounded-xl border flex items-center justify-between text-xs ${
-                        p.transmitting
-                          ? 'bg-emerald-950/60 border-emerald-400 text-white'
-                          : 'bg-slate-900 border-slate-800 text-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${
-                          p.transmitting ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'
-                        }`} />
-                        <span className="font-bold truncate">{p.name}</span>
-                        <span className="text-[10px] text-slate-500 font-mono">{p.role}</span>
+                  {channelPeers.map(p => {
+                    const hasAudioStream = remoteStreamIds.includes(p.id);
+                    return (
+                      <div
+                        key={p.id}
+                        className={`px-2.5 py-2 rounded-xl border flex items-center justify-between text-xs ${
+                          p.transmitting
+                            ? 'bg-emerald-950/60 border-emerald-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${
+                            p.transmitting ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'
+                          }`} />
+                          <span className="font-bold truncate">{p.name}</span>
+                          <span className="text-[10px] text-slate-500 font-mono">{p.role}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasAudioStream && (
+                            <span className="text-[9px] text-cyan-300 font-mono" title="Spraakverbinding actief">
+                              🔊
+                            </span>
+                          )}
+                          {p.transmitting ? (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-black text-[10px] uppercase">
+                              Spreekt
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-500">Luistert</span>
+                          )}
+                        </div>
                       </div>
-                      {p.transmitting ? (
-                        <span className="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-black text-[10px] uppercase">
-                          Spreekt
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-slate-500">Luistert</span>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
