@@ -317,6 +317,7 @@ export interface ReceiptPrinterConfig {
   feedLines: number;
   cutPaper: boolean;
   compactText: boolean;
+  leftOffsetCols?: number;
   autoPrintOnOrder: boolean;
   openCashDrawer: boolean;
   showReceiptPopup: boolean;

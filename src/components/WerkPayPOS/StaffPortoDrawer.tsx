@@ -22,7 +22,7 @@ import {
   KeyRound
 } from 'lucide-react';
 import { DEFAULT_PORTO_CHANNELS, useApp } from '../../context/AppContext';
-import { fsSetDoc, fsSubscribeCollection } from '../../services/firebase';
+import { fsDeleteDoc, fsSetDoc, fsSubscribeCollection } from '../../services/firebase';
 import { showToast } from '../../services/appToast';
 import type { PortoChannel } from '../../types';
 
@@ -249,15 +249,21 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const audioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const seenSignalsRef = useRef<Set<string>>(new Set());
+  const lastHelloTsRef = useRef<Map<string, number>>(new Map());
+  const lastAudioSeqRef = useRef<Map<string, number>>(new Map());
   const mountTsRef = useRef<number>(Date.now());
   const broadcastChanRef = useRef<BroadcastChannel | null>(null);
   const analyserRafRef = useRef<number | null>(null);
   const audioAnalyserCtxRef = useRef<AudioContext | null>(null);
   const txProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const txSamplesRef = useRef<number[]>([]);
+  const txSeqRef = useRef<number>(0);
+  const txDcPrevInRef = useRef<number>(0);
+  const txDcPrevOutRef = useRef<number>(0);
   const rxAudioCtxRef = useRef<AudioContext | null>(null);
   const rxGainRef = useRef<GainNode | null>(null);
-  const rxNextPlayTimeRef = useRef<number>(0);
+  const rxNextPlayTimeMapRef = useRef<Map<string, number>>(new Map());
+  const rxLowPassStateRef = useRef<Map<string, number>>(new Map());
   const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastMediaToggleRef = useRef<number>(0);
 
@@ -318,7 +324,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         gain.connect(ctx.destination);
         rxAudioCtxRef.current = ctx;
         rxGainRef.current = gain;
-        rxNextPlayTimeRef.current = 0;
+        rxNextPlayTimeMapRef.current.clear();
       }
       if (rxAudioCtxRef.current.state === 'suspended') {
         rxAudioCtxRef.current.resume().catch(() => {});
@@ -404,7 +410,18 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       candidate?: RTCIceCandidateInit;
     }) => {
       if (!currentPosUser) return;
-      const sigId = `psig_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      // Use fixed overwriting doc IDs for presence & live audio to prevent Firestore bloat & multi-second lag
+      let sigId = `psig_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      if (payload.type === 'PORTO_AUDIO') {
+        sigId = `porto_tx_${myPeerId}`;
+      } else if (payload.type === 'PORTO_HELLO') {
+        sigId = `porto_peer_${myPeerId}`;
+      } else if (payload.type === 'PORTO_OFFER' && payload.toId) {
+        sigId = `porto_offer_${myPeerId}_${payload.toId}`;
+      } else if (payload.type === 'PORTO_ANSWER' && payload.toId) {
+        sigId = `porto_answer_${myPeerId}_${payload.toId}`;
+      }
+
       const msg: Record<string, any> = {
         type: payload.type,
         fromId: myPeerId,
@@ -459,6 +476,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       if (notifyPeers && connected) {
         sendPortoSignal({ type: 'PORTO_BYE', targetId: channel }).catch(() => {});
       }
+      fsDeleteDoc('phone_signals', `porto_peer_${myPeerId}`).catch(() => {});
+      fsDeleteDoc('phone_signals', `porto_tx_${myPeerId}`).catch(() => {});
       if (analyserRafRef.current) {
         cancelAnimationFrame(analyserRafRef.current);
         analyserRafRef.current = null;
@@ -469,6 +488,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         txProcessorRef.current = null;
       }
       txSamplesRef.current = [];
+      rxNextPlayTimeMapRef.current.clear();
+      rxLowPassStateRef.current.clear();
       if (audioAnalyserCtxRef.current) {
         audioAnalyserCtxRef.current.close().catch(() => {});
         audioAnalyserCtxRef.current = null;
@@ -499,7 +520,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       setAudioBlocked(false);
       setConnected(false);
     },
-    [connected, sendPortoSignal, channel]
+    [connected, sendPortoSignal, channel, myPeerId]
   );
 
   const startPorto = async (overrideMicId?: string, autoStartHandsfree = false) => {
@@ -546,8 +567,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
           analyser.fftSize = 64;
           src.connect(analyser);
 
-          // Live voice chunk encoder (guarantees speech arrives even across strict NAT/mobile/iframe WebRTC blocks)
-          const processor = ctx.createScriptProcessor(2048, 1, 1);
+          // Low-latency clean voice encoder (12kHz anti-aliased boxcar downsampling + DC block, 65ms chunks)
+          const processor = ctx.createScriptProcessor(1024, 1, 1);
           const muteGain = ctx.createGain();
           muteGain.gain.value = 0;
           src.connect(processor);
@@ -555,8 +576,13 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
           muteGain.connect(ctx.destination);
           txProcessorRef.current = processor;
           txSamplesRef.current = [];
+          txDcPrevInRef.current = 0;
+          txDcPrevOutRef.current = 0;
 
-          const ratio = Math.max(1, ctx.sampleRate / 8000);
+          const TARGET_SR = 12000;
+          const CHUNK_SAMPLES = 780; // 65ms @ 12kHz (~1040 chars base64)
+          const ratio = Math.max(1, ctx.sampleRate / TARGET_SR);
+
           processor.onaudioprocess = (ev) => {
             if (!isTransmittingRef.current) {
               txSamplesRef.current = [];
@@ -564,22 +590,45 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
             }
             const input = ev.inputBuffer.getChannelData(0);
             const buf = txSamplesRef.current;
-            for (let i = 0; i < input.length; i += ratio) {
-              buf.push(input[Math.floor(i)]);
+
+            // Anti-aliasing boxcar average downsampler + DC-blocking high-pass filter
+            let prevIn = txDcPrevInRef.current;
+            let prevOut = txDcPrevOutRef.current;
+            const outCount = Math.floor(input.length / ratio);
+            for (let k = 0; k < outCount; k++) {
+              const start = Math.floor(k * ratio);
+              const end = Math.min(input.length, Math.max(start + 1, Math.floor((k + 1) * ratio)));
+              let sum = 0;
+              for (let idx = start; idx < end; idx++) {
+                sum += input[idx];
+              }
+              const avg = sum / (end - start);
+              // 1st-order DC block (~20Hz @ 12kHz) eliminates mic thump/boink
+              const hp = avg - prevIn + 0.992 * prevOut;
+              prevIn = avg;
+              prevOut = hp;
+              // Gentle soft limiter prevents harsh digital clipping
+              buf.push(Math.tanh(hp * 1.15));
             }
-            if (buf.length >= 1200) {
-              const chunk = buf.splice(0, 1200);
+            txDcPrevInRef.current = prevIn;
+            txDcPrevOutRef.current = prevOut;
+
+            if (buf.length >= CHUNK_SAMPLES) {
+              // Keep buffer tight so latency never snowballs
+              if (buf.length > CHUNK_SAMPLES * 2) {
+                buf.splice(0, buf.length - CHUNK_SAMPLES);
+              }
+              const chunk = buf.splice(0, CHUNK_SAMPLES);
               let sumSq = 0;
               for (let j = 0; j < chunk.length; j++) {
                 sumSq += chunk[j] * chunk[j];
               }
               const rms = Math.sqrt(sumSq / chunk.length);
-              if (rms > 0.004) {
+              if (rms > 0.0035) {
                 const activeChan = channelRef.current;
                 const peersOnChannel = (Object.values(peersRef.current) as PortoPeer[]).filter(
                   p => p.channel === activeChan
                 );
-                // Send via Firestore/Broadcast whenever any colleague on channel lacks connected WebRTC ICE
                 const anyPeerNeedsRelay = peersOnChannel.some(p => {
                   const pc = pcsRef.current.get(p.id);
                   return !pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed');
@@ -588,12 +637,13 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                 for (let k = 0; k < chunk.length; k++) {
                   mulaw[k] = linearToMulawSample(chunk[k]);
                 }
-                const b64 = uint8ToBase64(mulaw);
+                const seq = ++txSeqRef.current;
+                const payloadText = `${seq}|${uint8ToBase64(mulaw)}`;
                 if (anyPeerNeedsRelay) {
                   sendPortoSignalRef.current({
                     type: 'PORTO_AUDIO',
                     targetId: activeChan,
-                    text: b64
+                    text: payloadText
                   }).catch(() => {});
                 } else {
                   try {
@@ -601,7 +651,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                       type: 'PORTO_AUDIO',
                       fromId: myPeerId,
                       targetId: activeChan,
-                      text: b64,
+                      text: payloadText,
                       ts: Date.now()
                     });
                   } catch {}
@@ -816,27 +866,58 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
             !audioBlocked
         );
         if (hasLiveWebRtc) return;
+
+        // Parse optional "seq|b64" header (backward compatible with plain b64)
+        const pipeIdx = data.text.indexOf('|');
+        let seq = 0;
+        let b64Payload = data.text;
+        let sampleRate = 8000;
+        if (pipeIdx > 0) {
+          seq = Number(data.text.slice(0, pipeIdx)) || 0;
+          b64Payload = data.text.slice(pipeIdx + 1);
+          sampleRate = 12000;
+          const prevSeq = lastAudioSeqRef.current.get(fromId) || 0;
+          if (seq > 0 && seq <= prevSeq) return;
+          if (seq > 0) lastAudioSeqRef.current.set(fromId, seq);
+        }
+
         const ctx = ensureRxAudioEngine();
         const gain = rxGainRef.current;
         if (!ctx || !gain) return;
         try {
-          const bytes = base64ToUint8(data.text);
+          const bytes = base64ToUint8(b64Payload);
           if (bytes.length === 0) return;
-          const buf = ctx.createBuffer(1, bytes.length, 8000);
+          const buf = ctx.createBuffer(1, bytes.length, sampleRate);
           const chData = buf.getChannelData(0);
-          for (let i = 0; i < bytes.length; i++) {
-            chData[i] = mulawToLinearSample(bytes[i]);
+
+          const now = ctx.currentTime;
+          const prevScheduled = rxNextPlayTimeMapRef.current.get(fromId) || 0;
+          const isGap = prevScheduled <= now - 0.015 || prevScheduled === 0;
+          let startAt = Math.max(now + 0.018, prevScheduled);
+          // Tight jitter cap (135ms max) prevents multi-second audio delay buildup
+          if (startAt - now > 0.135) {
+            startAt = now + 0.022;
           }
+
+          // Decode mu-law with gentle 1st-order smoothing to reduce quantization hiss & edge clicks
+          let lp = rxLowPassStateRef.current.get(fromId) || 0;
+          const fadeSamples = Math.min(36, Math.floor(bytes.length / 4));
+          for (let i = 0; i < bytes.length; i++) {
+            const raw = mulawToLinearSample(bytes[i]);
+            lp = lp + 0.68 * (raw - lp);
+            let s = lp;
+            if (isGap && i < fadeSamples) {
+              s *= i / fadeSamples;
+            }
+            chData[i] = s;
+          }
+          rxLowPassStateRef.current.set(fromId, lp);
+
           const srcNode = ctx.createBufferSource();
           srcNode.buffer = buf;
           srcNode.connect(gain);
-          const now = ctx.currentTime;
-          let startAt = Math.max(now + 0.015, rxNextPlayTimeRef.current || 0);
-          if (startAt - now > 0.45) {
-            startAt = now + 0.02;
-          }
           srcNode.start(startAt);
-          rxNextPlayTimeRef.current = startAt + buf.duration;
+          rxNextPlayTimeMapRef.current.set(fromId, startAt + buf.duration);
         } catch {}
         return;
       }
@@ -899,16 +980,40 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     const unsub = fsSubscribeCollection<any>(
       'phone_signals',
       rows => {
+        const now = Date.now();
         const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
-        if (seenSignalsRef.current.size > 600) {
+        if (seenSignalsRef.current.size > 400) {
           seenSignalsRef.current.clear();
         }
         for (const row of sorted) {
-          if (!String(row.type || '').startsWith('PORTO_')) continue;
-          const key = String(row._docId || `${row.type}_${row.fromId}_${row.ts}`);
+          const sigType = String(row.type || '');
+          if (!sigType.startsWith('PORTO_')) continue;
+          const docId = String(row._docId || '');
+          const fromId = String(row.fromId || '');
+          const ts = Number(row.ts || 0);
+          if (fromId === myPeerId) continue;
+
+          // Overwriting audio docs (porto_tx_*) must never be permanently blocked in seenSignalsRef
+          if (sigType === 'PORTO_AUDIO') {
+            if (now - ts > 1400) continue;
+            handleSignal(row);
+            continue;
+          }
+
+          // Overwriting presence docs (porto_peer_*) track latest timestamp per peer
+          if (sigType === 'PORTO_HELLO') {
+            if (now - ts > 25000) continue;
+            const prevTs = lastHelloTsRef.current.get(fromId) || 0;
+            if (ts <= prevTs) continue;
+            lastHelloTsRef.current.set(fromId, ts);
+            handleSignal(row);
+            continue;
+          }
+
+          const key = `${docId || sigType}_${fromId}_${ts}`;
           if (seenSignalsRef.current.has(key)) continue;
           seenSignalsRef.current.add(key);
-          if (Number(row.ts || 0) < mountTsRef.current - 12000) continue;
+          if (ts < mountTsRef.current - 12000) continue;
           handleSignal(row);
         }
       },
@@ -927,6 +1032,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     channel,
     rogerBeepEnabled,
     speakerMuted,
+    audioBlocked,
+    ensureRxAudioEngine,
     getOrCreatePeerConnection,
     sendPortoSignal,
     closePeerConnection,

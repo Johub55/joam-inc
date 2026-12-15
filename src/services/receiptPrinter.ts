@@ -17,6 +17,7 @@ export interface ReceiptSizePreset {
   shortLabel: string;
   paperWidthMm: number;
   printableWidthMm: number;
+  printableDots: number;
   previewMaxWidthPx: number;
   escPosCols: number;
   pageCssSize: string;
@@ -30,6 +31,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     shortLabel: '44mm',
     paperWidthMm: 44,
     printableWidthMm: 40,
+    printableDots: 288,
     previewMaxWidthPx: 230,
     escPosCols: 24,
     pageCssSize: '44mm auto',
@@ -41,6 +43,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     shortLabel: '58mm',
     paperWidthMm: 58,
     printableWidthMm: 48,
+    printableDots: 384,
     previewMaxWidthPx: 280,
     escPosCols: 30,
     pageCssSize: '58mm auto',
@@ -52,6 +55,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     shortLabel: '76mm',
     paperWidthMm: 76,
     printableWidthMm: 68,
+    printableDots: 504,
     previewMaxWidthPx: 340,
     escPosCols: 42,
     pageCssSize: '76mm auto',
@@ -63,6 +67,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     shortLabel: '80mm',
     paperWidthMm: 80,
     printableWidthMm: 72,
+    printableDots: 576,
     previewMaxWidthPx: 370,
     escPosCols: 48,
     pageCssSize: '80mm auto',
@@ -74,6 +79,7 @@ export const RECEIPT_SIZE_PRESETS: Record<ReceiptSizeId, ReceiptSizePreset> = {
     shortLabel: 'A4',
     paperWidthMm: 210,
     printableWidthMm: 185,
+    printableDots: 576,
     previewMaxWidthPx: 540,
     escPosCols: 48,
     pageCssSize: 'A4 portrait',
@@ -124,6 +130,7 @@ export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   feedLines: 2,
   cutPaper: true,
   compactText: true,
+  leftOffsetCols: 0,
   autoPrintOnOrder: false,
   openCashDrawer: false,
   showReceiptPopup: true,
@@ -251,6 +258,9 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
     feedLines,
     cutPaper: src.cutPaper !== undefined ? Boolean(src.cutPaper) : true,
     compactText: src.compactText !== undefined ? Boolean(src.compactText) : true,
+    leftOffsetCols: Number.isFinite(Number(src.leftOffsetCols))
+      ? Math.max(-8, Math.min(6, Math.round(Number(src.leftOffsetCols))))
+      : 0,
     autoPrintOnOrder: Boolean(src.autoPrintOnOrder),
     openCashDrawer: Boolean(src.openCashDrawer),
     showReceiptPopup: src.showReceiptPopup !== undefined ? Boolean(src.showReceiptPopup) : true,
@@ -438,6 +448,7 @@ function wrapTextLines(text: string, cols: number, keepUnicode = false): string[
 class EscPosBuilder {
   private bytes: number[] = [];
   private usePc858: boolean = false;
+  private baseLeftMarginDots: number = 0;
 
   constructor(characterSet: 'ascii' | 'pc858' = 'ascii') {
     this.usePc858 = characterSet === 'pc858';
@@ -448,12 +459,16 @@ class EscPosBuilder {
     return this;
   }
 
-  public init(): this {
+  public init(printableDots: number = 576, leftOffsetCols: number = 0): this {
     this.raw(0x1b, 0x40); // ESC @ (reset)
     this.raw(0x1b, 0x4d, 0x00); // ESC M 0 (Font A 12x24)
     this.raw(0x1b, 0x20, 0x00); // ESC SP 0 (geen extra tekenruimte)
     this.raw(0x1d, 0x21, 0x00); // GS ! 0 (normale tekengrootte 1x1)
-    this.raw(0x1d, 0x4c, 0x00, 0x00); // GS L 0 0 (linkermarge reset)
+    const hwMargin = leftOffsetCols > 0 ? Math.min(144, Math.round(leftOffsetCols) * 12) : 0;
+    this.baseLeftMarginDots = hwMargin;
+    this.raw(0x1d, 0x4c, hwMargin & 0xff, (hwMargin >> 8) & 0xff); // GS L nL nH
+    const safeWidth = Math.max(240, Math.min(640, Math.round(printableDots)));
+    this.raw(0x1d, 0x57, safeWidth & 0xff, (safeWidth >> 8) & 0xff); // GS W nL nH (werkelijke papierbreedte)
     if (this.usePc858) {
       this.raw(0x1b, 0x74, 19); // ESC t 19 (PC858 Euro)
     }
@@ -491,6 +506,24 @@ class EscPosBuilder {
     return this;
   }
 
+  // Software-centered line (uses ESC a 0 + spaces) so 58mm/narrow printers never shift text toward 80mm center
+  public centeredLine(text: string, cols: number, offsetCols: number = 0, doubleWidth: boolean = false): this {
+    const clean = cleanTextForCharset(text, this.usePc858).trim();
+    const effCols = doubleWidth ? Math.max(8, Math.floor(cols / 2)) : cols;
+    const negShift = offsetCols < 0 ? Math.round(offsetCols) : 0;
+    const leftPad = Math.max(0, Math.floor((effCols - clean.length) / 2) + Math.floor(negShift / 2));
+    this.align('left');
+    return this.line(' '.repeat(leftPad) + clean);
+  }
+
+  public rightLine(text: string, cols: number, doubleWidth: boolean = false): this {
+    const clean = cleanTextForCharset(text, this.usePc858).trim();
+    const effCols = doubleWidth ? Math.max(8, Math.floor(cols / 2)) : cols;
+    const leftPad = Math.max(0, effCols - clean.length);
+    this.align('left');
+    return this.line(' '.repeat(leftPad) + clean);
+  }
+
   public feedAndCut(lines = 2, cutPaper = true): this {
     const safeLines = Math.max(0, Math.min(8, Math.round(lines)));
     for (let i = 0; i < safeLines; i++) {
@@ -502,15 +535,28 @@ class EscPosBuilder {
     return this;
   }
 
-  public barcode(rawCode: string, cols: number): this {
+  public barcode(rawCode: string, cols: number, offsetCols: number = 0, printableDots: number = 384): this {
     const clean = sanitizeBarcodeText(rawCode, cols <= 32 ? 20 : 32);
     if (!clean) return this;
 
-    // Select safe narrow bar width so Code 128 fits inside 44mm/58mm printable dots
-    const moduleWidth = cols <= 24 || (cols <= 32 && clean.length > 13) ? 1 : 2;
+    // Auto-select bar width so Code 128 stays well inside printable width without clipping on the right edge
+    let moduleWidth = cols <= 24 || (cols <= 32 && clean.length > 10) ? 1 : 2;
+    const estWidth = (mw: number) => (11 * (clean.length + 3) + 4) * mw;
+    if (estWidth(moduleWidth) > printableDots - 16) {
+      moduleWidth = 1;
+    }
+    const barWidthDots = estWidth(moduleWidth);
     const heightDots = cols <= 32 ? 54 : 68;
+    const leftMarginDots = Math.max(
+      0,
+      Math.min(
+        Math.max(0, printableDots - barWidthDots),
+        Math.floor((printableDots - barWidthDots) / 2) + Math.round(offsetCols) * 12
+      )
+    );
 
-    this.align('center')
+    this.align('left')
+      .raw(0x1d, 0x4c, leftMarginDots & 0xff, (leftMarginDots >> 8) & 0xff) // GS L barcode center offset
       .bold(false)
       .size(false, false)
       .raw(0x1d, 0x48, 0x02) // GS H 2: HRI human-readable text below barcode
@@ -530,6 +576,8 @@ class EscPosBuilder {
       this.raw(0x1d, 0x6b, 73, dataBytes.length, ...dataBytes);
       this.bytes.push(0x0a);
     }
+    // Restore base margin & left align
+    this.raw(0x1d, 0x4c, this.baseLeftMarginDots & 0xff, (this.baseLeftMarginDots >> 8) & 0xff);
     this.align('left');
     return this;
   }
@@ -592,7 +640,10 @@ export function buildEscPosReceiptBytes(
   options?: Partial<ReceiptPrinterConfig>
 ): Uint8Array {
   const preset = RECEIPT_SIZE_PRESETS[size] || RECEIPT_SIZE_PRESETS['80mm'];
-  const cols = preset.escPosCols;
+  const offsetCols = Number.isFinite(Number(options?.leftOffsetCols))
+    ? Math.max(-8, Math.min(6, Math.round(Number(options?.leftOffsetCols))))
+    : 0;
+  const cols = Math.max(16, preset.escPosCols + (offsetCols < 0 ? offsetCols : 0));
   const boldCols = cols <= 32 ? Math.max(16, cols - 1) : cols;
   const sep = '-'.repeat(cols);
   const dblSep = '='.repeat(cols);
@@ -621,7 +672,7 @@ export function buildEscPosReceiptBytes(
   const orderTypeShort =
     order.orderType === 'dine_in' ? 'OPETEN' : order.orderType === 'delivery' ? 'BEZORG' : 'MEENEMEN';
 
-  const b = new EscPosBuilder(charSet).init();
+  const b = new EscPosBuilder(charSet).init(preset.printableDots, offsetCols);
 
   if (options?.openCashDrawer) {
     b.openCashDrawer();
@@ -663,21 +714,19 @@ export function buildEscPosReceiptBytes(
     if (showHeader) {
       const useDoubleWidth = !compactText && cols >= 40;
       const headerWrapCols = useDoubleWidth ? Math.floor(cols / 2) : boldCols;
-      b.align('center')
-        .bold(true)
-        .size(useDoubleWidth, !compactText);
+      b.bold(true).size(useDoubleWidth, !compactText);
       for (const bLine of wrapTextLines(brand, headerWrapCols, keepUnicode)) {
-        b.line(bLine);
+        b.centeredLine(bLine, cols, offsetCols, useDoubleWidth);
       }
       b.size(false, false).bold(false);
       if (subtitle && isNormal) {
         for (const sLine of wrapTextLines(subtitle, cols, keepUnicode)) {
-          b.line(sLine);
+          b.centeredLine(sLine, cols, offsetCols);
         }
       }
       const dateLine = `${order.time || ''} ${new Date(order.timestamp || Date.now()).toLocaleDateString('nl-NL')}`.trim();
       for (const dLine of wrapTextLines(dateLine, cols, keepUnicode)) {
-        b.line(dLine);
+        b.centeredLine(dLine, cols, offsetCols);
       }
       b.line(isNormal ? dblSep : sep);
     }
@@ -742,9 +791,9 @@ export function buildEscPosReceiptBytes(
   }
 
   if (showFooter && footer) {
-    b.line(isNormal ? dblSep : sep).align('center');
+    b.line(isNormal ? dblSep : sep);
     for (const fLine of wrapTextLines(footer, cols, keepUnicode)) {
-      b.line(fLine);
+      b.centeredLine(fLine, cols, offsetCols);
     }
   }
 
@@ -757,21 +806,24 @@ export function buildEscPosTestPageBytes(
   options?: Partial<ReceiptPrinterConfig>
 ): Uint8Array {
   const preset = RECEIPT_SIZE_PRESETS[size] || RECEIPT_SIZE_PRESETS['80mm'];
-  const cols = preset.escPosCols;
+  const offsetCols = Number.isFinite(Number(options?.leftOffsetCols))
+    ? Math.max(-8, Math.min(6, Math.round(Number(options?.leftOffsetCols))))
+    : 0;
+  const cols = Math.max(16, preset.escPosCols + (offsetCols < 0 ? offsetCols : 0));
   const charSet = options?.characterSet || 'ascii';
   const keepUnicode = charSet === 'pc858';
   const feedLines = options?.feedLines !== undefined ? options.feedLines : 2;
   const cutPaper = options?.cutPaper !== false;
 
-  const b = new EscPosBuilder(charSet).init().tightLineSpacing(options?.receiptStyle === 'ultra_compact');
+  const b = new EscPosBuilder(charSet)
+    .init(preset.printableDots, offsetCols)
+    .tightLineSpacing(options?.receiptStyle === 'ultra_compact');
 
-  b.align('center')
-    .bold(true)
-    .line('WERKDONALDS POS - TEST')
-    .bold(false)
-    .align('left');
+  b.bold(true)
+    .centeredLine('WERKDONALDS POS - TEST', cols, offsetCols)
+    .bold(false);
   writeTwoColWrapped(b, 'Formaat:', `${preset.shortLabel} (${cols} kol)`, cols, keepUnicode);
-  writeTwoColWrapped(b, 'Stijl:', options?.receiptStyle || 'compact', cols, keepUnicode);
+  writeTwoColWrapped(b, 'Verschuiving:', `${offsetCols >= 0 ? `+${offsetCols}` : offsetCols} kol`, cols, keepUnicode);
   writeTwoColWrapped(
     b,
     'Verbinding:',
@@ -784,8 +836,7 @@ export function buildEscPosTestPageBytes(
   b.line('-'.repeat(cols));
   writeTwoColWrapped(b, '1x Cheeseburger Menu Groot', formatEurPlain(8.5, charSet), cols, keepUnicode);
   b.line('-'.repeat(cols))
-    .align('center')
-    .line('Breedte & omslag OK!')
+    .centeredLine('Breedte & uitlijning OK!', cols, offsetCols)
     .align('left')
     .feedAndCut(feedLines, cutPaper);
 
@@ -802,7 +853,10 @@ export function buildCustomEscPosReceiptBytes(
       ? payload.receiptSize
       : size;
   const preset = RECEIPT_SIZE_PRESETS[effectiveSize] || RECEIPT_SIZE_PRESETS['80mm'];
-  const cols = preset.escPosCols;
+  const offsetCols = Number.isFinite(Number(options?.leftOffsetCols))
+    ? Math.max(-8, Math.min(6, Math.round(Number(options?.leftOffsetCols))))
+    : 0;
+  const cols = Math.max(16, preset.escPosCols + (offsetCols < 0 ? offsetCols : 0));
   const boldCols = cols <= 32 ? Math.max(16, cols - 1) : cols;
   const sep = '-'.repeat(cols);
 
@@ -820,7 +874,9 @@ export function buildCustomEscPosReceiptBytes(
       ? payload.cutPaper
       : options?.cutPaper !== false;
 
-  const b = new EscPosBuilder(charSet).init().tightLineSpacing(isUltra);
+  const b = new EscPosBuilder(charSet)
+    .init(preset.printableDots, offsetCols)
+    .tightLineSpacing(isUltra);
 
   if (payload.openCashDrawer) {
     b.openCashDrawer();
@@ -831,18 +887,17 @@ export function buildCustomEscPosReceiptBytes(
     hasHeaderContent = true;
     const useDoubleWidth = cols >= 40;
     const headerCols = useDoubleWidth ? Math.floor(cols / 2) : boldCols;
-    b.align('center').bold(true).size(useDoubleWidth, true);
+    b.bold(true).size(useDoubleWidth, true);
     for (const tLine of wrapTextLines(payload.title, headerCols, keepUnicode)) {
-      b.line(tLine);
+      b.centeredLine(tLine, cols, offsetCols, useDoubleWidth);
     }
     b.size(false, false).bold(false);
   }
 
   if (payload.showTitle && payload.subtitle && payload.subtitle.trim()) {
     hasHeaderContent = true;
-    b.align('center');
     for (const sLine of wrapTextLines(payload.subtitle, cols, keepUnicode)) {
-      b.line(sLine);
+      b.centeredLine(sLine, cols, offsetCols);
     }
   }
 
@@ -853,9 +908,8 @@ export function buildCustomEscPosReceiptBytes(
       hour: '2-digit',
       minute: '2-digit',
     })}`;
-    b.align('center');
     for (const dLine of wrapTextLines(stamp, cols, keepUnicode)) {
-      b.line(dLine);
+      b.centeredLine(dLine, cols, offsetCols);
     }
   }
 
@@ -875,7 +929,7 @@ export function buildCustomEscPosReceiptBytes(
       continue;
     }
     if (item.type === 'barcode') {
-      b.barcode(item.text || '', cols);
+      b.barcode(item.text || '', cols, offsetCols, preset.printableDots);
       continue;
     }
     if (item.type === 'two_col') {
@@ -894,7 +948,7 @@ export function buildCustomEscPosReceiptBytes(
     const useDoubleWidth = isLarge && cols >= 40;
     const lineCols = useDoubleWidth ? Math.floor(cols / 2) : isBold ? boldCols : cols;
 
-    b.align(align).bold(isBold).size(useDoubleWidth, isLarge);
+    b.align('left').bold(isBold).size(useDoubleWidth, isLarge);
     const rawParagraphs = String(item.text || '').split(/\r?\n/);
     for (const para of rawParagraphs) {
       const trimmed = para.trim();
@@ -907,7 +961,13 @@ export function buildCustomEscPosReceiptBytes(
         b.line('');
       } else {
         for (const w of wrapped) {
-          b.line(w);
+          if (align === 'center') {
+            b.centeredLine(w, cols, offsetCols, useDoubleWidth);
+          } else if (align === 'right') {
+            b.rightLine(w, cols, useDoubleWidth);
+          } else {
+            b.line(w);
+          }
         }
       }
     }
@@ -915,9 +975,9 @@ export function buildCustomEscPosReceiptBytes(
   }
 
   if (payload.showFooter && payload.footerText && payload.footerText.trim()) {
-    b.align('left').line(sep).align('center');
+    b.align('left').line(sep);
     for (const fLine of wrapTextLines(payload.footerText, cols, keepUnicode)) {
-      b.line(fLine);
+      b.centeredLine(fLine, cols, offsetCols);
     }
   }
 

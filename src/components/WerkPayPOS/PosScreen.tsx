@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { Product, CartItem } from '../../types';
@@ -35,7 +35,8 @@ import {
   CheckCircle2,
   RefreshCw,
   ShieldCheck,
-  Gift
+  Gift,
+  LayoutGrid
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { getProductImagePresentation } from '../../services/productImages';
@@ -44,11 +45,40 @@ interface PosScreenProps {
   onOpenPaymentModal: () => void;
 }
 
+type GridIconSizePref = 'auto' | 'mini' | 'klein' | 'middel' | 'groot';
+type GridColsPref = 'auto' | 2 | 3 | 4 | 5 | 6;
+type ResolvedIconSize = 'mini' | 'klein' | 'middel' | 'groot';
+
+const GRID_PREFS_STORAGE_KEY = 'wd_pos_grid_prefs_v1';
+
+const ICON_WRAPPER_CLASS: Record<ResolvedIconSize, string> = {
+  mini: 'w-7 h-7 rounded-md',
+  klein: 'w-9 h-9 rounded-lg',
+  middel: 'w-11 h-11 rounded-lg',
+  groot: 'w-14 h-14 sm:w-16 sm:h-16 rounded-xl',
+};
+
+const TITLE_TEXT_CLASS: Record<ResolvedIconSize, string> = {
+  mini: 'text-[11px] leading-snug',
+  klein: 'text-xs leading-tight',
+  middel: 'text-xs sm:text-[13px] leading-tight',
+  groot: 'text-[13px] sm:text-sm leading-tight',
+};
+
+const GRID_COLS_CLASS: Record<2 | 3 | 4 | 5 | 6, string> = {
+  2: 'grid-cols-2',
+  3: 'grid-cols-3',
+  4: 'grid-cols-4',
+  5: 'grid-cols-5',
+  6: 'grid-cols-6',
+};
+
 const ProductGridCard: React.FC<{
   prod: Product;
   onSelect: (prod: Product) => void;
   showBrandBadge?: boolean;
-}> = React.memo(({ prod, onSelect, showBrandBadge = false }) => {
+  iconSize: ResolvedIconSize;
+}> = React.memo(({ prod, onSelect, showBrandBadge = false, iconSize }) => {
   const currentPrice = prod.onSale && prod.salePrice > 0 ? prod.salePrice : prod.price;
   const photo = getProductImagePresentation(prod);
   const isKpItem = prod.brand === 'koekploeg' || prod.id >= 200;
@@ -56,21 +86,22 @@ const ProductGridCard: React.FC<{
   return (
     <div
       onClick={() => onSelect(prod)}
-      className={`group relative bg-slate-900 border rounded-xl p-2 sm:p-2.5 flex flex-col justify-between gap-1.5 cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
+      className={`group relative bg-slate-900 border rounded-xl ${
+        iconSize === 'mini' ? 'p-1.5 sm:p-2 gap-1' : 'p-2 sm:p-2.5 gap-1.5'
+      } flex flex-col justify-between cursor-pointer transition-colors duration-150 hover:shadow-lg ${
         prod.inStock 
           ? 'border-slate-800 hover:border-blue-500/80 hover:shadow-blue-500/10' 
           : 'border-slate-800/40 opacity-50 grayscale cursor-not-allowed'
       }`}
     >
-      {/* Compact Header Row with Small Product Icon */}
-      <div className="flex items-start gap-2">
-        <div className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-lg bg-slate-950 border border-slate-800 overflow-hidden shrink-0">
+      <div className="flex items-start gap-2 min-w-0">
+        <div className={`relative ${ICON_WRAPPER_CLASS[iconSize]} bg-slate-950 border border-slate-800 overflow-hidden shrink-0`}>
           <img
             src={photo.src}
             alt={prod.name}
             referrerPolicy="no-referrer"
             loading="lazy"
-            className={`w-full h-full ${photo.imgClassName} group-hover:scale-105 transition duration-200`}
+            className={`w-full h-full ${photo.imgClassName}`}
           />
         </div>
 
@@ -95,14 +126,14 @@ const ProductGridCard: React.FC<{
               </span>
             )}
           </div>
-          <h3 className="font-bold text-xs sm:text-[13px] text-slate-100 line-clamp-2 leading-tight">
+          <h3 className={`font-bold ${TITLE_TEXT_CLASS[iconSize]} text-slate-100 line-clamp-2 break-words`} title={prod.name}>
             {prod.name}
           </h3>
         </div>
       </div>
 
       {/* Compact Footer */}
-      <div className="pt-1.5 border-t border-slate-800/60 flex items-baseline justify-between gap-1.5">
+      <div className="pt-1 border-t border-slate-800/60 flex items-baseline justify-between gap-1.5">
         <span className="text-[10px] text-slate-500 font-medium truncate">
           {showBrandBadge ? (isKpItem ? '🧇 Koekploeg' : '🍔 Werkdonalds') : prod.cat}
         </span>
@@ -176,6 +207,65 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   const [selectedCat, setSelectedCat] = useState<string>('Alles');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [managerBypass, setManagerBypass] = useState<boolean>(false);
+
+  // Customizable + Auto-Adaptive Grid Layout Preferences
+  const [showGridSettings, setShowGridSettings] = useState<boolean>(false);
+  const [gridIconSizePref, setGridIconSizePref] = useState<GridIconSizePref>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(GRID_PREFS_STORAGE_KEY) || '{}');
+      return ['auto', 'mini', 'klein', 'middel', 'groot'].includes(saved.iconSize) ? saved.iconSize : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [gridColsPref, setGridColsPref] = useState<GridColsPref>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(GRID_PREFS_STORAGE_KEY) || '{}');
+      return ['auto', 2, 3, 4, 5, 6].includes(saved.cols) ? saved.cols : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const [gridWidthPx, setGridWidthPx] = useState<number>(800);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GRID_PREFS_STORAGE_KEY, JSON.stringify({ iconSize: gridIconSizePref, cols: gridColsPref }));
+    } catch {}
+  }, [gridIconSizePref, gridColsPref]);
+
+  useEffect(() => {
+    const el = gridContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const w = Math.round(el.clientWidth);
+      if (w > 0) setGridWidthPx(prev => (Math.abs(prev - w) >= 8 ? w : prev));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const effectiveCols: 2 | 3 | 4 | 5 | 6 = useMemo(() => {
+    if (gridColsPref !== 'auto') return gridColsPref;
+    // Garandeer minstens ~165-185px per tegel zodat productnamen ook op 7" tablets goed leesbaar blijven
+    if (gridWidthPx < 480) return 2;
+    if (gridWidthPx < 690) return 3;
+    if (gridWidthPx < 910) return 4;
+    if (gridWidthPx < 1150) return 5;
+    return 6;
+  }, [gridColsPref, gridWidthPx]);
+
+  const effectiveIconSize: ResolvedIconSize = useMemo(() => {
+    if (gridIconSizePref !== 'auto') return gridIconSizePref;
+    const approxCardWidth = gridWidthPx / effectiveCols;
+    if (approxCardWidth < 145) return 'mini';
+    if (approxCardWidth < 178) return 'klein';
+    if (approxCardWidth < 220) return 'middel';
+    return 'groot';
+  }, [gridIconSizePref, gridWidthPx, effectiveCols]);
 
   // Custom item (Handmatig bedrag) modal
   const [showCustomItemModal, setShowCustomItemModal] = useState<boolean>(false);
@@ -963,8 +1053,62 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               <Sparkles className="w-3.5 h-3.5" />
               <span>Verras me</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setShowGridSettings(prev => !prev)}
+              title="Icoongrootte & aantal per rij instellen"
+              className={`flex items-center gap-1 px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold border transition ${
+                showGridSettings
+                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="hidden sm:inline">Tegels</span>
+            </button>
           </div>
         </div>
+
+        {showGridSettings && (
+          <div className="px-2.5 sm:px-4 py-2 border-b border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-slate-400 mr-1">Iconen:</span>
+              {(['auto', 'mini', 'klein', 'middel', 'groot'] as GridIconSizePref[]).map(sz => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => setGridIconSizePref(sz)}
+                  className={`px-2 py-1 rounded-lg font-bold capitalize border transition ${
+                    gridIconSizePref === sz
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  {sz === 'auto' ? `Auto (${effectiveIconSize})` : sz}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-slate-400 mr-1">Per rij:</span>
+              {(['auto', 2, 3, 4, 5, 6] as GridColsPref[]).map(colOpt => (
+                <button
+                  key={String(colOpt)}
+                  type="button"
+                  onClick={() => setGridColsPref(colOpt)}
+                  className={`px-2 py-1 rounded-lg font-bold border transition ${
+                    gridColsPref === colOpt
+                      ? 'bg-blue-500 text-white border-blue-400'
+                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  {colOpt === 'auto' ? `Auto (${effectiveCols})` : `${colOpt}×`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Category Pills Bar */}
         <div className="px-2.5 sm:px-4 py-2 border-b border-slate-800 bg-slate-900/30 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
@@ -986,7 +1130,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         </div>
 
         {/* Products Grid */}
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll p-2.5 sm:p-3.5">
+        <div ref={gridContainerRef} className="flex-1 min-h-0 overflow-y-auto custom-scroll p-2.5 sm:p-3.5">
           {filteredProducts.length === 0 ? (
             <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-6 text-slate-400 space-y-2">
               <span className="text-4xl">{effectiveBranding.emoji}</span>
@@ -1002,13 +1146,14 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-2.5">
+            <div className={`grid ${GRID_COLS_CLASS[effectiveCols]} gap-2 sm:gap-2.5`}>
               {filteredProducts.map(prod => (
                 <ProductGridCard
                   key={prod.id}
                   prod={prod}
                   onSelect={handleSelectProduct}
                   showBrandBadge={Boolean(searchQuery.trim()) && !customBranding.realRestaurantMode}
+                  iconSize={effectiveIconSize}
                 />
               ))}
             </div>

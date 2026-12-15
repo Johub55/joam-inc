@@ -3503,6 +3503,75 @@ export const ManagerScreen: React.FC = () => {
                 </div>
               </div>
 
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-200">
+                      Horizontale uitlijning (Links ← → Rechts verschuiven)
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Zakt de bon/barcode te ver naar rechts of wordt hij rechts afgekapt? Schuif naar links (-2 of -4).
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          leftOffsetCols: Math.max(-8, (prev.leftOffsetCols ?? 0) - 1),
+                        }))
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-black text-xs border border-slate-700"
+                    >
+                      ← -1
+                    </button>
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-cyan-300 font-mono font-bold text-xs min-w-[54px] text-center">
+                      {(printerDraft.leftOffsetCols ?? 0) > 0
+                        ? `+${printerDraft.leftOffsetCols}`
+                        : printerDraft.leftOffsetCols ?? 0}{' '}
+                      kol
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          leftOffsetCols: Math.min(6, (prev.leftOffsetCols ?? 0) + 1),
+                        }))
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-black text-xs border border-slate-700"
+                    >
+                      +1 →
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { val: -4, label: '⬅️ Veel naar links (-4)' },
+                    { val: -2, label: '⬅️ Iets naar links (-2)' },
+                    { val: 0, label: '⬛ Standaard (0)' },
+                    { val: 2, label: '➡️ Iets naar rechts (+2)' },
+                  ].map((preset) => {
+                    const active = (printerDraft.leftOffsetCols ?? 0) === preset.val;
+                    return (
+                      <button
+                        key={preset.val}
+                        type="button"
+                        onClick={() => setPrinterDraft((prev) => ({ ...prev, leftOffsetCols: preset.val }))}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                          active
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div className="space-y-1">
                   <label className="text-[11px] font-bold text-slate-400">Witregels voor afsnijden</label>
