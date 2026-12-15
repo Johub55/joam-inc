@@ -7,6 +7,7 @@ import {
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalProbeResult,
   HardwareTerminalProfile,
+  initHardwareTerminalInCloud,
   isHardwareTerminalBusy,
   normalizeHardwareTerminalId,
   probeHardwareTerminal,
@@ -175,6 +176,16 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     setNewId('');
     setNewLabel('');
     setShowAdd(false);
+    initHardwareTerminalInCloud(cleaned)
+      .then(() => runProbe(cleaned))
+      .catch(() => {});
+  };
+
+  const handleInitOrResetCloud = async () => {
+    if (!selectedId || probing) return;
+    setProbing(true);
+    await initHardwareTerminalInCloud(selectedId);
+    await runProbe(selectedId);
   };
 
   const handleRemove = () => {
@@ -280,25 +291,52 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
               <span>Geen Cloud verbinding</span>
             </span>
           ) : probe && !probe.exists ? (
-            <span className="inline-flex items-center gap-1 text-rose-300">
-              <AlertTriangle className="w-3 h-3 text-rose-400" />
-              <span>Niet gevonden ({selectedId}) · check stroom/wifi/ID</span>
-            </span>
-          ) : liveConn && liveConn.statusKind === 'offline_stale' ? (
-            <span className="inline-flex items-center gap-1 text-rose-300">
-              <WifiOff className="w-3 h-3 text-rose-400" />
-              <span>Offline · Geen stroom of WiFi (laatst {liveConn.lastSeenLabel})</span>
-            </span>
-          ) : liveConn && liveConn.statusKind === 'no_heartbeat' ? (
-            <span className="inline-flex items-center gap-1 text-amber-300">
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-amber-300">
               <AlertTriangle className="w-3 h-3 text-amber-400" />
-              <span>Geen live hartslag (zet aan of update naar v3.6)</span>
+              <span>Nog niet in Cloud ({selectedId})</span>
+              {!disabled && (
+                <button
+                  type="button"
+                  onClick={handleInitOrResetCloud}
+                  className="px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px] transition"
+                >
+                  Direct Klaarzetten
+                </button>
+              )}
+            </div>
+          ) : liveConn && liveConn.statusKind === 'offline_stale' ? (
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-amber-300">
+              <WifiOff className="w-3 h-3 text-amber-400" />
+              <span>Geen recente hartslag ({liveConn.lastSeenLabel})</span>
+              {!disabled && (
+                <button
+                  type="button"
+                  onClick={handleInitOrResetCloud}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-300 font-bold text-[10px] transition"
+                >
+                  Reset IDLE
+                </button>
+              )}
+            </div>
+          ) : liveConn && liveConn.statusKind === 'no_heartbeat' ? (
+            <span className="inline-flex items-center gap-1 text-emerald-300">
+              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+              <span>Klaar in Cloud ({selectedId}) · wacht op eerste scan</span>
             </span>
           ) : probe && probe.busy ? (
-            <span className="inline-flex items-center gap-1 text-amber-300">
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-amber-300">
               <AlertTriangle className="w-3 h-3 text-amber-400" />
-              <span>Online · Bezig ({probe.state?.status || 'ACTIEF'})</span>
-            </span>
+              <span>Bezig ({probe.state?.status || 'ACTIEF'})</span>
+              {!disabled && (
+                <button
+                  type="button"
+                  onClick={handleInitOrResetCloud}
+                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 font-black text-[10px] transition"
+                >
+                  Vrijgeven
+                </button>
+              )}
+            </div>
           ) : liveConn && liveConn.online ? (
             <span className="inline-flex items-center gap-1 text-emerald-300">
               <CheckCircle2 className="w-3 h-3 text-emerald-400" />

@@ -444,6 +444,9 @@ export interface RemotePairingRequest {
   from_device_id: string;
   from_name: string;
   requested_at: number;
+  accepted?: boolean;
+  rejected?: boolean;
+  accepted_at?: number;
 }
 
 export interface PosSession {
@@ -461,6 +464,7 @@ export interface PosSession {
   pairing_request?: RemotePairingRequest | null;
   remote_command?: RemoteSessionCommand | null;
   special_screen?: RemoteSpecialScreen | null;
+  live_summary?: Record<string, any> | null;
 }
 
 export interface PortoChannel {

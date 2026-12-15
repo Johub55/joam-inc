@@ -106,7 +106,10 @@ import {
   signOutFirebase,
   subscribeFirebaseAuthState,
   setServerSessionToken,
-  ensureAdminServerSession
+  ensureAdminServerSession,
+  isFirestoreQuotaError,
+  isStaticDeploymentHost,
+  markStaticBackendUnavailable
 } from '../services/firebase';
 import {
   constantTimeEqual,
@@ -221,7 +224,8 @@ const parsePosSessionRow = (s: any): PosSession => ({
   pairing_code: s.pairing_code ? String(s.pairing_code) : undefined,
   pairing_request: s.pairing_request && typeof s.pairing_request === 'object' ? (s.pairing_request as RemotePairingRequest) : null,
   remote_command: s.remote_command && typeof s.remote_command === 'object' ? (s.remote_command as RemoteSessionCommand) : null,
-  special_screen: s.special_screen && typeof s.special_screen === 'object' ? (s.special_screen as RemoteSpecialScreen) : null
+  special_screen: s.special_screen && typeof s.special_screen === 'object' ? (s.special_screen as RemoteSpecialScreen) : null,
+  live_summary: s.live_summary && typeof s.live_summary === 'object' ? (s.live_summary as Record<string, any>) : null
 });
 
 interface AppContextType {
@@ -452,6 +456,10 @@ interface AppContextType {
   renameSessionDevice: (targetDeviceId: string, label: string) => Promise<{ success: boolean; message: string }>;
   requestSessionPairingCode: (targetDeviceId: string) => Promise<{ success: boolean; message: string }>;
   dismissMyPairingRequest: () => Promise<void>;
+  acceptMyPairingRequest: () => Promise<void>;
+  rejectMyPairingRequest: () => Promise<void>;
+  firestoreQuotaBlocked: boolean;
+  retryCloudConnection: () => Promise<void>;
   portoChannels: PortoChannel[];
   savePortoChannels: (channels: PortoChannel[]) => Promise<{ success: boolean; message: string }>;
   portoEmergencyAlert: PortoEmergencyAlert | null;
@@ -560,6 +568,18 @@ const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean }
 };
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const hadLocalCacheRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+      Boolean(
+        localStorage.getItem('wd_pos_users') ||
+          localStorage.getItem('wd_bank_accounts') ||
+          localStorage.getItem('wd_products') ||
+          localStorage.getItem('wd_orders')
+      )
+  );
+  const [firestoreQuotaError, setFirestoreQuotaError] = useState<boolean>(false);
+  const [firestoreQuotaBlocked, setFirestoreQuotaBlocked] = useState<boolean>(false);
+
   const initialLaunch = React.useMemo(() => parseLaunchParams(), []);
   const isEmbedMode = initialLaunch.isEmbedMode;
 
@@ -597,12 +617,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, []);
 
   useEffect(() => {
+    if (isStaticDeploymentHost()) {
+      setServerBootstrapRequired(false);
+      return;
+    }
     let active = true;
     fetch('/api/auth/bootstrap-status')
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        if (r.status === 404 || r.status === 405) {
+          markStaticBackendUnavailable();
+          return null;
+        }
+        const ct = r.headers.get('content-type') || '';
+        if (!r.ok || !ct.includes('application/json')) return null;
+        return r.json();
+      })
       .then((data) => {
-        if (!active || !data) return;
-        setServerBootstrapRequired(Boolean(data.needsSetup));
+        if (!active) return;
+        setServerBootstrapRequired(Boolean(data?.needsSetup));
       })
       .catch(() => {
         if (active) setServerBootstrapRequired(false);
@@ -1328,12 +1360,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [clientIp, setClientIp] = useState<string>('');
   const [deviceId] = useState<string>(() => {
     if (typeof window === 'undefined') return 'dev_server';
-    let id = localStorage.getItem('wd_device_id');
-    if (!id) {
-      id = 'dev_' + Math.random().toString(36).substring(2, 11);
-      localStorage.setItem('wd_device_id', id);
+    let baseId = localStorage.getItem('wd_device_id');
+    if (!baseId) {
+      baseId = 'dev_' + Math.random().toString(36).substring(2, 10);
+      try { localStorage.setItem('wd_device_id', baseId); } catch {}
     }
-    return id;
+    let tabSuffix = '';
+    try {
+      tabSuffix = sessionStorage.getItem('wd_tab_session_id') || '';
+      if (!tabSuffix) {
+        tabSuffix = Math.random().toString(36).substring(2, 6);
+        sessionStorage.setItem('wd_tab_session_id', tabSuffix);
+      }
+    } catch {
+      tabSuffix = Math.random().toString(36).substring(2, 6);
+    }
+    return `${baseId}_${tabSuffix}`;
   });
 
   useEffect(() => {
@@ -1348,7 +1390,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const blockedMatch = blockedDevices.find(item => {
     if (item.type === 'ip' && clientIp && item.value.trim() === clientIp.trim()) return true;
-    if (item.type === 'device' && deviceId && item.value.trim().toLowerCase() === deviceId.trim().toLowerCase()) return true;
+    if (item.type === 'device' && deviceId) {
+      const targetVal = item.value.trim().toLowerCase();
+      const fullDev = deviceId.trim().toLowerCase();
+      let baseDev = '';
+      try { baseDev = (localStorage.getItem('wd_device_id') || '').trim().toLowerCase(); } catch {}
+      if (targetVal === fullDev || (baseDev && targetVal === baseDev) || fullDev.startsWith(`${targetVal}_`)) {
+        return true;
+      }
+    }
     return false;
   });
   const isBlocked = Boolean(blockedMatch);
@@ -2375,6 +2425,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   customBrandingRef.current = customBranding;
   const ordersRef = useRef(orders);
   ordersRef.current = orders;
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
   const productsRef = useRef(products);
   productsRef.current = products;
   const inventoryRef = useRef(inventory);
@@ -2643,6 +2695,15 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     const activeBankAcc = currentBankAccountRef.current;
     const isShadowbanned = Boolean(activePosUser?.is_shadowbanned);
 
+    let quotaHit = false;
+    const captureQuota = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
+      p.catch((err) => {
+        if (isFirestoreQuotaError(err)) {
+          quotaHit = true;
+        }
+        return fallback;
+      });
+
     try {
       const [
         dbOrders,
@@ -2659,20 +2720,30 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         dbSessions,
         dbAccountReqs
       ] = await Promise.all([
-        fsGetCollection('orders').catch(() => []),
-        getAllBankAccountsFromFirestore().catch(() => []),
-        fsGetCollection('bank_transactions').catch(() => []),
-        fsGetCollection('pos_users').catch(() => []),
-        fsGetCollection('products').catch(() => []),
-        fsGetCollection('inventory').catch(() => []),
-        fsGetCollection('coupons').catch(() => []),
-        fsGetCollection('gift_cards').catch(() => []),
-        getPosSettingsFromFirestore().catch(() => null),
-        fsGetCollection('cash_requests').catch(() => []),
-        fsGetCollection('loyalty_customers').catch(() => []),
-        fsGetCollection('pos_sessions').catch(() => []),
-        fsGetCollection('werkpay_account_requests').catch(() => [])
+        captureQuota(fsGetCollection('orders'), []),
+        captureQuota(getAllBankAccountsFromFirestore(), []),
+        captureQuota(fsGetCollection('bank_transactions'), []),
+        captureQuota(fsGetCollection('pos_users'), []),
+        captureQuota(fsGetCollection('products'), []),
+        captureQuota(fsGetCollection('inventory'), []),
+        captureQuota(fsGetCollection('coupons'), []),
+        captureQuota(fsGetCollection('gift_cards'), []),
+        captureQuota(getPosSettingsFromFirestore(), null),
+        captureQuota(fsGetCollection('cash_requests'), []),
+        captureQuota(fsGetCollection('loyalty_customers'), []),
+        captureQuota(fsGetCollection('pos_sessions'), []),
+        captureQuota(fsGetCollection('werkpay_account_requests'), [])
       ]);
+
+      if (quotaHit) {
+        setFirestoreQuotaError(true);
+        setIsOnline(false);
+        setSyncStatus('error');
+        setConnectionText('⚠️ Firestore daglimiet bereikt');
+        if (!hadLocalCacheRef.current) {
+          setFirestoreQuotaBlocked(true);
+        }
+      }
 
       // 1. Orders
       if (Array.isArray(dbOrders) && dbOrders.length > 0 && !isShadowbanned) {
@@ -2978,7 +3049,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
             return Number.isFinite(t) && (now - t) < 60000;
           })
           .map(parsePosSessionRow);
-        const sessSnap = JSON.stringify(recent.map(s => `${s.device_id}:${s.user_name}:${s.pos_screen}:${s.app_mode}:${s.device_label || ''}:${s.special_screen?.updated_at || 0}`));
+        const sessSnap = JSON.stringify(
+          recent.map(
+            s =>
+              `${s.device_id}:${s.user_name}:${s.pos_screen}:${s.app_mode}:${s.device_label || ''}:${s.special_screen?.updated_at || 0}:${s.pairing_request?.requested_at || 0}:${s.pairing_request?.accepted ? 1 : 0}:${s.pairing_request?.rejected ? 1 : 0}:${JSON.stringify(s.live_summary || null)}`
+          )
+        );
         if (sessSnap !== cloudSnapshotsRef.current.sessions) {
           cloudSnapshotsRef.current.sessions = sessSnap;
           setActiveSessions(recent);
@@ -2996,13 +3072,24 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         } catch {}
       }
 
-      setSyncStatus('synced');
-      setLastSyncTime(new Date());
-      setIsOnline(true);
-      setIsRealtimeActive(true);
-      setConnectionText('🟢 Firebase Cloud Firestore Live');
+      if (!quotaHit) {
+        setFirestoreQuotaError(false);
+        setFirestoreQuotaBlocked(false);
+        setSyncStatus('synced');
+        setLastSyncTime(new Date());
+        setIsOnline(true);
+        setIsRealtimeActive(true);
+        setConnectionText('🟢 Firebase Cloud Firestore Live');
+      }
     } catch (err: any) {
       console.error('Firebase sync failure details:', err);
+      if (isFirestoreQuotaError(err)) {
+        setFirestoreQuotaError(true);
+        setConnectionText('⚠️ Firestore daglimiet bereikt');
+        if (!hadLocalCacheRef.current) {
+          setFirestoreQuotaBlocked(true);
+        }
+      }
       setIsOnline(false);
       if (!isBackground) {
         setSyncStatus('error');
@@ -3011,6 +3098,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       setInitialCloudChecked(true);
     }
   }, [applyRemoteSettings]);
+
+  const retryCloudConnection = useCallback(async () => {
+    await fetchCloudData(false);
+  }, [fetchCloudData]);
 
   const forceSyncNow = async () => {
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -3224,9 +3315,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     initSeedData();
   }, [mergeMissingVoordeelMenus]);
 
-  // Active Device Heartbeat to pos_sessions (lightweight 15s heartbeat, skips hidden tabs)
+  // Active Device Heartbeat to pos_sessions (lightweight 12s heartbeat, skips hidden tabs)
   useEffect(() => {
-    if (!deviceId) return;
+    if (!deviceId || firestoreQuotaBlocked) return;
 
     const sendHeartbeat = async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -3244,6 +3335,27 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const viewport = typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : '';
         const tvModeActive = typeof document !== 'undefined' ? document.body.classList.contains('tv-mode-active') : false;
 
+        const liveCart = cartRef.current || [];
+        const allOrders = ordersRef.current || [];
+        const allInv = inventoryRef.current || [];
+        const liveSummary: Record<string, any> = {
+          brand: activeBrand,
+          cartCount: liveCart.reduce((sum, item) => sum + Number(item.qty || 1), 0),
+          cartTotal: Number(liveCart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1), 0).toFixed(2)),
+          cartItems: liveCart.slice(0, 5).map(item => ({
+            name: String(item.name || '').slice(0, 36),
+            qty: Number(item.qty || 1),
+            price: Number(item.price || 0)
+          })),
+          openOrdersCount: allOrders.filter(o => o.status === 'new' || o.status === 'preparing' || o.status === 'bereiden').length,
+          readyOrdersCount: allOrders.filter(o => o.status === 'done' || o.status === 'klaar').length,
+          lowStockCount: allInv.filter(i => Number(i.stock || 0) <= Number(i.min_stock ?? 5)).length,
+          inventoryCount: allInv.length,
+          werkpayHolder: currentBankAccount?.account_holder || null,
+          werkpayBalance: currentBankAccount ? (currentBankAccount.is_admin ? 999999 : Number(currentBankAccount.balance || 0)) : null,
+          werkpayScreen
+        };
+
         await savePosSessionToFirestore({
           device_id: deviceId,
           ip_address: clientIp || 'Detecteren...',
@@ -3254,7 +3366,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           last_seen: new Date().toISOString(),
           viewport,
           tv_mode: tvModeActive,
-          pairing_code: myPairingCode
+          pairing_code: myPairingCode,
+          live_summary: liveSummary
         });
       } catch {
         // silent
@@ -3264,7 +3377,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     sendHeartbeat();
     const interval = setInterval(sendHeartbeat, 12000);
     return () => clearInterval(interval);
-  }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, myPairingCode]);
+  }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, werkpayScreen, activeBrand, cart.length, myPairingCode, firestoreQuotaBlocked]);
 
   // Live Firebase Cloud Firestore Realtime Subscriptions
   useEffect(() => {
@@ -3325,7 +3438,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setIsOnline(true);
         setIsRealtimeActive(true);
         setConnectionText('🟢 Firebase Cloud Firestore Live');
-      }, (err) => console.warn('Orders listener error:', err))
+      }, (err) => {
+        console.warn('Orders listener error:', err);
+        if (isFirestoreQuotaError(err)) {
+          setFirestoreQuotaError(true);
+          if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
+        }
+      })
     );
 
     // 2. Bank Accounts Realtime (safe merge)
@@ -3666,7 +3785,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           })
           .map(parsePosSessionRow);
         setActiveSessions(recent);
-      }, (err) => console.warn('Sessions listener error:', err))
+      }, (err) => {
+        console.warn('Sessions listener error:', err);
+        if (isFirestoreQuotaError(err)) {
+          setFirestoreQuotaError(true);
+          if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
+        }
+      })
     );
 
     // 10b. WerkPay Account Requests Realtime
@@ -5957,6 +6082,45 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     } catch {}
   };
 
+  const acceptMyPairingRequest = async (): Promise<void> => {
+    if (!deviceId || !myLiveSession?.pairing_request) return;
+    const nextReq: RemotePairingRequest = {
+      ...myLiveSession.pairing_request,
+      accepted: true,
+      rejected: false,
+      accepted_at: Date.now()
+    };
+    setActiveSessions(prev =>
+      prev.map(s => (s.device_id === deviceId ? { ...s, pairing_request: nextReq } : s))
+    );
+    try {
+      await sendRemoteSessionUpdateToFirestore(deviceId, {
+        pairing_request: nextReq,
+        fallbackSession: myLiveSession
+      });
+      showToast(`Monitor-koppeling met ${nextReq.from_name} geaccepteerd!`, 'success');
+    } catch {}
+  };
+
+  const rejectMyPairingRequest = async (): Promise<void> => {
+    if (!deviceId || !myLiveSession?.pairing_request) return;
+    const nextReq: RemotePairingRequest = {
+      ...myLiveSession.pairing_request,
+      accepted: false,
+      rejected: true
+    };
+    setActiveSessions(prev =>
+      prev.map(s => (s.device_id === deviceId ? { ...s, pairing_request: nextReq } : s))
+    );
+    try {
+      await sendRemoteSessionUpdateToFirestore(deviceId, {
+        pairing_request: nextReq,
+        fallbackSession: myLiveSession
+      });
+      showToast(`Koppelverzoek van ${nextReq.from_name} geweigerd.`, 'info');
+    } catch {}
+  };
+
   const savePortoChannels = async (channels: PortoChannel[]): Promise<{ success: boolean; message: string }> => {
     const normalized = normalizePortoChannelsList(channels);
     const chanSnap = JSON.stringify(normalized);
@@ -7823,6 +7987,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         renameSessionDevice,
         requestSessionPairingCode,
         dismissMyPairingRequest,
+        acceptMyPairingRequest,
+        rejectMyPairingRequest,
+        firestoreQuotaBlocked,
+        retryCloudConnection,
         portoChannels,
         savePortoChannels,
         portoEmergencyAlert,
@@ -7862,6 +8030,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         disconnectGoogleCloudAuth,
         firstRunNeedsAdminSetup: Boolean(
           initialCloudChecked &&
+          !firestoreQuotaError &&
+          !firestoreQuotaBlocked &&
           !posUsers.some(
             (u) => u.is_admin && !['bestel_kassa', 'klant', 'rpi'].includes(u.username.toLowerCase())
           ) &&
@@ -7920,18 +8090,20 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           } else {
             await updateMasterPin(cleanPin);
           }
-          try {
-            const resp = await fetch('/api/auth/bootstrap-admin', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ username: cleanU, password: cleanPwd, pin: cleanPin }),
-            });
-            if (resp.ok) {
-              const d = await resp.json();
-              if (d?.token) setServerSessionToken(d.token);
-              setServerBootstrapRequired(false);
-            }
-          } catch {}
+          if (!isStaticDeploymentHost()) {
+            try {
+              const resp = await fetch('/api/auth/bootstrap-admin', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: cleanU, password: cleanPwd, pin: cleanPin }),
+              });
+              if (resp.ok) {
+                const d = await resp.json();
+                if (d?.token) setServerSessionToken(d.token);
+                setServerBootstrapRequired(false);
+              }
+            } catch {}
+          }
           setCurrentPosUser(newUser);
           setCurrentBankAccount(newBank);
           logAuditAction('EERSTE_BEHEERDER_INGESTELD', `Eerste beheerder @${cleanU} aangemaakt via installatiewizard.`);

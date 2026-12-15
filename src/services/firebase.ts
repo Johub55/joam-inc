@@ -63,6 +63,37 @@ export function subscribeFirebaseAuthState(cb: (user: FirebaseUser | null) => vo
 
 // In-memory Server Session Bearer Token (nooit in localStorage opgeslagen)
 let inMemoryServerToken = '';
+let knownStaticNoBackendServer = false;
+
+export function markStaticBackendUnavailable(): void {
+  knownStaticNoBackendServer = true;
+}
+
+export function isStaticDeploymentHost(): boolean {
+  if (knownStaticNoBackendServer) return true;
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  const proto = String(window.location.protocol || '').toLowerCase();
+  if (proto === 'file:' || host.endsWith('.github.io') || host.endsWith('.pages.dev') || host.endsWith('.netlify.app')) {
+    return true;
+  }
+  return false;
+}
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = String((error as any)?.message || error || '').toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('resource exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('daily limit') ||
+    msg.includes('429')
+  );
+}
 
 export function setServerSessionToken(token: string) {
   inMemoryServerToken = String(token || '').trim();
@@ -87,6 +118,13 @@ export async function ensureAdminServerSession(options?: {
   secret?: string;
   forceRefresh?: boolean;
 }): Promise<{ ok: boolean; requiresAuth?: boolean; notSupported?: boolean; error?: string }> {
+  if (isStaticDeploymentHost()) {
+    return {
+      ok: false,
+      notSupported: true,
+      error: 'GitHub Pages / statische hosting draait direct via Firebase Cloud (zonder losse server).',
+    };
+  }
   const secret = String(options?.secret || '');
   if (inMemoryServerToken && !options?.forceRefresh && !secret) {
     return { ok: true };
@@ -108,11 +146,12 @@ export async function ensureAdminServerSession(options?: {
         }),
       });
       const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-      if (!ct.includes('application/json')) {
+      if (resp.status === 404 || !ct.includes('application/json')) {
+        markStaticBackendUnavailable();
         return {
           ok: false,
           notSupported: true,
-          error: 'Geen WerkPay-server bereikbaar op dit adres. Open WerkPay via de AI Studio server-URL (niet GitHub Pages).',
+          error: 'Geen WerkPay-server bereikbaar op dit adres. Gebruik Direct Firebase Cloud (GitHub Pages modus).',
         };
       }
       const data = await resp.json().catch(() => null);
@@ -141,11 +180,12 @@ export async function ensureAdminServerSession(options?: {
       }),
     });
     const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-    if (!ct.includes('application/json')) {
+    if (resp.status === 404 || !ct.includes('application/json')) {
+      markStaticBackendUnavailable();
       return {
         ok: false,
         notSupported: true,
-        error: 'Geen WerkPay-server bereikbaar op dit adres. Open WerkPay via de AI Studio server-URL (niet GitHub Pages).',
+        error: 'Geen WerkPay-server bereikbaar op dit adres. Gebruik Direct Firebase Cloud (GitHub Pages modus).',
       };
     }
     const data = await resp.json().catch(() => null);
@@ -976,9 +1016,9 @@ export function setActiveHardwareTerminalId(id: string): string {
 }
 
 const TERMINAL_BUSY_STATUSES: HardwareTerminalStatus[] = ['PAY', 'SUBMITTED', 'LINK', 'CARD_SCANNED', 'CHECK_CARD'];
-const TERMINAL_LOCK_TIMEOUT_MS = 90000;
-const TERMINAL_SUBMIT_STALE_MS = 35000;
-const TERMINAL_RESULT_HOLD_MS = 1500;
+const TERMINAL_LOCK_TIMEOUT_MS = 45000;
+const TERMINAL_SUBMIT_STALE_MS = 25000;
+const TERMINAL_RESULT_HOLD_MS = 1200;
 const picoNonIsoFirstSeenAt = new Map<string, number>();
 
 export function toPicoShortReason(message?: string): string {
@@ -1868,6 +1908,51 @@ export async function setHardwareTerminalIdle(
     },
     terminalId
   );
+}
+
+export async function initHardwareTerminalInCloud(
+  terminalId: string,
+  hwType: 'v1_picow' | 'v2_esp32_cyd' = 'v1_picow'
+): Promise<{ ok: boolean; terminalId: string; message: string }> {
+  const safeId = normalizeHardwareTerminalId(terminalId || 'pin01') || 'pin01';
+  saveCustomHardwareTerminal(safeId, safeId);
+  setActiveHardwareTerminalId(safeId);
+  try {
+    const docRef = doc(db, HARDWARE_TERMINAL_COLLECTION, safeId);
+    const snap = await getDoc(docRef);
+    const existing = snap.exists() ? (snap.data() as HardwareTerminalState) : null;
+    await setDoc(
+      docRef,
+      sanitizeForFirestore({
+        status: 'IDLE',
+        hwType,
+        username: '',
+        amount: 0,
+        orderNo: 0,
+        scannedUid: '',
+        enteredPin: '',
+        reason: '',
+        nfcEnabled: existing?.nfcEnabled ?? true,
+        keypadEnabled: existing?.keypadEnabled ?? true,
+        backlightEnabled: existing?.backlightEnabled ?? true,
+        screenEnabled: existing?.screenEnabled ?? true,
+        displayTextEnabled: existing?.displayTextEnabled ?? true,
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true }
+    );
+    return {
+      ok: true,
+      terminalId: safeId,
+      message: `Pinapparaat "${safeId}" gekoppeld en klaargezet in Firebase Cloud!`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      terminalId: safeId,
+      message: err?.message || `Kon "${safeId}" niet aanmaken in Firebase Cloud.`,
+    };
+  }
 }
 
 export function subscribeHardwareTerminal(

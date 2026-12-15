@@ -1677,27 +1677,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                     </p>
 
                     {terminalOfflineBlocked && !terminalCloudWaiting && !terminalNotFoundMsg && (
-                      <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] space-y-2">
-                        <div className="font-bold flex items-start gap-1.5">
-                          <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
-                          <span>{terminalLiveConn?.headline} · {terminalLiveConn?.detail}</span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
-                            className="py-1.5 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px]"
-                          >
-                            Controleer opnieuw
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleStartTerminalPayment(true)}
-                            className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[10px]"
-                          >
-                            Toch klaarzetten
-                          </button>
-                        </div>
+                      <div className="p-2 rounded-xl bg-amber-950/35 border border-amber-500/35 text-amber-200 text-[11px] flex items-center justify-between gap-2">
+                        <span>Geen recente hartslag ({terminalLiveConn?.lastSeenLabel}). Activeer om signaal alsnog te sturen.</span>
+                        <button
+                          type="button"
+                          onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
+                          className="shrink-0 py-1 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[10px]"
+                        >
+                          Check
+                        </button>
                       </div>
                     )}
 
@@ -1713,27 +1701,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                     )}
 
                     {terminalNotFoundMsg && !terminalCloudWaiting && (
-                      <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-[11px] space-y-2">
-                        <div className="font-bold flex items-start gap-1.5">
-                          <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
-                          <span>{terminalNotFoundMsg}</span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
-                            className="py-1.5 px-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[10px]"
-                          >
-                            Zoek opnieuw
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleStartTerminalPayment(true)}
-                            className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-[10px]"
-                          >
-                            Toch klaarzetten
-                          </button>
-                        </div>
+                      <div className="p-2 rounded-xl bg-cyan-950/35 border border-cyan-500/35 text-cyan-200 text-[11px] flex items-center justify-between gap-2">
+                        <span>Terminal &quot;{selectedTerminalIdRef.current}&quot; wordt automatisch aangemaakt zodra je activeert.</span>
+                        <button
+                          type="button"
+                          onClick={() => runTerminalProbe(selectedTerminalIdRef.current)}
+                          className="shrink-0 py-1 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[10px]"
+                        >
+                          Zoek
+                        </button>
                       </div>
                     )}
 
@@ -1771,9 +1747,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                           terminalCloudWaiting ||
                           terminalWaitingCard ||
                           terminalProbing ||
-                          (!terminalConnected && (Boolean(terminalBusyCheck.busy) || Boolean(terminalNotFoundMsg) || terminalOfflineBlocked || terminalFeatureBlocked))
+                          (!terminalConnected && (Boolean(terminalBusyCheck.busy) || terminalFeatureBlocked))
                         }
-                        onClick={() => handleStartTerminalPayment(false)}
+                        onClick={() => handleStartTerminalPayment(true)}
                         className="flex-1 py-2 px-3 rounded-xl text-xs font-black bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 flex items-center justify-center gap-1.5 transition"
                       >
                         <Radio className="w-3.5 h-3.5" />

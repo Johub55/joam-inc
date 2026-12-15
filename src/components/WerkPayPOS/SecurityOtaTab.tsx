@@ -4,6 +4,9 @@ import {
   authorizedServerFetch,
   ensureAdminServerSession,
   fsSetDoc,
+  initHardwareTerminalInCloud,
+  isStaticDeploymentHost,
+  markStaticBackendUnavailable,
   setServerSessionToken,
 } from '../../services/firebase';
 import { showToast } from '../../services/appToast';
@@ -134,9 +137,15 @@ export const SecurityOtaTab: React.FC = () => {
   }, [ensureServerAuth]);
 
   const loadTerminals = useCallback(async () => {
+    if (isStaticDeploymentHost()) return;
     setLoadingTerminals(true);
     try {
       const resp = await authorizedFetchWithRetry('/api/terminal/list');
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.status === 404 || !ct.includes('application/json')) {
+        markStaticBackendUnavailable();
+        return;
+      }
       if (resp.ok) {
         const data = await resp.json().catch(() => null);
         if (Array.isArray(data?.terminals)) {
@@ -149,9 +158,15 @@ export const SecurityOtaTab: React.FC = () => {
   }, [authorizedFetchWithRetry]);
 
   const loadReleases = useCallback(async () => {
+    if (isStaticDeploymentHost()) return;
     setLoadingOta(true);
     try {
       const resp = await fetch('/api/ota/releases');
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.status === 404 || !ct.includes('application/json')) {
+        markStaticBackendUnavailable();
+        return;
+      }
       if (resp.ok) {
         const data = await resp.json().catch(() => null);
         if (Array.isArray(data?.releases)) {
@@ -190,12 +205,24 @@ export const SecurityOtaTab: React.FC = () => {
       showToast('Vul een geldig Terminal-ID in.', 'warning');
       return;
     }
+    if (isStaticDeploymentHost()) {
+      const res = await initHardwareTerminalInCloud(tid, newTerminalHw);
+      showToast(res.message, res.ok ? 'success' : 'error');
+      return;
+    }
     try {
       const resp = await authorizedFetchWithRetry('/api/terminal/pair', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ terminalId: tid, hwType: newTerminalHw }),
       });
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.status === 404 || !ct.includes('application/json')) {
+        markStaticBackendUnavailable();
+        const res = await initHardwareTerminalInCloud(tid, newTerminalHw);
+        showToast(res.message, res.ok ? 'success' : 'error');
+        return;
+      }
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.deviceToken) {
         showToast(data?.error || 'Koppelen van terminal mislukt.', 'error');

@@ -134,6 +134,7 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
   const [pairCodeInput, setPairCodeInput] = useState<string>('');
   const [pairError, setPairError] = useState<string>('');
   const [requestingCode, setRequestingCode] = useState<boolean>(false);
+  const [pinVerifiedCodes, setPinVerifiedCodes] = useState<Record<string, string>>({});
   const [pairedCodes, setPairedCodes] = useState<Record<string, string>>(() => {
     try {
       const raw = sessionStorage.getItem('wd_paired_monitor_codes');
@@ -213,6 +214,31 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
       setSpShowOrders(Boolean(sp.show_orders));
     }
   }, [selectedSession?.device_id]);
+
+  // Complete PIN + target acceptance pairing automatically as soon as target screen clicks Accepteren
+  useEffect(() => {
+    if (!isOpen || !selectedSession) return;
+    const req = selectedSession.pairing_request;
+    if (req?.rejected) {
+      setPairError('Het andere scherm heeft het koppelverzoek geweigerd.');
+      return;
+    }
+    if (
+      req?.accepted &&
+      selectedSession.pairing_code &&
+      pinVerifiedCodes[selectedSession.device_id] === selectedSession.pairing_code &&
+      pairedCodes[selectedSession.device_id] !== selectedSession.pairing_code
+    ) {
+      const next = { ...pairedCodes, [selectedSession.device_id]: selectedSession.pairing_code };
+      setPairedCodes(next);
+      try {
+        sessionStorage.setItem('wd_paired_monitor_codes', JSON.stringify(next));
+      } catch {}
+      setPairCodeInput('');
+      setPairError('');
+      showToast(`Monitor geaccepteerd & gekoppeld: ${selectedSession.device_label || selectedSession.user_name}!`, 'success');
+    }
+  }, [isOpen, selectedSession, pinVerifiedCodes, pairedCodes]);
 
   if (!isOpen) return null;
 
@@ -302,7 +328,9 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
     if (bypassPairing) return true;
     if (session.device_id === deviceId) return true;
     if (!session.pairing_code) return false;
-    return pairedCodes[session.device_id] === session.pairing_code;
+    if (pairedCodes[session.device_id] !== session.pairing_code) return false;
+    if (session.pairing_request?.rejected) return false;
+    return Boolean(session.pairing_request?.accepted);
   };
 
   const selectedPaired = isSessionPaired(selectedSession);
@@ -331,6 +359,16 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
       setPairError('Onjuiste koppelcode! Controleer de 6 cijfers die op de andere monitor verschijnen.');
       return;
     }
+    if (selectedSession.pairing_request?.rejected) {
+      setPairError('De gebruiker op het andere scherm heeft het koppelverzoek geweigerd.');
+      return;
+    }
+    setPinVerifiedCodes(prev => ({ ...prev, [selectedSession.device_id]: selectedSession.pairing_code! }));
+    if (!selectedSession.pairing_request?.accepted) {
+      setPairError('');
+      showToast('Code klopt! Wacht nu tot het andere scherm op "Accepteren" klikt.', 'info');
+      return;
+    }
     const next = { ...pairedCodes, [selectedSession.device_id]: selectedSession.pairing_code };
     setPairedCodes(next);
     try {
@@ -346,6 +384,11 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
     const next = { ...pairedCodes };
     delete next[selectedSession.device_id];
     setPairedCodes(next);
+    setPinVerifiedCodes(prev => {
+      const copy = { ...prev };
+      delete copy[selectedSession.device_id];
+      return copy;
+    });
     try {
       sessionStorage.setItem('wd_paired_monitor_codes', JSON.stringify(next));
     } catch {}
@@ -485,20 +528,191 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
       );
     }
 
+    const ls = session.live_summary || {};
+    const liveCartItems = Array.isArray(ls.cartItems) ? ls.cartItems : [];
+    const liveCartCount = Number(ls.cartCount || 0);
+    const liveCartTotal = Number(ls.cartTotal || 0);
+    const sessionBrand = ls.brand === 'werkpay' ? 'Werkdonalds' : ls.brand === 'koekploeg' ? 'De Koekploeg' : brandTitle;
+
+    if (session.app_mode === 'werkpay') {
+      return (
+        <div className="w-full h-full bg-slate-950 p-3 flex flex-col gap-2 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-cyan-500/30 pb-1.5">
+            <span className="text-xs font-black text-cyan-300 flex items-center gap-1.5">
+              <CreditCard className="w-4 h-4" />
+              <span>WerkPay Digitale Bank — Live</span>
+            </span>
+            <span className="text-[10px] font-mono text-slate-400 uppercase">{ls.werkpayScreen || 'wallet'}</span>
+          </div>
+          <div className="flex-1 grid grid-cols-12 gap-2 min-h-0">
+            <div className="col-span-6 rounded-xl bg-gradient-to-br from-cyan-950 to-slate-900 border border-cyan-500/40 p-2.5 flex flex-col justify-between">
+              <div className="text-[10px] font-bold text-cyan-300 uppercase">Ingelogde Rekening</div>
+              <div>
+                <div className="text-sm font-black text-white truncate">{ls.werkpayHolder || session.user_name}</div>
+                <div className="text-lg font-mono font-black text-emerald-300">
+                  {ls.werkpayBalance !== null && ls.werkpayBalance !== undefined
+                    ? ls.werkpayBalance >= 999999 ? '€ ∞' : `€ ${Number(ls.werkpayBalance).toFixed(2)}`
+                    : '—'}
+                </div>
+              </div>
+            </div>
+            <div className="col-span-6 rounded-xl bg-slate-900 border border-slate-800 p-2.5 flex flex-col justify-between">
+              <div className="text-[10px] font-bold text-slate-400 uppercase">Systeem Status</div>
+              <div className="space-y-1 text-[10px]">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Open orders:</span>
+                  <span className="font-mono font-bold text-amber-300">{prepOrders.length}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Klaar voor balie:</span>
+                  <span className="font-mono font-bold text-emerald-300">{readyOrders.length}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (session.app_mode === 'split') {
+      return (
+        <div className="w-full h-full bg-slate-950 p-3 grid grid-cols-2 gap-2 overflow-hidden">
+          <div className="rounded-xl bg-slate-900 border border-amber-500/40 p-2.5 flex flex-col justify-between">
+            <div className="text-[10px] font-black text-amber-300 uppercase">🍔 Live Kassa ({sessionBrand})</div>
+            <div className="space-y-1">
+              <div className="text-xs font-bold text-white">{liveCartCount} items in winkelmand</div>
+              <div className="text-base font-mono font-black text-amber-300">€ {liveCartTotal.toFixed(2)}</div>
+            </div>
+          </div>
+          <div className="rounded-xl bg-slate-900 border border-cyan-500/40 p-2.5 flex flex-col justify-between">
+            <div className="text-[10px] font-black text-cyan-300 uppercase">💳 WerkPay Bank</div>
+            <div className="space-y-1">
+              <div className="text-xs font-bold text-white truncate">{ls.werkpayHolder || 'Niet ingelogd'}</div>
+              <div className="text-base font-mono font-black text-emerald-300">
+                {ls.werkpayBalance !== null && ls.werkpayBalance !== undefined
+                  ? ls.werkpayBalance >= 999999 ? '€ ∞' : `€ ${Number(ls.werkpayBalance).toFixed(2)}`
+                  : '€ 0.00'}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (session.pos_screen === 'volgscherm') {
+      return (
+        <div className="w-full h-full bg-slate-950 p-3 flex flex-col gap-2 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-purple-500/30 pb-1.5">
+            <span className="text-xs font-black text-purple-300 flex items-center gap-1.5">
+              <Radio className="w-4 h-4" />
+              <span>OrderRadar Live Preview</span>
+            </span>
+            <span className="text-[10px] font-mono text-slate-400">{nowTime || '12:00:00'}</span>
+          </div>
+          <div className="flex-1 grid grid-cols-2 gap-2 min-h-0">
+            <div className="rounded-xl bg-slate-900 border border-amber-500/40 p-2 overflow-hidden">
+              <div className="text-[9px] font-black text-amber-300 uppercase mb-1">⏳ In Bereiding ({prepOrders.length})</div>
+              <div className="flex flex-wrap gap-1">
+                {prepOrders.slice(0, 6).map(o => (
+                  <span key={o.no} className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 font-mono text-[10px] font-black">#{o.no}</span>
+                ))}
+              </div>
+            </div>
+            <div className="rounded-xl bg-slate-900 border border-emerald-500/50 p-2 overflow-hidden">
+              <div className="text-[9px] font-black text-emerald-300 uppercase mb-1">✅ Afhalen ({readyOrders.length})</div>
+              <div className="flex flex-wrap gap-1">
+                {readyOrders.slice(0, 6).map(o => (
+                  <span key={o.no} className="px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-200 font-mono text-[10px] font-black">#{o.no}</span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (session.pos_screen === 'sumup_terminal' || session.pos_screen === 'loyalty_terminal') {
+      return (
+        <div className="w-full h-full bg-slate-950 p-3 flex flex-col gap-2 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-cyan-500/30 pb-1.5">
+            <span className="text-xs font-black text-cyan-300 flex items-center gap-1.5">
+              <CreditCard className="w-4 h-4" />
+              <span>{session.pos_screen === 'loyalty_terminal' ? 'WerkLoyalty Spaarpaal' : 'WerkPin Terminal'} — Live</span>
+            </span>
+            <span className="text-[10px] font-mono text-emerald-400">{session.user_name}</span>
+          </div>
+          <div className="flex-1 rounded-xl bg-slate-900 border border-slate-800 p-3 flex items-center justify-between">
+            <div>
+              <div className="text-[10px] text-slate-400 uppercase font-bold">Actief Bedrag / Winkelmand</div>
+              <div className="text-2xl font-mono font-black text-cyan-300">€ {liveCartTotal.toFixed(2)}</div>
+              <div className="text-[10px] text-slate-400 mt-0.5">{liveCartCount} geselecteerde items</div>
+            </div>
+            <div className="text-right space-y-1 text-[10px]">
+              <div className="px-2 py-1 rounded bg-amber-500/15 text-amber-300 font-bold">{prepOrders.length} in keuken</div>
+              <div className="px-2 py-1 rounded bg-emerald-500/15 text-emerald-300 font-bold">{readyOrders.length} klaar</div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // Default Kassa / Voorraad / Manager / Bonnen / Pickup Control live preview
     return (
-      <div className="w-full h-full bg-slate-950 p-4 flex flex-col items-center justify-center text-center gap-2">
-        <div className="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center text-cyan-300">
-          <Monitor className="w-6 h-6" />
+      <div className="w-full h-full bg-slate-950 p-3 flex flex-col gap-2 overflow-hidden">
+        <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+          <span className="text-xs font-black text-blue-300 flex items-center gap-1.5 truncate">
+            <Utensils className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{sessionBrand} · {session.pos_screen.toUpperCase()}</span>
+          </span>
+          <span className="text-[10px] font-mono text-slate-400 shrink-0">{session.user_name}</span>
         </div>
-        <div className="font-black text-sm text-white uppercase">
-          {session.device_label || session.user_name}
+
+        <div className="flex-1 grid grid-cols-12 gap-2 min-h-0">
+          <div className="col-span-7 rounded-xl bg-slate-900 border border-slate-800 p-2 flex flex-col min-h-0">
+            <div className="text-[9px] font-black text-slate-300 uppercase mb-1 flex justify-between">
+              <span>🛒 Live Winkelmand ({liveCartCount})</span>
+              <span className="text-amber-300 font-mono">€ {liveCartTotal.toFixed(2)}</span>
+            </div>
+            {liveCartItems.length === 0 ? (
+              <div className="flex-1 flex items-center justify-center text-[10px] text-slate-500">
+                Winkelmand leeg — wachtend op bestelling
+              </div>
+            ) : (
+              <div className="space-y-1 overflow-hidden">
+                {liveCartItems.slice(0, 4).map((it: any, i: number) => (
+                  <div key={i} className="flex justify-between text-[10px] border-b border-slate-800/70 pb-0.5">
+                    <span className="truncate text-slate-200">{it.qty}× {it.name}</span>
+                    <span className="font-mono text-cyan-300 shrink-0">€ {(Number(it.price || 0) * Number(it.qty || 1)).toFixed(2)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="col-span-5 rounded-xl bg-slate-900 border border-slate-800 p-2 flex flex-col justify-between min-h-0 text-[10px]">
+            <div className="text-[9px] font-black text-cyan-300 uppercase">📊 Live Status</div>
+            <div className="space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Bereiden:</span>
+                <span className="font-mono font-bold text-amber-300">{prepOrders.length}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Klaar:</span>
+                <span className="font-mono font-bold text-emerald-300">{readyOrders.length}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Menu-items:</span>
+                <span className="font-mono font-bold text-slate-200">{products.filter(p => p.inStock).length}</span>
+              </div>
+              {typeof ls.lowStockCount === 'number' && (
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Lage voorraad:</span>
+                  <span className={`font-mono font-bold ${ls.lowStockCount > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{ls.lowStockCount}</span>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-        <div className="px-3 py-1 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-mono text-cyan-300 uppercase">
-          {session.app_mode} / {session.pos_screen}
-        </div>
-        <p className="text-[10px] text-slate-400 max-w-xs">
-          Gebruik de knoppen hieronder om dit scherm naar Afhaalscherm TV te zetten of een Speciaal Beeld te tonen.
-        </p>
       </div>
     );
   };
@@ -734,6 +948,15 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                         </button>
                       </div>
 
+                      {selectedSession.pairing_code &&
+                        pinVerifiedCodes[selectedSession.device_id] === selectedSession.pairing_code &&
+                        !selectedSession.pairing_request?.accepted &&
+                        !selectedSession.pairing_request?.rejected && (
+                          <div className="text-xs font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 w-full animate-pulse">
+                            ✅ Code klopt! Wacht nu tot de andere monitor op &quot;Accepteren&quot; klikt...
+                          </div>
+                        )}
+
                       {pairError && (
                         <p className="text-xs font-bold text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 w-full">
                           {pairError}
@@ -742,7 +965,7 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                     </div>
 
                     <p className="text-[11px] text-slate-500">
-                      Tip: via het Ops Menu (Manager Beveiliging) heb je altijd directe toegang zonder koppelcode.
+                      Zowel de 6-cijferige code als een klik op &quot;Accepteren&quot; op het andere scherm is vereist (behalve wanneer je als medewerker bent ingelogd).
                     </p>
                   </div>
                 ) : (

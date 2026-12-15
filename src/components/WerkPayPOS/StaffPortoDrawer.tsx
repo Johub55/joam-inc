@@ -98,6 +98,53 @@ function playPortoTone(kind: 'tx_start' | 'tx_end' | 'rx_start') {
   } catch {}
 }
 
+// Minimal valid silent PCM WAV data URI (0.25s silence @ 8kHz 8-bit) so MediaSession receives earphone Play/Pause events
+const SILENT_MEDIA_WAV_URI =
+  'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+
+const MULAW_BIAS = 0x84;
+const MULAW_CLIP = 32635;
+
+function linearToMulawSample(sampleFloat: number): number {
+  let sample = Math.max(-1, Math.min(1, sampleFloat)) * 32767;
+  let sign = (sample >> 8) & 0x80;
+  if (sign !== 0) sample = -sample;
+  if (sample > MULAW_CLIP) sample = MULAW_CLIP;
+  sample = sample + MULAW_BIAS;
+  let exponent = 7;
+  for (let expMask = 0x4000; (sample & expMask) === 0 && exponent > 0; exponent--, expMask >>= 1) {}
+  const mantissa = (sample >> (exponent + 3)) & 0x0f;
+  return (~(sign | (exponent << 4) | mantissa)) & 0xff;
+}
+
+function mulawToLinearSample(uVal: number): number {
+  const c = (~uVal) & 0xff;
+  const sign = c & 0x80;
+  const exponent = (c >> 4) & 0x07;
+  const mantissa = c & 0x0f;
+  let sample = ((mantissa << 3) + MULAW_BIAS) << exponent;
+  sample -= MULAW_BIAS;
+  const signed = sign !== 0 ? -sample : sample;
+  return signed / 32768;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 function isTypingInEditable(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toUpperCase();
@@ -145,6 +192,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const channels = portoChannels.length > 0 ? portoChannels : DEFAULT_PORTO_CHANNELS;
 
   const [channel, setChannel] = useState<string>('porto:algemeen');
+  const currentChanMeta = channels.find(c => c.id === channel) || channels[0] || DEFAULT_PORTO_CHANNELS[0];
   const [connected, setConnected] = useState<boolean>(false);
   const [handsfreeOpenMic, setHandsfreeOpenMic] = useState<boolean>(false);
   const [pttHeld, setPttHeld] = useState<boolean>(false);
@@ -205,8 +253,19 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const broadcastChanRef = useRef<BroadcastChannel | null>(null);
   const analyserRafRef = useRef<number | null>(null);
   const audioAnalyserCtxRef = useRef<AudioContext | null>(null);
+  const txProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const txSamplesRef = useRef<number[]>([]);
+  const rxAudioCtxRef = useRef<AudioContext | null>(null);
+  const rxGainRef = useRef<GainNode | null>(null);
+  const rxNextPlayTimeRef = useRef<number>(0);
+  const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
+  const lastMediaToggleRef = useRef<number>(0);
 
   const isTransmitting = connected && (pttHeld || handsfreeOpenMic);
+  const isTransmittingRef = useRef<boolean>(false);
+  isTransmittingRef.current = isTransmitting;
+  const speakerMutedRef = useRef<boolean>(false);
+  speakerMutedRef.current = speakerMuted;
 
   const isChannelUnlocked = useCallback(
     (ch: PortoChannel): boolean => {
@@ -248,8 +307,34 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     [speakerMuted, selectedSinkId]
   );
 
+  const ensureRxAudioEngine = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!rxAudioCtxRef.current || rxAudioCtxRef.current.state === 'closed') {
+        const ctx = new AudioCtx();
+        const gain = ctx.createGain();
+        gain.gain.value = speakerMutedRef.current ? 0 : 1.15;
+        gain.connect(ctx.destination);
+        rxAudioCtxRef.current = ctx;
+        rxGainRef.current = gain;
+        rxNextPlayTimeRef.current = 0;
+      }
+      if (rxAudioCtxRef.current.state === 'suspended') {
+        rxAudioCtxRef.current.resume().catch(() => {});
+      }
+      if (rxGainRef.current) {
+        rxGainRef.current.gain.value = speakerMutedRef.current ? 0 : 1.15;
+      }
+      return rxAudioCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const unlockAllAudioPlayback = useCallback(() => {
     setAudioBlocked(false);
+    ensureRxAudioEngine();
     audioElsRef.current.forEach(el => {
       el.volume = 1;
       el.muted = speakerMuted;
@@ -260,7 +345,10 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     if (audioAnalyserCtxRef.current && audioAnalyserCtxRef.current.state === 'suspended') {
       audioAnalyserCtxRef.current.resume().catch(() => {});
     }
-  }, [speakerMuted]);
+    if (keepAliveAudioRef.current && connected) {
+      keepAliveAudioRef.current.play().catch(() => {});
+    }
+  }, [speakerMuted, connected, ensureRxAudioEngine]);
 
   // Enumerate microphones and earphones
   const refreshAudioDevices = useCallback(async () => {
@@ -283,6 +371,13 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     return () => md.removeEventListener('devicechange', refreshAudioDevices);
   }, [isStaff, refreshAudioDevices]);
 
+  // Sync rxGain volume whenever mute changes
+  useEffect(() => {
+    if (rxGainRef.current) {
+      rxGainRef.current.gain.value = speakerMuted ? 0 : 1.15;
+    }
+  }, [speakerMuted]);
+
   // Apply selected audio output (oortjes) and mute state to all active peer audio elements
   useEffect(() => {
     audioElsRef.current.forEach(el => {
@@ -301,7 +396,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
   const sendPortoSignal = useCallback(
     async (payload: {
-      type: 'PORTO_HELLO' | 'PORTO_OFFER' | 'PORTO_ANSWER' | 'PORTO_ICE' | 'PORTO_BYE';
+      type: 'PORTO_HELLO' | 'PORTO_OFFER' | 'PORTO_ANSWER' | 'PORTO_ICE' | 'PORTO_BYE' | 'PORTO_AUDIO';
       toId?: string;
       targetId?: string;
       text?: string;
@@ -321,7 +416,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         ts: Date.now()
       };
       if (payload.toId) msg.toId = payload.toId;
-      if (payload.text !== undefined) msg.text = String(payload.text).slice(0, 1800);
+      if (payload.text !== undefined) msg.text = String(payload.text).slice(0, 1950);
       if (payload.sdp) msg.sdp = payload.sdp;
       if (payload.candidate) msg.candidate = payload.candidate;
 
@@ -333,6 +428,11 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     },
     [currentPosUser, myPeerId, channel]
   );
+
+  const sendPortoSignalRef = useRef(sendPortoSignal);
+  sendPortoSignalRef.current = sendPortoSignal;
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
 
   const closePeerConnection = useCallback((peerId: string) => {
     const pc = pcsRef.current.get(peerId);
@@ -363,9 +463,18 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         cancelAnimationFrame(analyserRafRef.current);
         analyserRafRef.current = null;
       }
+      if (txProcessorRef.current) {
+        try { txProcessorRef.current.disconnect(); } catch {}
+        txProcessorRef.current.onaudioprocess = null;
+        txProcessorRef.current = null;
+      }
+      txSamplesRef.current = [];
       if (audioAnalyserCtxRef.current) {
         audioAnalyserCtxRef.current.close().catch(() => {});
         audioAnalyserCtxRef.current = null;
+      }
+      if (keepAliveAudioRef.current) {
+        try { keepAliveAudioRef.current.pause(); } catch {}
       }
       pcsRef.current.forEach((pc, pid) => {
         try {
@@ -393,9 +502,10 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     [connected, sendPortoSignal, channel]
   );
 
-  const startPorto = async (overrideMicId?: string) => {
+  const startPorto = async (overrideMicId?: string, autoStartHandsfree = false) => {
     setErrorMsg('');
     setAudioBlocked(false);
+    ensureRxAudioEngine();
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setErrorMsg('Microfoon niet ondersteund in deze browser.');
       return;
@@ -412,11 +522,17 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       };
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
       stream.getAudioTracks().forEach(t => {
-        t.enabled = false;
+        t.enabled = autoStartHandsfree;
       });
       localStreamRef.current = stream;
 
-      // Setup live mic VU analyser
+      // Unlock silent keepalive audio so Bluetooth/wired earphone Play/Pause button targets this app
+      if (keepAliveAudioRef.current) {
+        keepAliveAudioRef.current.volume = 0.01;
+        keepAliveAudioRef.current.play().catch(() => {});
+      }
+
+      // Setup live mic VU analyser + 8kHz G.711 mu-law voice chunk capture relay fallback
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
@@ -429,6 +545,71 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 64;
           src.connect(analyser);
+
+          // Live voice chunk encoder (guarantees speech arrives even across strict NAT/mobile/iframe WebRTC blocks)
+          const processor = ctx.createScriptProcessor(2048, 1, 1);
+          const muteGain = ctx.createGain();
+          muteGain.gain.value = 0;
+          src.connect(processor);
+          processor.connect(muteGain);
+          muteGain.connect(ctx.destination);
+          txProcessorRef.current = processor;
+          txSamplesRef.current = [];
+
+          const ratio = Math.max(1, ctx.sampleRate / 8000);
+          processor.onaudioprocess = (ev) => {
+            if (!isTransmittingRef.current) {
+              txSamplesRef.current = [];
+              return;
+            }
+            const input = ev.inputBuffer.getChannelData(0);
+            const buf = txSamplesRef.current;
+            for (let i = 0; i < input.length; i += ratio) {
+              buf.push(input[Math.floor(i)]);
+            }
+            if (buf.length >= 1200) {
+              const chunk = buf.splice(0, 1200);
+              let sumSq = 0;
+              for (let j = 0; j < chunk.length; j++) {
+                sumSq += chunk[j] * chunk[j];
+              }
+              const rms = Math.sqrt(sumSq / chunk.length);
+              if (rms > 0.004) {
+                const activeChan = channelRef.current;
+                const peersOnChannel = (Object.values(peersRef.current) as PortoPeer[]).filter(
+                  p => p.channel === activeChan
+                );
+                // Send via Firestore/Broadcast whenever any colleague on channel lacks connected WebRTC ICE
+                const anyPeerNeedsRelay = peersOnChannel.some(p => {
+                  const pc = pcsRef.current.get(p.id);
+                  return !pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed');
+                });
+                const mulaw = new Uint8Array(chunk.length);
+                for (let k = 0; k < chunk.length; k++) {
+                  mulaw[k] = linearToMulawSample(chunk[k]);
+                }
+                const b64 = uint8ToBase64(mulaw);
+                if (anyPeerNeedsRelay) {
+                  sendPortoSignalRef.current({
+                    type: 'PORTO_AUDIO',
+                    targetId: activeChan,
+                    text: b64
+                  }).catch(() => {});
+                } else {
+                  try {
+                    broadcastChanRef.current?.postMessage({
+                      type: 'PORTO_AUDIO',
+                      fromId: myPeerId,
+                      targetId: activeChan,
+                      text: b64,
+                      ts: Date.now()
+                    });
+                  } catch {}
+                }
+              }
+            }
+          };
+
           const data = new Uint8Array(analyser.frequencyBinCount);
           const tick = () => {
             analyser.getByteFrequencyData(data);
@@ -442,6 +623,9 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
       await refreshAudioDevices();
       setConnected(true);
+      if (autoStartHandsfree) {
+        setHandsfreeOpenMic(true);
+      }
       if (rogerBeepEnabled) playPortoTone('tx_start');
       showToast('Medewerker Porto verbonden voor live spraak!', 'success');
     } catch (err: any) {
@@ -500,6 +684,10 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         localStreamRef.current.getTracks().forEach(track => {
           pc.addTrack(track, localStreamRef.current!);
         });
+      } else {
+        try {
+          pc.addTransceiver('audio', { direction: 'sendrecv' });
+        } catch {}
       }
 
       pc.onicecandidate = event => {
@@ -617,6 +805,42 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       }
 
       if (!connected || sigChannel !== channel) return;
+
+      if (sigType === 'PORTO_AUDIO' && typeof data.text === 'string' && data.text.length > 0) {
+        if (speakerMutedRef.current) return;
+        const pc = pcsRef.current.get(fromId);
+        const hasLiveWebRtc = Boolean(
+          pc &&
+            (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') &&
+            remoteStreamsRef.current.has(fromId) &&
+            !audioBlocked
+        );
+        if (hasLiveWebRtc) return;
+        const ctx = ensureRxAudioEngine();
+        const gain = rxGainRef.current;
+        if (!ctx || !gain) return;
+        try {
+          const bytes = base64ToUint8(data.text);
+          if (bytes.length === 0) return;
+          const buf = ctx.createBuffer(1, bytes.length, 8000);
+          const chData = buf.getChannelData(0);
+          for (let i = 0; i < bytes.length; i++) {
+            chData[i] = mulawToLinearSample(bytes[i]);
+          }
+          const srcNode = ctx.createBufferSource();
+          srcNode.buffer = buf;
+          srcNode.connect(gain);
+          const now = ctx.currentTime;
+          let startAt = Math.max(now + 0.015, rxNextPlayTimeRef.current || 0);
+          if (startAt - now > 0.45) {
+            startAt = now + 0.02;
+          }
+          srcNode.start(startAt);
+          rxNextPlayTimeRef.current = startAt + buf.duration;
+        } catch {}
+        return;
+      }
+
       if (data.toId && data.toId !== myPeerId) return;
 
       if (sigType === 'PORTO_OFFER' && data.sdp) {
@@ -676,6 +900,9 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       'phone_signals',
       rows => {
         const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+        if (seenSignalsRef.current.size > 600) {
+          seenSignalsRef.current.clear();
+        }
         for (const row of sorted) {
           if (!String(row.type || '').startsWith('PORTO_')) continue;
           const key = String(row._docId || `${row.type}_${row.fromId}_${row.ts}`);
@@ -855,6 +1082,75 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     }
   };
 
+  // Earphone Play/Pause command toggle (MediaSession API + hardware media keys):
+  // 1e keer drukken = spraak starten (handsfree AAN), 2e keer drukken = spraak stoppen
+  const handleHeadsetPlayPauseToggle = useCallback(() => {
+    if (!isStaff) return;
+    const now = Date.now();
+    if (now - lastMediaToggleRef.current < 280) return;
+    lastMediaToggleRef.current = now;
+
+    if (!connected) {
+      startPorto(undefined, true);
+      return;
+    }
+
+    setPttHeld(false);
+    setHandsfreeOpenMic(prev => {
+      const next = !prev;
+      if (rogerBeepEnabled) playPortoTone(next ? 'tx_start' : 'tx_end');
+      showToast(next ? '🎧 Oortjes Play/Pause: Spraak AAN' : '🔇 Oortjes Play/Pause: Spraak UIT', 'info');
+      return next;
+    });
+  }, [isStaff, connected, rogerBeepEnabled]);
+
+  useEffect(() => {
+    if (!isStaff || typeof window === 'undefined') return;
+    const onMediaKey = (e: KeyboardEvent) => {
+      if (
+        e.key === 'MediaPlayPause' ||
+        e.key === 'MediaPlay' ||
+        e.key === 'MediaPause' ||
+        e.code === 'MediaPlayPause'
+      ) {
+        e.preventDefault();
+        handleHeadsetPlayPauseToggle();
+      }
+    };
+    window.addEventListener('keydown', onMediaKey);
+
+    const nav = navigator as any;
+    if (connected && nav.mediaSession) {
+      try {
+        if (typeof window !== 'undefined' && 'MediaMetadata' in window) {
+          nav.mediaSession.metadata = new (window as any).MediaMetadata({
+            title: 'Medewerker Porto',
+            artist: currentChanMeta.label,
+            album: 'WerkPay Kassa'
+          });
+        }
+        nav.mediaSession.playbackState = isTransmitting ? 'playing' : 'paused';
+        nav.mediaSession.setActionHandler('play', handleHeadsetPlayPauseToggle);
+        nav.mediaSession.setActionHandler('pause', handleHeadsetPlayPauseToggle);
+        nav.mediaSession.setActionHandler('stop', () => {
+          setPttHeld(false);
+          setHandsfreeOpenMic(false);
+        });
+      } catch {}
+    }
+
+    return () => {
+      window.removeEventListener('keydown', onMediaKey);
+      if (nav.mediaSession) {
+        try {
+          nav.mediaSession.setActionHandler('play', null);
+          nav.mediaSession.setActionHandler('pause', null);
+          nav.mediaSession.setActionHandler('stop', null);
+        } catch {}
+      }
+    };
+  }, [isStaff, connected, isTransmitting, currentChanMeta.label, handleHeadsetPlayPauseToggle]);
+
   // Global Spacebar Push-To-Talk shortcut while connected (ignored when typing in inputs/textareas/selects)
   useEffect(() => {
     if (!isStaff || !connected) return;
@@ -909,7 +1205,6 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     [peers, channel]
   );
   const activeSpeakers = channelPeers.filter(p => p.transmitting);
-  const currentChanMeta = channels.find(c => c.id === channel) || channels[0] || DEFAULT_PORTO_CHANNELS[0];
 
   // Inform Header of current Porto state
   useEffect(() => {
@@ -931,6 +1226,12 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         className="fixed -left-[9999px] -top-[9999px] w-px h-px opacity-0 pointer-events-none"
         aria-hidden="true"
       >
+        <audio
+          ref={keepAliveAudioRef}
+          src={SILENT_MEDIA_WAV_URI}
+          loop
+          playsInline
+        />
         {remoteStreamIds.map(pid => (
           <audio
             key={pid}
@@ -1482,6 +1783,10 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                       style={{ width: `${isTransmitting ? Math.max(8, micLevel) : 0}%` }}
                     />
                   </div>
+                </div>
+
+                <div className="text-[10px] text-slate-400 text-center">
+                  Tip: druk 1× op Play/Pause op je Bluetooth-oortjes (of Spatiebalk) om te starten en nog een keer om te stoppen.
                 </div>
 
                 {/* Handsfree toggle & Disconnect */}

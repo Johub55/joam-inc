@@ -433,7 +433,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'device_id', 'ip_address', 'user_name', 'user_agent', 'app_mode', 'pos_screen',
           'last_seen', 'device_label', 'viewport', 'tv_mode',
-          'pairing_code', 'pairing_request', 'remote_command', 'special_screen'
+          'pairing_code', 'pairing_request', 'remote_command', 'special_screen', 'live_summary'
         ])
         && isStrLen(data.device_id, 128)
         && isStrLen(data.user_name, 120)
@@ -448,7 +448,8 @@ service cloud.firestore {
         && (!('pairing_code' in data) || isStrLen(data.pairing_code, 16))
         && (!('pairing_request' in data) || data.pairing_request == null || data.pairing_request is map)
         && (!('remote_command' in data) || data.remote_command == null || data.remote_command is map)
-        && (!('special_screen' in data) || data.special_screen == null || data.special_screen is map);
+        && (!('special_screen' in data) || data.special_screen == null || data.special_screen is map)
+        && (!('live_summary' in data) || data.live_summary == null || data.live_summary is map);
     }
 
     function isValidWerkPayAccountRequest(data) {
@@ -578,6 +579,13 @@ service cloud.firestore {
             'bellActive', 'bellId', 'bellAt', 'bellReplyId', 'bellReplyLine1', 'bellReplyLine2', 'bellReplyDurationSec',
             'updatedAt', 'picoLastSeen', 'picoFw', 'picoIp', 'picoNfcReady'
           ])
+          ||
+          // Action 5: Terminal Initialization / Safe Reset to IDLE
+          (
+            incoming().status == 'IDLE'
+            && (!('amount' in incoming()) || incoming().amount == 0)
+            && (!('enteredPin' in incoming()) || incoming().enteredPin == '')
+          )
         );
       allow delete: if false;
     }

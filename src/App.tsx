@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
-import { ShieldAlert, Bluetooth, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { ShieldAlert, Bluetooth, X, AlertTriangle, CheckCircle2, Database, RefreshCw } from 'lucide-react';
 import { Header } from './components/Header';
 import { PosScreen } from './components/WerkPayPOS/PosScreen';
 import { ReceiptModal } from './components/WerkPayPOS/ReceiptModal';
@@ -57,6 +57,10 @@ const MainLayout: React.FC = () => {
     myLiveSession,
     myPairingCode,
     dismissMyPairingRequest,
+    acceptMyPairingRequest,
+    rejectMyPairingRequest,
+    firestoreQuotaBlocked,
+    retryCloudConnection,
     portoEmergencyAlert,
     clearPortoEmergencyAlert
   } = useApp();
@@ -80,7 +84,7 @@ const MainLayout: React.FC = () => {
   const [mobileOrderLookupMode, setMobileOrderLookupMode] = useState<boolean>(false);
   const [isSmallScreen, setIsSmallScreen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return window.innerWidth < 768;
+    return window.innerWidth < 520;
   });
 
   const hasStaffPerms = Boolean(
@@ -102,7 +106,7 @@ const MainLayout: React.FC = () => {
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
-    const mq = window.matchMedia('(max-width: 767px)');
+    const mq = window.matchMedia('(max-width: 519px)');
     const syncScreen = () => setIsSmallScreen(mq.matches);
     syncScreen();
     mq.addEventListener('change', syncScreen);
@@ -113,7 +117,7 @@ const MainLayout: React.FC = () => {
     };
   }, []);
 
-  // Phone variant (<768px): restrict to Login + Order Lookup, and WerkPin Terminal when logged in as staff
+  // Phone variant (<520px): restrict to Login + Order Lookup, and WerkPin Terminal when logged in as staff; 7-inch tablets (>=520px) get full POS!
   React.useEffect(() => {
     if (isEmbedMode) return;
     if (!isLoggedInStaff) {
@@ -204,6 +208,7 @@ const MainLayout: React.FC = () => {
   const activePairingRequest = React.useMemo(() => {
     const req = myLiveSession?.pairing_request;
     if (!req || !req.requested_at) return null;
+    if (req.accepted || req.rejected) return null;
     if (Date.now() - Number(req.requested_at) > 90000) return null;
     if (dismissedPairingTs === Number(req.requested_at)) return null;
     return req;
@@ -239,6 +244,42 @@ const MainLayout: React.FC = () => {
       setTimeout(() => ctx.close().catch(() => {}), 700);
     } catch {}
   }, [activeEmergencyAlert]);
+
+  if (firestoreQuotaBlocked) {
+    return (
+      <div className="fixed inset-0 bg-slate-950 flex items-center justify-center p-6 text-center z-[999999]">
+        <div className="max-w-md w-full bg-slate-900 border-2 border-amber-500/60 rounded-3xl p-8 space-y-6 shadow-2xl shadow-amber-950/40 animate-fadeIn">
+          <div className="w-20 h-20 bg-amber-500/15 border border-amber-500/40 rounded-full flex items-center justify-center mx-auto">
+            <Database className="w-10 h-10 text-amber-400" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-black text-amber-400 uppercase tracking-tight mb-2">
+              Cloud-limiet Bereikt
+            </h1>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Dit nieuwe apparaat heeft nog geen opgeslagen lokale sessiegegevens (cookies/cache) en het dagelijkse Firestore-databaselimiet is op dit moment bereikt.
+            </p>
+          </div>
+
+          <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 text-left text-xs text-slate-400 space-y-1.5">
+            <p className="font-bold text-slate-200">Waarom is dit scherm geblokkeerd?</p>
+            <p>
+              Zonder opgeslagen browsergegevens kan de app de actuele accounts, producten en bestellingen niet veilig laden zolang de clouddatabase op de limiet zit.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => retryCloudConnection()}
+            className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition shadow-lg"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Opnieuw Verbinding Maken</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (isBlocked) {
     return (
@@ -426,6 +467,7 @@ const MainLayout: React.FC = () => {
         <RemoteMonitorModal
           isOpen={showRemoteMonitors}
           onClose={() => setShowRemoteMonitors(false)}
+          bypassPairing={isLoggedInStaff}
         />
       )}
       {!isEmbedMode && isLoggedInStaff && (
@@ -436,7 +478,7 @@ const MainLayout: React.FC = () => {
         />
       )}
 
-      {/* Bluetooth-style Monitor Pairing Code Overlay */}
+      {/* Bluetooth-style Monitor Pairing Code + Explicit Accept/Reject Overlay */}
       {activePairingRequest && (
         <div className="fixed inset-0 z-[220] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-slate-900 border-2 border-cyan-400 rounded-3xl p-6 sm:p-8 shadow-2xl text-center space-y-5 animate-fadeIn">
@@ -451,12 +493,37 @@ const MainLayout: React.FC = () => {
                 Bluetooth-koppelcode
               </h2>
               <p className="text-xs text-slate-400">
-                <strong className="text-slate-200">{activePairingRequest.from_name}</strong> wil dit scherm op afstand bekijken of beheren. Voer deze code in op het andere apparaat:
+                <strong className="text-slate-200">{activePairingRequest.from_name}</strong> wil dit scherm op afstand bekijken of beheren. Klik op <strong className="text-emerald-300">Accepteren</strong> en bevestig deze code op het andere apparaat:
               </p>
             </div>
 
             <div className="py-5 px-4 rounded-2xl bg-slate-950 border-2 border-cyan-500/40 font-mono text-4xl sm:text-5xl font-black tracking-[0.22em] text-cyan-300 select-text">
               {myPairingCode.slice(0, 3)} {myPairingCode.slice(3)}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  setDismissedPairingTs(Number(activePairingRequest.requested_at));
+                  await rejectMyPairingRequest();
+                }}
+                className="py-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/50 text-rose-200 font-black text-xs flex items-center justify-center gap-1.5 transition"
+              >
+                <X className="w-4 h-4" />
+                <span>Weigeren</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setDismissedPairingTs(Number(activePairingRequest.requested_at));
+                  await acceptMyPairingRequest();
+                }}
+                className="py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg transition"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Accepteren</span>
+              </button>
             </div>
 
             <button
@@ -465,10 +532,9 @@ const MainLayout: React.FC = () => {
                 setDismissedPairingTs(Number(activePairingRequest.requested_at));
                 dismissMyPairingRequest();
               }}
-              className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-black text-xs flex items-center justify-center gap-2 transition"
+              className="w-full py-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 text-slate-400 font-bold text-[11px] transition"
             >
-              <X className="w-4 h-4" />
-              <span>Sluiten</span>
+              Annuleren / Sluiten
             </button>
           </div>
         </div>

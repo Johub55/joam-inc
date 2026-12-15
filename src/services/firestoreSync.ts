@@ -681,6 +681,7 @@ export async function savePosSessionToFirestore(session: {
   viewport?: string;
   tv_mode?: boolean;
   pairing_code?: string;
+  live_summary?: Record<string, any> | null;
 }): Promise<void> {
   const payload: Record<string, any> = {
     device_id: clampStr(session.device_id, 128),
@@ -694,6 +695,9 @@ export async function savePosSessionToFirestore(session: {
   if (session.viewport) payload.viewport = clampStr(session.viewport, 32);
   if (typeof session.tv_mode === 'boolean') payload.tv_mode = session.tv_mode;
   if (session.pairing_code) payload.pairing_code = clampStr(session.pairing_code, 16);
+  if (session.live_summary !== undefined) {
+    payload.live_summary = session.live_summary ? sanitizeForFirestore(session.live_summary) : null;
+  }
   await fsSetDoc('pos_sessions', sessionDocId(session.device_id), payload, { merge: true });
 }
 

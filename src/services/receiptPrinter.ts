@@ -7,6 +7,7 @@ import type {
   ReceiptStyleType,
 } from '../types';
 import { sanitizeBarcodeText } from './barcode';
+import { isStaticDeploymentHost, markStaticBackendUnavailable } from './firebase';
 
 export type ReceiptSizeId = '44mm' | '58mm' | '76mm' | '80mm' | 'a4';
 
@@ -1145,6 +1146,8 @@ class ReceiptPrinterManager {
   private isConnecting: boolean = false;
   private listeners: Set<(info: ThermalPrinterConnectionInfo) => void> = new Set();
   private serialListenersAttached: boolean = false;
+  private usbListenersAttached: boolean = false;
+  private writeQueue: Promise<void> = Promise.resolve();
   private lastSerialConfig: {
     baudRate: number;
     dataBits: 7 | 8;
@@ -1241,6 +1244,29 @@ class ReceiptPrinterManager {
 
     if (autoReconnect && !this.transport) {
       this.autoConnectKnownSerial(this.lastSerialConfig).catch(() => {});
+    }
+
+    if (typeof navigator !== 'undefined' && 'usb' in navigator) {
+      const usb = (navigator as any).usb;
+      if (usb && !this.usbListenersAttached) {
+        this.usbListenersAttached = true;
+        try {
+          usb.addEventListener('connect', async () => {
+            if (!this.transport) {
+              await this.autoConnectKnownUsb().catch(() => {});
+            }
+          });
+          usb.addEventListener('disconnect', (ev: any) => {
+            const discDev = ev?.device;
+            if (this.transport === 'usb' && (!discDev || discDev === this.usbDevice)) {
+              this.usbDevice = null;
+              this.transport = null;
+              this.deviceName = '';
+              this.emitChange();
+            }
+          });
+        } catch {}
+      }
     }
   }
 
@@ -1361,6 +1387,65 @@ class ReceiptPrinterManager {
     }
   }
 
+  private async openUsbDeviceHandle(device: any): Promise<ThermalPrinterConnectionInfo> {
+    if (!device.opened) {
+      await device.open();
+    }
+    if (!device.configuration) {
+      await device.selectConfiguration(1);
+    }
+
+    let chosenInterface = 0;
+    let chosenEndpointOut = 1;
+    let found = false;
+
+    const interfaces = device.configuration?.interfaces || [];
+    for (const iface of interfaces) {
+      for (const alt of iface.alternates || []) {
+        const outEp = (alt.endpoints || []).find((ep: any) => ep.direction === 'out');
+        if (outEp) {
+          chosenInterface = iface.interfaceNumber;
+          chosenEndpointOut = outEp.endpointNumber;
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+
+    await device.claimInterface(chosenInterface);
+    this.usbDevice = device;
+    this.usbInterfaceNumber = chosenInterface;
+    this.usbEndpointOut = chosenEndpointOut;
+    this.transport = 'usb';
+    this.deviceName = device.productName || 'USB Thermische Printer';
+    this.emitChange();
+    return this.getConnectionInfo();
+  }
+
+  public async autoConnectKnownUsb(): Promise<ThermalPrinterConnectionInfo | null> {
+    if (typeof navigator === 'undefined' || !('usb' in navigator)) return null;
+    if (this.transport === 'usb' && this.usbDevice?.opened) {
+      return this.getConnectionInfo();
+    }
+    if (this.transport === 'network') return null;
+    if (this.isConnecting) return null;
+
+    const usb = (navigator as any).usb;
+    if (!usb || typeof usb.getDevices !== 'function') return null;
+
+    this.isConnecting = true;
+    try {
+      const devices = await usb.getDevices();
+      if (!Array.isArray(devices) || devices.length === 0) return null;
+      return await this.openUsbDeviceHandle(devices[0]);
+    } catch {
+      return null;
+    } finally {
+      this.isConnecting = false;
+    }
+  }
+
   private async probeNetworkInternal(
     host: string,
     port: number,
@@ -1403,36 +1488,40 @@ class ReceiptPrinterManager {
       this.networkBridgeOnline = false;
     }
 
-    // Fallback: backend TCP probe (works whenever web app server runs inside same LAN)
-    try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 2600) : null;
-      const res = await fetch('/api/printer/tcp-probe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host, port }),
-        signal: controller?.signal,
-      });
-      if (timer) clearTimeout(timer);
-      const ct = res.headers.get('content-type') || '';
-      if (ct.includes('application/json')) {
-        const json = await res.json();
-        if (json?.ok) {
-          return { ok: true, via: 'server' };
+    // Fallback: backend TCP probe (only when server backend exists, never on static GitHub Pages)
+    if (!isStaticDeploymentHost()) {
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 2600) : null;
+        const res = await fetch('/api/printer/tcp-probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host, port }),
+          signal: controller?.signal,
+        });
+        if (timer) clearTimeout(timer);
+        const ct = res.headers.get('content-type') || '';
+        if (res.status === 404 || !ct.includes('application/json')) {
+          markStaticBackendUnavailable();
+        } else {
+          const json = await res.json();
+          if (json?.ok) {
+            return { ok: true, via: 'server' };
+          }
+          if (bridgeTcpError) {
+            return { ok: false, error: `Printer ${host}:${port} onbereikbaar via bridge (${bridgeTcpError}).` };
+          }
+          if (!bridgeWasReachable) {
+            return {
+              ok: false,
+              error: `Cloud-server kan ${host}:${port} niet direct bereiken in je privé-netwerk. Start de Lokale Bridge op je Ubuntu-laptop (127.0.0.1:9109).`,
+            };
+          }
+          return { ok: false, error: String(json?.error || `Kan ${host}:${port} niet bereiken.`) };
         }
-        if (bridgeTcpError) {
-          return { ok: false, error: `Printer ${host}:${port} onbereikbaar via bridge (${bridgeTcpError}).` };
-        }
-        if (!bridgeWasReachable) {
-          return {
-            ok: false,
-            error: `Cloud-server kan ${host}:${port} niet direct bereiken in je privé-netwerk. Start de Lokale Bridge op je Ubuntu-laptop (127.0.0.1:9109).`,
-          };
-        }
-        return { ok: false, error: String(json?.error || `Kan ${host}:${port} niet bereiken.`) };
+      } catch {
+        // Static build without backend API
       }
-    } catch {
-      // Static build without backend API
     }
 
     if (bridgeTcpError) {
@@ -1575,37 +1664,7 @@ class ReceiptPrinterManager {
     await this.disconnect();
 
     const device = await usb.requestDevice({ filters: [] });
-    await device.open();
-    if (!device.configuration) {
-      await device.selectConfiguration(1);
-    }
-
-    let chosenInterface = 0;
-    let chosenEndpointOut = 1;
-    let found = false;
-
-    const interfaces = device.configuration?.interfaces || [];
-    for (const iface of interfaces) {
-      for (const alt of iface.alternates || []) {
-        const outEp = (alt.endpoints || []).find((ep: any) => ep.direction === 'out');
-        if (outEp) {
-          chosenInterface = iface.interfaceNumber;
-          chosenEndpointOut = outEp.endpointNumber;
-          found = true;
-          break;
-        }
-      }
-      if (found) break;
-    }
-
-    await device.claimInterface(chosenInterface);
-    this.usbDevice = device;
-    this.usbInterfaceNumber = chosenInterface;
-    this.usbEndpointOut = chosenEndpointOut;
-    this.transport = 'usb';
-    this.deviceName = device.productName || 'USB Thermische Printer';
-    this.emitChange();
-    return this.getConnectionInfo();
+    return await this.openUsbDeviceHandle(device);
   }
 
   public async connectBle(): Promise<ThermalPrinterConnectionInfo> {
@@ -1653,7 +1712,67 @@ class ReceiptPrinterManager {
     return this.getConnectionInfo();
   }
 
-  public async writeRaw(bytes: Uint8Array): Promise<void> {
+  private enqueuePrint<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(task, task);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async writeSerialChunked(bytes: Uint8Array): Promise<void> {
+    if (!this.serialPort?.writable) {
+      throw new Error('Seriële poort is niet schrijfbaar.');
+    }
+    const writer = this.serialPort.writable.getWriter();
+    const chunkSize = 256;
+    try {
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const chunk = bytes.slice(i, i + chunkSize);
+        if (writer.ready) {
+          await writer.ready.catch(() => {});
+        }
+        await writer.write(chunk);
+        if (i + chunkSize < bytes.length) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+      }
+    } finally {
+      try {
+        writer.releaseLock();
+      } catch {}
+    }
+  }
+
+  private async writeUsbChunked(bytes: Uint8Array): Promise<void> {
+    if (!this.usbDevice) {
+      throw new Error('USB printer is niet verbonden.');
+    }
+    if (!this.usbDevice.opened) {
+      await this.openUsbDeviceHandle(this.usbDevice);
+    }
+    const chunkSize = 512;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const chunk = bytes.slice(i, i + chunkSize);
+      const res = await this.usbDevice.transferOut(this.usbEndpointOut, chunk);
+      if (res && res.status && res.status !== 'ok') {
+        throw new Error(`USB transfer mislukt (${res.status}).`);
+      }
+      if (i + chunkSize < bytes.length) {
+        await new Promise((r) => setTimeout(r, 8));
+      }
+    }
+  }
+
+  private async writeRawOnce(bytes: Uint8Array): Promise<void> {
+    if (!this.transport) {
+      await this.autoConnectKnownSerial(this.lastSerialConfig).catch(() => null);
+      if (!this.transport) {
+        await this.autoConnectKnownUsb().catch(() => null);
+      }
+    }
+
     if (!this.transport) {
       throw new Error('Geen bonprinter verbonden. Koppel eerst via Netwerk IP, USB-Serieel, WebUSB of Bluetooth.');
     }
@@ -1680,19 +1799,43 @@ class ReceiptPrinterManager {
       return;
     }
 
-    if (this.transport === 'serial' && this.serialPort?.writable) {
-      const writer = this.serialPort.writable.getWriter();
+    if (this.transport === 'serial') {
       try {
-        await writer.write(bytes);
-      } finally {
-        writer.releaseLock();
+        await this.writeSerialChunked(bytes);
+        return;
+      } catch {
+        // Automatisch 1x herstellen als de USB-seriële poort kort wegviel
+        try {
+          await this.serialPort?.close?.();
+        } catch {}
+        this.serialPort = null;
+        this.transport = null;
+        const reconnected = await this.autoConnectKnownSerial(this.lastSerialConfig);
+        if (reconnected) {
+          await this.writeSerialChunked(bytes);
+          return;
+        }
+        throw new Error('Seriële bonprinter verbinding verbroken. Controleer kabel en verbind opnieuw.');
       }
-      return;
     }
 
-    if (this.transport === 'usb' && this.usbDevice) {
-      await this.usbDevice.transferOut(this.usbEndpointOut, bytes);
-      return;
+    if (this.transport === 'usb') {
+      try {
+        await this.writeUsbChunked(bytes);
+        return;
+      } catch {
+        try {
+          await this.usbDevice?.close?.();
+        } catch {}
+        this.usbDevice = null;
+        this.transport = null;
+        const reconnected = await this.autoConnectKnownUsb();
+        if (reconnected) {
+          await this.writeUsbChunked(bytes);
+          return;
+        }
+        throw new Error('USB bonprinter verbinding verbroken. Controleer kabel en verbind opnieuw.');
+      }
     }
 
     if (this.transport === 'ble' && this.bleCharacteristic) {
@@ -1710,6 +1853,10 @@ class ReceiptPrinterManager {
     }
 
     throw new Error('Printerverbinding is verbroken. Maak opnieuw verbinding.');
+  }
+
+  public writeRaw(bytes: Uint8Array): Promise<void> {
+    return this.enqueuePrint(() => this.writeRawOnce(bytes));
   }
 
   public async printOrder(

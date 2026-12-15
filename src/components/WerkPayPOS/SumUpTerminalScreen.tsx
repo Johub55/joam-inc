@@ -1288,18 +1288,18 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             key={prod.id}
                             type="button"
                             onClick={() => handleQuickAddProduct(prod.name, unitPrice, prod.emoji)}
-                            className="p-2 min-h-[46px] rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left flex items-center justify-between gap-1.5 transition active:scale-95"
+                            className="p-1.5 min-h-[38px] rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-left flex items-center justify-between gap-1 transition active:scale-95"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <img
                                 src={photo.src}
                                 alt={prod.name}
                                 referrerPolicy="no-referrer"
-                                className={`w-8 h-8 rounded-lg ${photo.imgClassName} shrink-0 bg-slate-950`}
+                                className={`w-6 h-6 rounded-md ${photo.imgClassName} shrink-0 bg-slate-950`}
                               />
                               <span className="text-[11px] font-bold text-slate-200 truncate">{prod.name}</span>
                             </div>
-                            <span className="text-[11px] font-mono font-black tabular-nums text-cyan-300 shrink-0">
+                            <span className="text-[10px] font-mono font-black tabular-nums text-cyan-300 shrink-0">
                               {euro(unitPrice)}
                             </span>
                           </button>

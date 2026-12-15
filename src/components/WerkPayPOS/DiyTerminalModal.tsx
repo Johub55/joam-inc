@@ -30,6 +30,8 @@ import {
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalKeyAction,
   HardwareTerminalState,
+  initHardwareTerminalInCloud,
+  isStaticDeploymentHost,
   replyToHardwareTerminalBell,
   saveHardwareTerminalConfig,
   setHardwareTerminalIdle,
@@ -91,11 +93,8 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
   const [liveTerminalState, setLiveTerminalState] = useState<HardwareTerminalState | null>(null);
 
   // Flash-Once Pairing & 4-slot Wi-Fi/Hotspot generator state
-  const [secretsConnectionMode, setSecretsConnectionMode] = useState<'github_firestore' | 'server_relay'>(() =>
-    typeof window !== 'undefined' && window.location.hostname.toLowerCase().includes('github.io')
-      ? 'github_firestore'
-      : 'server_relay'
-  );
+  // Standaard op Direct Firestore ('github_firestore'): werkt altijd zonder extra server-token
+  const [secretsConnectionMode, setSecretsConnectionMode] = useState<'github_firestore' | 'server_relay'>('github_firestore');
   const [pairedDeviceToken, setPairedDeviceToken] = useState<string>('');
   const [pairingBusy, setPairingBusy] = useState<boolean>(false);
   const [usbConfigBusy, setUsbConfigBusy] = useState<boolean>(false);
@@ -413,6 +412,22 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     const hwType = selectedBoard === 'esp32_cyd' ? 'v2_esp32_cyd' : 'v1_picow';
     setPairingBusy(true);
     try {
+      // In Direct Cloud (GitHub Pages / standaard) modus of op statische hosting direct in Firestore klaarzetten
+      if (isGithubFirestoreMode || isStaticDeploymentHost()) {
+        if (isStaticDeploymentHost() && !isGithubFirestoreMode) {
+          setSecretsConnectionMode('github_firestore');
+        }
+        const cloudInit = await initHardwareTerminalInCloud(tid, hwType);
+        if (cloudInit.ok) {
+          setActiveTerminalId(cloudInit.terminalId);
+          setShowServerAuthPrompt(false);
+          showToast(`${cloudInit.message} Upload of stuur nu je secrets via USB.`, 'success');
+        } else {
+          showToast(cloudInit.message, 'error');
+        }
+        return;
+      }
+
       const authRes = await ensureAdminServerSession({
         username: currentPosUser?.username,
         isAdmin: isPosAdmin,
@@ -421,7 +436,14 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
       });
       if (!authRes.ok) {
         if (authRes.notSupported) {
-          showToast(authRes.error || 'Geen WerkPay-server bereikbaar op dit adres.', 'error');
+          setSecretsConnectionMode('github_firestore');
+          const cloudInit = await initHardwareTerminalInCloud(tid, hwType);
+          showToast(
+            cloudInit.ok
+              ? 'Geen losse server nodig — overgeschakeld naar Direct Cloud en terminal klaargezet!'
+              : cloudInit.message,
+            cloudInit.ok ? 'success' : 'error'
+          );
           return;
         }
         if (authRes.requiresAuth) {
@@ -429,7 +451,7 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
           if (overrideSecret) {
             showToast(authRes.error || 'Ongeldige gegevens. Controleer je wachtwoord of pincode.', 'error');
           } else {
-            showToast('Bevestig eenmalig je Joas-wachtwoord of Google-login om het device token aan te maken.', 'info');
+            showToast('Bevestig eenmalig je Joas-wachtwoord of schakel over naar Direct Cloud modus.', 'info');
           }
           return;
         }
@@ -1636,7 +1658,13 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
                         className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-black bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 transition shadow"
                       >
                         <RefreshCw className={`w-3 h-3 ${pairingBusy ? 'animate-spin' : ''}`} />
-                        <span>{pairedDeviceToken ? 'Nieuwe Device Token' : 'Koppel Terminal & Genereer Token'}</span>
+                        <span>
+                          {isGithubFirestoreMode
+                            ? 'Koppel & Reset in Cloud'
+                            : pairedDeviceToken
+                            ? 'Nieuwe Device Token'
+                            : 'Koppel Terminal & Genereer Token'}
+                        </span>
                       </button>
                       <button
                         type="button"

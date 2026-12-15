@@ -56,75 +56,65 @@ const ProductGridCard: React.FC<{
   return (
     <div
       onClick={() => onSelect(prod)}
-      className={`group relative bg-slate-900 border rounded-2xl overflow-hidden flex flex-col justify-between cursor-pointer transition-all duration-200 hover:-translate-y-1 hover:shadow-lg ${
+      className={`group relative bg-slate-900 border rounded-xl p-2 sm:p-2.5 flex flex-col justify-between gap-1.5 cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:shadow-lg ${
         prod.inStock 
           ? 'border-slate-800 hover:border-blue-500/80 hover:shadow-blue-500/10' 
           : 'border-slate-800/40 opacity-50 grayscale cursor-not-allowed'
       }`}
     >
-      {/* Product Photo Header */}
-      <div className="relative w-full aspect-[4/3] bg-slate-950 overflow-hidden shrink-0">
-        <img
-          src={photo.src}
-          alt={prod.name}
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          className={`w-full h-full ${photo.imgClassName} group-hover:scale-105 transition duration-300`}
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-900 via-slate-900/20 to-black/40 pointer-events-none" />
+      {/* Compact Header Row with Small Product Icon */}
+      <div className="flex items-start gap-2">
+        <div className="relative w-10 h-10 sm:w-11 sm:h-11 rounded-lg bg-slate-950 border border-slate-800 overflow-hidden shrink-0">
+          <img
+            src={photo.src}
+            alt={prod.name}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            className={`w-full h-full ${photo.imgClassName} group-hover:scale-105 transition duration-200`}
+          />
+        </div>
 
-        {/* Badges overlaid cleanly */}
-        <div className="absolute top-2 left-2 right-2 flex justify-between items-start gap-1 pointer-events-none">
-          <div className="flex items-center gap-1 flex-wrap">
-            <span className="bg-slate-950/85 text-slate-300 border border-slate-700/80 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md backdrop-blur-sm">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1 flex-wrap mb-0.5">
+            <span className="bg-slate-950 text-slate-400 border border-slate-800 text-[9px] font-mono font-bold px-1 py-0.2 rounded">
               #{prod.id}
             </span>
             {prod.onSale && (
-              <span className="flex items-center gap-0.5 bg-blue-600/95 text-white text-[10px] font-black px-1.5 py-0.5 rounded-md shadow">
-                <Flame className="w-3 h-3 fill-white" /> ACTIE
+              <span className="flex items-center gap-0.5 bg-blue-600/95 text-white text-[9px] font-black px-1 py-0.2 rounded">
+                <Flame className="w-2.5 h-2.5 fill-white" /> ACTIE
               </span>
             )}
             {prod.options && prod.options.length > 0 && (
-              <span className="bg-cyan-500/85 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-md shadow">
+              <span className="bg-cyan-500/85 text-slate-950 text-[9px] font-black px-1 py-0.2 rounded">
                 Keuze
               </span>
             )}
-            {showBrandBadge && (
-              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-md shadow ${
-                isKpItem ? 'bg-amber-400 text-slate-950' : 'bg-blue-600 text-white'
-              }`}>
-                {isKpItem ? '🧇 Koekploeg' : '🍔 Werkdonalds'}
+            {!prod.inStock && (
+              <span className="bg-rose-600 text-white text-[9px] font-black px-1 py-0.2 rounded">
+                UIT
               </span>
             )}
           </div>
-          {!prod.inStock && (
-            <span className="bg-rose-600 text-white text-[10px] font-black px-2 py-0.5 rounded-md ml-auto">
-              UITVERKOCHT
-            </span>
-          )}
+          <h3 className="font-bold text-xs sm:text-[13px] text-slate-100 line-clamp-2 leading-tight">
+            {prod.name}
+          </h3>
         </div>
       </div>
 
-      {/* Product Info Footer */}
-      <div className="p-3 flex flex-col flex-1 justify-between">
-        <h3 className="font-bold text-sm text-slate-100 line-clamp-2 leading-snug">
-          {prod.name}
-        </h3>
-
-        <div className="mt-2 pt-2 border-t border-slate-800/60 flex items-baseline justify-between gap-2">
-          <span className="text-[11px] text-slate-500 font-medium truncate">
-            {prod.cat}
-          </span>
-          <div className="flex items-baseline gap-1.5 shrink-0">
-            {prod.onSale && prod.salePrice > 0 && (
-              <span className="text-xs text-slate-500 line-through">
-                {euro(prod.price)}
-              </span>
-            )}
-            <span className="font-black text-sm text-blue-400">
-              {euro(currentPrice)}
+      {/* Compact Footer */}
+      <div className="pt-1.5 border-t border-slate-800/60 flex items-baseline justify-between gap-1.5">
+        <span className="text-[10px] text-slate-500 font-medium truncate">
+          {showBrandBadge ? (isKpItem ? '🧇 Koekploeg' : '🍔 Werkdonalds') : prod.cat}
+        </span>
+        <div className="flex items-baseline gap-1 shrink-0">
+          {prod.onSale && prod.salePrice > 0 && (
+            <span className="text-[10px] text-slate-500 line-through">
+              {euro(prod.price)}
             </span>
-          </div>
+          )}
+          <span className="font-black text-xs sm:text-sm text-blue-400 tabular-nums">
+            {euro(currentPrice)}
+          </span>
         </div>
       </div>
     </div>
@@ -811,10 +801,10 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row my-2 sm:my-3 mx-2 sm:mx-4 rounded-2xl border border-slate-800/80 shadow-2xl bg-slate-950 overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col md:flex-row my-1.5 sm:my-2.5 mx-1.5 sm:mx-3 rounded-2xl border border-slate-800/80 shadow-2xl bg-slate-950 overflow-hidden">
       
       {/* Main Container */}
-      <div className="relative flex-1 min-h-0 flex flex-col min-w-0 border-r border-slate-800 overflow-hidden">
+      <div className="relative flex-1 min-h-0 flex flex-col min-w-0 md:border-r border-slate-800 overflow-hidden">
         
         {/* Full-screen Overlay if Order Stop is active AND blockPickup is true AND no managerBypass */}
         {orderStopActive && orderStopConfig?.blockPickup && !managerBypass && (
@@ -907,15 +897,15 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         )}
 
         {/* Search & Actions Toolbar */}
-        <div className="p-4 border-b border-slate-800/80 bg-slate-900/60 flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
+        <div className="p-2.5 sm:p-3.5 border-b border-slate-800/80 bg-slate-900/60 flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex-1 min-w-[170px] max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               placeholder={!customBranding.realRestaurantMode ? "Zoek in Werkdonalds & Koekploeg (#ID, naam)..." : "Zoek op #ID of gerecht..."}
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-4 py-1.5 sm:py-2 text-xs sm:text-sm text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
             />
             {searchQuery && (
               <button 
@@ -927,21 +917,21 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center flex-wrap gap-1.5 sm:gap-2">
             <button
               onClick={() => setShowGiftCardModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500 text-purple-300 hover:text-white border border-purple-500/30 transition shadow-sm"
+              className="flex items-center gap-1 px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-purple-500/20 hover:bg-purple-500 text-purple-300 hover:text-white border border-purple-500/30 transition shadow-sm"
               title="Cadeaukaart"
             >
-              <Gift className="w-4 h-4 text-purple-400" />
+              <Gift className="w-3.5 h-3.5 text-purple-400" />
               <span>Cadeaukaart</span>
             </button>
 
             <button
               onClick={() => setShowCustomItemModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+              className="flex items-center gap-1 px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
             >
-              <Plus className="w-4 h-4 text-amber-400" />
+              <Plus className="w-3.5 h-3.5 text-amber-400" />
               <span>Vrij bedrag</span>
             </button>
 
@@ -951,38 +941,38 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
                   resetProductsToDefault();
                 }}
                 title="Menu herladen"
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                className={`flex items-center gap-1 px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold border transition ${
                   isKoekploeg 
                     ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-amber-500/30' 
                     : 'bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border-blue-500/30'
                 }`}
               >
-                <RefreshCw className="w-4 h-4" />
+                <RefreshCw className="w-3.5 h-3.5" />
                 <span>Herladen ({displayProducts.length})</span>
               </button>
             )}
 
             <button
               onClick={handleSurpriseMe}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black shadow-md transition ${
+              className={`flex items-center gap-1 px-2.5 py-1.5 sm:py-2 rounded-xl text-xs font-black shadow-md transition ${
                 isKoekploeg 
                   ? 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-600 text-slate-950 hover:from-amber-400 shadow-amber-500/25' 
                   : 'bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-400 text-white shadow-blue-500/20'
               }`}
             >
-              <Sparkles className="w-4 h-4" />
+              <Sparkles className="w-3.5 h-3.5" />
               <span>Verras me</span>
             </button>
           </div>
         </div>
 
         {/* Category Pills Bar */}
-        <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/30 flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <div className="px-2.5 sm:px-4 py-2 border-b border-slate-800 bg-slate-900/30 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
           {categories.map(cat => (
             <button
               key={cat}
               onClick={() => setSelectedCat(cat)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
+              className={`px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
                 selectedCat === cat
                   ? isKoekploeg 
                     ? 'bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/30' 
@@ -996,7 +986,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         </div>
 
         {/* Products Grid */}
-        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll p-4">
+        <div className="flex-1 min-h-0 overflow-y-auto custom-scroll p-2.5 sm:p-3.5">
           {filteredProducts.length === 0 ? (
             <div className="h-full min-h-[240px] flex flex-col items-center justify-center text-center p-6 text-slate-400 space-y-2">
               <span className="text-4xl">{effectiveBranding.emoji}</span>
@@ -1012,7 +1002,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-2.5">
               {filteredProducts.map(prod => (
                 <ProductGridCard
                   key={prod.id}
@@ -1027,7 +1017,7 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       </div>
 
       {/* RIGHT SIDE: Dynamic Cart Sidebar */}
-      <div className="w-full lg:w-96 max-h-[42vh] lg:max-h-none min-h-0 flex flex-col bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-800 overflow-hidden">
+      <div className="w-full md:w-72 lg:w-80 xl:w-96 max-h-[38vh] md:max-h-none min-h-0 flex flex-col bg-slate-900 border-t md:border-t-0 md:border-l border-slate-800 overflow-hidden">
         
         {/* Cart Header */}
         <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/40">
