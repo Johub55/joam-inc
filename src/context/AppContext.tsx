@@ -588,9 +588,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [posScreen, setPosScreen] = useState<PosScreenType>(initialLaunch.posScreen);
   const [werkpayScreen, setWerkpayScreen] = useState<WerkPayScreenType>('wallet');
 
-  // Master Security Shield & Tamper-Proof Safeguards State (no hardcoded default PIN in source)
+  // Master Security Shield & Tamper-Proof Safeguards State
   const [masterPin, setMasterPinState] = useState<string>(() => {
-    return localStorage.getItem('wd_master_pin') || '';
+    const saved = localStorage.getItem('wd_master_pin');
+    if (saved) return saved;
+    localStorage.setItem('wd_master_pin', '8008');
+    return '8008';
   });
 
   const [googleCloudUser, setGoogleCloudUser] = useState<{ uid: string; email: string | null; displayName: string | null } | null>(null);

@@ -1003,6 +1003,10 @@ export const ManagerScreen: React.FC = () => {
       showToast('Vul alle velden in.', 'warning');
       return;
     }
+    if (newUserIsAdmin && currentPosUser?.username?.toLowerCase() !== 'joas') {
+      showToast('Alleen hoofdbeheerder Joas kan beheerders (admins) aanmaken.', 'error');
+      return;
+    }
     const effectivePerms = newUserIsAdmin 
       ? ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay']
       : newUserPerms;
@@ -1040,6 +1044,13 @@ export const ManagerScreen: React.FC = () => {
     if (editingUser.username.toLowerCase() === 'joas' && currentPosUser?.username.toLowerCase() !== 'joas') {
       showToast('Joas kan je alleen aanpassen als je zelf als Joas bent ingelogd.', 'warning');
       return;
+    }
+    if (editingUser.is_admin && currentPosUser?.username?.toLowerCase() !== 'joas') {
+      const orig = posUsers.find(u => u.id === editingUser.id);
+      if (!orig?.is_admin) {
+        showToast('Alleen hoofdbeheerder Joas kan beheerdersrechten toekennen.', 'error');
+        return;
+      }
     }
 
     const effectivePerms = editingUser.is_admin
@@ -1571,21 +1582,36 @@ export const ManagerScreen: React.FC = () => {
                 </p>
                 <div className="flex items-center justify-between pt-1">
                   <span className="text-[11px] text-slate-400 font-mono">Opslag: <strong className="text-emerald-400">Beveiligd in Firebase Cloud (pos_settings)</strong></span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      executeWithMasterPin('Master PIN Wijzigen', () => {
-                        const newPin = prompt('Voer de NIEUWE 4-cijferige Master Security PIN in:');
-                        if (newPin && newPin.trim().length >= 4) {
-                          updateMasterPin(newPin.trim());
-                          showToast('Master Security PIN succesvol bijgewerkt!', 'success');
-                        }
-                      });
-                    }}
-                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold"
-                  >
-                    PIN Wijzigen
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        executeWithMasterPin('Master PIN naar 8008 wijzigen', () => {
+                          updateMasterPin('8008');
+                          showToast('Master Security PIN succesvol ingesteld op 8008!', 'success');
+                        });
+                      }}
+                      className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black shadow"
+                      title="Stel direct in op master PIN 8008 (vereist 2FA/wachtwoord)"
+                    >
+                      Zet op 8008
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        executeWithMasterPin('Master PIN Wijzigen', () => {
+                          const newPin = prompt('Voer de NIEUWE 4-cijferige Master Security PIN in:', '8008');
+                          if (newPin && newPin.trim().length >= 4) {
+                            updateMasterPin(newPin.trim());
+                            showToast(`Master Security PIN succesvol bijgewerkt naar ${newPin.trim()}!`, 'success');
+                          }
+                        });
+                      }}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold"
+                    >
+                      Ander PIN...
+                    </button>
+                  </div>
                 </div>
               </div>
 
