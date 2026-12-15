@@ -336,15 +336,38 @@ export async function testFirestoreConnection(): Promise<{
   }
 }
 
+// --- START OPTIMALISATIE VOOR LAGE READS & WRITES ---
+const REALTIME_COLLECTIONS = new Set([
+  'orders',
+  'cash_requests',
+  'hardware_terminals',
+  'print_jobs',
+  'printer_hosts',
+  'audio_broadcasts'
+]);
+
+const collectionCache = new Map<string, { ts: number; data: any[] }>();
+const docCache = new Map<string, { ts: number; data: any }>();
+const lastWriteTimestamp = new Map<string, number>();
+
+const POLL_INTERVAL_MS = 45_000; // Statische lijsten max 1x per 45 sec verversen
+const SESSION_WRITE_COOLDOWN_MS = 45_000; // Hartslag/sessie-updates max 1x per 45 sec schrijven
+
 export async function fsGetDoc<T = Record<string, any>>(
   collectionName: string,
   docId: string
 ): Promise<T | null> {
   const safeId = sanitizeDocId(docId);
   const path = `${collectionName}/${safeId}`;
+  const cached = docCache.get(path);
+  if (cached && Date.now() - cached.ts < 15_000) {
+    return cached.data as T | null;
+  }
   try {
     const snap = await getDoc(doc(db, collectionName, safeId));
-    return snap.exists() ? (snap.data() as T) : null;
+    const val = snap.exists() ? (snap.data() as T) : null;
+    docCache.set(path, { ts: Date.now(), data: val });
+    return val;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -353,9 +376,15 @@ export async function fsGetDoc<T = Record<string, any>>(
 export async function fsGetCollection<T = Record<string, any>>(
   collectionName: string
 ): Promise<T[]> {
+  const cached = collectionCache.get(collectionName);
+  if (cached && Date.now() - cached.ts < 15_000) {
+    return cached.data as T[];
+  }
   try {
     const snap = await getDocs(collection(db, collectionName));
-    return snap.docs.map((d) => ({ ...d.data(), _docId: d.id } as T));
+    const items = snap.docs.map((d) => ({ ...d.data(), _docId: d.id } as T));
+    collectionCache.set(collectionName, { ts: Date.now(), data: items });
+    return items;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, collectionName);
   }
@@ -369,6 +398,18 @@ export async function fsSetDoc(
 ): Promise<void> {
   const safeId = sanitizeDocId(docId);
   const path = `${collectionName}/${safeId}`;
+
+  // Rem op frequente sessie-heartbeats (pos_sessions), tenzij er een remote_command of pairing_request in zit
+  if (collectionName === 'pos_sessions' && !data?.remote_command && !data?.pairing_request && !data?.special_screen) {
+    const last = lastWriteTimestamp.get(path) || 0;
+    if (Date.now() - last < SESSION_WRITE_COOLDOWN_MS) {
+      return; // Sla overbodige heartbeat-write over
+    }
+  }
+  lastWriteTimestamp.set(path, Date.now());
+  collectionCache.delete(collectionName);
+  docCache.delete(path);
+
   const clean = sanitizeForFirestore(data);
   try {
     if (options) {
@@ -388,6 +429,17 @@ export async function fsUpdateDoc(
 ): Promise<void> {
   const safeId = sanitizeDocId(docId);
   const path = `${collectionName}/${safeId}`;
+
+  if (collectionName === 'pos_sessions' && !data?.remote_command && !data?.pairing_request && !data?.special_screen) {
+    const last = lastWriteTimestamp.get(path) || 0;
+    if (Date.now() - last < SESSION_WRITE_COOLDOWN_MS) {
+      return;
+    }
+  }
+  lastWriteTimestamp.set(path, Date.now());
+  collectionCache.delete(collectionName);
+  docCache.delete(path);
+
   const clean = sanitizeForFirestore(data);
   try {
     await updateDoc(doc(db, collectionName, safeId), clean);
@@ -402,6 +454,8 @@ export async function fsDeleteDoc(
 ): Promise<void> {
   const safeId = sanitizeDocId(docId);
   const path = `${collectionName}/${safeId}`;
+  collectionCache.delete(collectionName);
+  docCache.delete(path);
   try {
     await deleteDoc(doc(db, collectionName, safeId));
   } catch (error) {
@@ -414,20 +468,46 @@ export function fsSubscribeCollection<T = Record<string, any>>(
   onData: (items: T[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  return onSnapshot(
-    collection(db, collectionName),
-    (snap) => {
+  // Alleen echte live-collecties krijgen een open onSnapshot listener
+  if (REALTIME_COLLECTIONS.has(collectionName)) {
+    return onSnapshot(
+      collection(db, collectionName),
+      (snap) => {
+        const items = snap.docs.map((d) => ({ ...d.data(), _docId: d.id } as T));
+        collectionCache.set(collectionName, { ts: Date.now(), data: items });
+        onData(items);
+      },
+      (error) => {
+        if (onError) onError(error);
+        else handleFirestoreError(error, OperationType.LIST, collectionName);
+      }
+    );
+  }
+
+  // Alle andere collecties (producten, users, bankrekeningen, sessies, voorraad) halen 1x op en daarna rustig elke 45s
+  let stopped = false;
+  const fetchOnce = async () => {
+    if (stopped) return;
+    try {
+      const snap = await getDocs(collection(db, collectionName));
+      if (stopped) return;
       const items = snap.docs.map((d) => ({ ...d.data(), _docId: d.id } as T));
+      collectionCache.set(collectionName, { ts: Date.now(), data: items });
       onData(items);
-    },
-    (error) => {
-      if (onError) {
-        onError(error);
-      } else {
-        handleFirestoreError(error, OperationType.LIST, collectionName);
+    } catch (error) {
+      if (!stopped) {
+        if (onError) onError(error);
+        else console.warn(`Fout bij ophalen ${collectionName}:`, error);
       }
     }
-  );
+  };
+
+  fetchOnce();
+  const timer = setInterval(fetchOnce, POLL_INTERVAL_MS);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 export function fsSubscribeDoc<T = Record<string, any>>(
@@ -438,19 +518,45 @@ export function fsSubscribeDoc<T = Record<string, any>>(
 ): Unsubscribe {
   const safeId = sanitizeDocId(docId);
   const path = `${collectionName}/${safeId}`;
-  return onSnapshot(
-    doc(db, collectionName, safeId),
-    (snap) => {
-      onData(snap.exists() ? (snap.data() as T) : null);
-    },
-    (error) => {
-      if (onError) {
-        onError(error);
-      } else {
-        handleFirestoreError(error, OperationType.GET, path);
+
+  if (REALTIME_COLLECTIONS.has(collectionName)) {
+    return onSnapshot(
+      doc(db, collectionName, safeId),
+      (snap) => {
+        const val = snap.exists() ? (snap.data() as T) : null;
+        docCache.set(path, { ts: Date.now(), data: val });
+        onData(val);
+      },
+      (error) => {
+        if (onError) onError(error);
+        else handleFirestoreError(error, OperationType.GET, path);
+      }
+    );
+  }
+
+  let stopped = false;
+  const fetchOnce = async () => {
+    if (stopped) return;
+    try {
+      const snap = await getDoc(doc(db, collectionName, safeId));
+      if (stopped) return;
+      const val = snap.exists() ? (snap.data() as T) : null;
+      docCache.set(path, { ts: Date.now(), data: val });
+      onData(val);
+    } catch (error) {
+      if (!stopped) {
+        if (onError) onError(error);
+        else console.warn(`Fout bij ophalen ${path}:`, error);
       }
     }
-  );
+  };
+
+  fetchOnce();
+  const timer = setInterval(fetchOnce, POLL_INTERVAL_MS);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 export async function fsRunTransaction<T>(
@@ -463,6 +569,7 @@ export async function fsRunTransaction<T>(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+// --- EINDE OPTIMALISATIE ---
 
 // Hardware Terminal (Raspberry Pi Pico W PIN Pad) State Management
 export type HardwareTerminalStatus =
