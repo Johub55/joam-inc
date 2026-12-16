@@ -485,6 +485,25 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       return;
     }
     if (!p.inStock) return;
+    if (p.isDonation || p.customFormPrice) {
+      const minP = p.minPrice || p.price || 1.00;
+      const rawInput = prompt(`Voer het zelfgekozen bedrag in voor donatie / formulier "${p.name}" (min. €${minP.toFixed(2)}):`, minP.toFixed(2));
+      if (rawInput === null) return;
+      const parsedAmt = parseFloat(rawInput.replace(',', '.')) || minP;
+      const finalAmt = Math.max(minP, parsedAmt);
+      const customNote = prompt('Optionele notitie / toelichting:', 'Donatie / Formulier') || '';
+
+      addToCart({
+        id: `donation_${Date.now()}_${Math.floor(Math.random()*1000)}`,
+        productId: p.id,
+        name: `${p.name} (Zelfgekozen Bedrag)`,
+        price: finalAmt,
+        qty: 1,
+        itemNote: customNote
+      });
+      showToast(`Donatie / formulier van €${finalAmt.toFixed(2)} toegevoegd!`, 'success');
+      return;
+    }
     if (p.name.includes('Bouw je Eigen')) {
       setShowBuilderModal(true);
       return;

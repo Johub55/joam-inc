@@ -623,6 +623,19 @@ export const Header: React.FC<HeaderProps> = ({
             <span>Afhaalscherm TV</span>
           </button>
 
+          {isLoggedInStaff && (
+            <button
+              onClick={() => handleSelectPosScreen('kassa_klanten_scherm')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                posScreen === 'kassa_klanten_scherm' ? 'bg-cyan-500 text-slate-950 font-black shadow-md shadow-cyan-500/25' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Kassa Klanten Volgscherm (voor balie/klantweergave)"
+            >
+              <Tv className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Kassa Klanten Scherm</span>
+            </button>
+          )}
+
           {!isCustomer && canAccessPickupControl && (
             <button
               onClick={() => handleSelectPosScreen('pickup_control')}

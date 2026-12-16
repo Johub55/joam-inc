@@ -32,6 +32,7 @@ import { DigitalPhone } from './components/DigitalPhone/DigitalPhone';
 import { RemoteSpecialScreenOverlay } from './components/WerkPayPOS/RemoteSpecialScreenOverlay';
 import { RemoteMonitorModal } from './components/WerkPayPOS/RemoteMonitorModal';
 import { StaffPortoDrawer } from './components/WerkPayPOS/StaffPortoDrawer';
+import { CounterCustomerDisplayScreen } from './components/WerkPayPOS/CounterCustomerDisplayScreen';
 import type { PortoHeaderStatus } from './components/Header';
 
 const MainLayout: React.FC = () => {
@@ -377,6 +378,7 @@ const MainLayout: React.FC = () => {
               )}
               {posScreen === 'bonnen' && isLoggedInStaff && <CustomReceiptScreen />}
               {posScreen === 'volgscherm' && <OrderTrackingScreen />}
+              {posScreen === 'kassa_klanten_scherm' && <CounterCustomerDisplayScreen />}
               {posScreen === 'loyalty_terminal' && <LoyaltyTerminalScreen />}
               {posScreen === 'sumup_terminal' && isLoggedInStaff && (
                 <SumUpTerminalScreen

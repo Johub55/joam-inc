@@ -15,7 +15,7 @@ export interface BrandConfig {
   headerGradient: string;
 }
 
-export type PosScreenType = 'kassa' | 'keuken' | 'afhaal' | 'pickup_control' | 'volgscherm' | 'voorraad' | 'manager' | 'bonnen' | 'loyalty_terminal' | 'sumup_terminal';
+export type PosScreenType = 'kassa' | 'keuken' | 'afhaal' | 'pickup_control' | 'volgscherm' | 'kassa_klanten_scherm' | 'voorraad' | 'manager' | 'bonnen' | 'loyalty_terminal' | 'sumup_terminal';
 
 export type WerkPayScreenType = 'wallet' | 'overboeken' | 'accounts';
 
@@ -47,6 +47,9 @@ export interface Product {
   recipe?: ProductRecipeItem[];
   recipeDescription?: string;
   imageUrl?: string;
+  isDonation?: boolean;
+  minPrice?: number;
+  customFormPrice?: boolean;
 }
 
 export interface CartItem {
