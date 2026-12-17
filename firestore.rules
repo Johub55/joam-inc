@@ -405,7 +405,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'news_config', 'custom_news_items', 'order_stop_active', 'order_stop_text',
           'pickup_closed', 'order_stop_config', 'branding_config', 'custom_branding',
-          'active_brand', 'master_security_pin', 'master_pin', 'tables_frozen',
+          'active_brand', 'master_security_pin', 'master_pin', 'master_pin_rev', 'tables_frozen',
           'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config',
           'total_expenses', 'total_expenses_updated_at',
           'porto_channels', 'porto_emergency_alert', 'updated_at'
@@ -422,6 +422,7 @@ service cloud.firestore {
         && (!('active_brand' in data) || (isStrLen(data.active_brand, 32) && data.active_brand in ['werkpay', 'koekploeg']))
         && (!('master_security_pin' in data) || isStrLen(data.master_security_pin, 32))
         && (!('master_pin' in data) || isStrLen(data.master_pin, 32))
+        && (!('master_pin_rev' in data) || isStrLen(data.master_pin_rev, 32))
         && (!('tables_frozen' in data) || data.tables_frozen is bool)
         && (!('blocked_devices' in data) || (data.blocked_devices is list && data.blocked_devices.size() <= 200 && (data.blocked_devices.size() == 0 || data.blocked_devices[0] is map)))
         && (!('pos_disaster_backup' in data) || (isStrLen(data.pos_disaster_backup, 900000) || data.pos_disaster_backup is map))
@@ -681,7 +682,7 @@ service cloud.firestore {
         && incoming().diff(resource.data).affectedKeys().hasOnly([
           'news_config', 'custom_news_items', 'order_stop_active', 'order_stop_text',
           'pickup_closed', 'order_stop_config', 'branding_config', 'custom_branding',
-          'active_brand', 'master_security_pin', 'master_pin', 'tables_frozen',
+          'active_brand', 'master_security_pin', 'master_pin', 'master_pin_rev', 'tables_frozen',
           'blocked_devices', 'pos_disaster_backup', 'receipt_printer_config',
           'total_expenses', 'total_expenses_updated_at',
           'porto_channels', 'porto_emergency_alert', 'updated_at'

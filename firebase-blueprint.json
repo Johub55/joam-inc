@@ -372,6 +372,7 @@
         "active_brand": { "type": "string", "enum": ["werkpay", "koekploeg"], "maxLength": 32 },
         "master_security_pin": { "type": "string", "maxLength": 32 },
         "master_pin": { "type": "string", "maxLength": 32 },
+        "master_pin_rev": { "type": "string", "maxLength": 32 },
         "tables_frozen": { "type": "boolean" },
         "blocked_devices": { "type": "array" },
         "pos_disaster_backup": { "type": "object" },

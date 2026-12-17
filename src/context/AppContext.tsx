@@ -590,10 +590,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [werkpayScreen, setWerkpayScreen] = useState<WerkPayScreenType>('wallet');
 
   // Master Security Shield & Tamper-Proof Safeguards State
+  const MASTER_PIN_TARGET_REV = '8008_v2';
+  const masterPinMigratedRef = useRef<boolean>(false);
   const [masterPin, setMasterPinState] = useState<string>(() => {
-    const saved = localStorage.getItem('wd_master_pin');
-    if (saved) return saved;
-    localStorage.setItem('wd_master_pin', '8008');
+    try {
+      const rev = localStorage.getItem('wd_master_pin_rev');
+      if (rev === '8008_v2') {
+        const saved = localStorage.getItem('wd_master_pin');
+        if (saved) return saved;
+      }
+      localStorage.setItem('wd_master_pin', '8008');
+      localStorage.setItem('wd_master_pin_rev', '8008_v2');
+    } catch {}
     return '8008';
   });
 
@@ -727,10 +735,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const updateMasterPin = async (newPin: string) => {
     const clean = newPin.trim();
+    masterPinMigratedRef.current = true;
     setMasterPinState(clean);
-    localStorage.setItem('wd_master_pin', clean);
     try {
-      await savePosSettingsToFirestore({ master_security_pin: clean });
+      localStorage.setItem('wd_master_pin', clean);
+      localStorage.setItem('wd_master_pin_rev', MASTER_PIN_TARGET_REV);
+    } catch {}
+    try {
+      await savePosSettingsToFirestore({
+        master_security_pin: clean,
+        master_pin: clean,
+        master_pin_rev: MASTER_PIN_TARGET_REV
+      });
     } catch (e) {
       console.warn('Fout bij opslaan master_security_pin in pos_settings:', e);
     }
@@ -2572,12 +2588,33 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       localStorage.setItem('wd_custom_branding', JSON.stringify(brandingObj));
     }
 
-    const pinValRaw = dbSettings.master_security_pin || dbSettings.master_pin;
-    if (pinValRaw) {
-      const pinVal = String(pinValRaw).trim();
-      if (pinVal) {
-        setMasterPinState(pinVal);
-        localStorage.setItem('wd_master_pin', pinVal);
+    if (dbSettings.master_pin_rev !== MASTER_PIN_TARGET_REV) {
+      setMasterPinState('8008');
+      try {
+        localStorage.setItem('wd_master_pin', '8008');
+        localStorage.setItem('wd_master_pin_rev', MASTER_PIN_TARGET_REV);
+      } catch {}
+      if (!masterPinMigratedRef.current) {
+        masterPinMigratedRef.current = true;
+        savePosSettingsToFirestore({
+          master_security_pin: '8008',
+          master_pin: '8008',
+          master_pin_rev: MASTER_PIN_TARGET_REV
+        }).catch(() => {
+          masterPinMigratedRef.current = false;
+        });
+      }
+    } else {
+      const pinValRaw = dbSettings.master_security_pin || dbSettings.master_pin;
+      if (pinValRaw) {
+        const pinVal = String(pinValRaw).trim();
+        if (pinVal) {
+          setMasterPinState(pinVal);
+          try {
+            localStorage.setItem('wd_master_pin', pinVal);
+            localStorage.setItem('wd_master_pin_rev', MASTER_PIN_TARGET_REV);
+          } catch {}
+        }
       }
     }
 
@@ -3010,9 +3047,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       if (dbSettings) {
         applyRemoteSettings(dbSettings);
       } else {
+        masterPinMigratedRef.current = true;
         await savePosSettingsToFirestore({
           order_stop_active: orderStopActiveRef.current,
           pickup_closed: pickupClosedRef.current,
+          master_security_pin: '8008',
+          master_pin: '8008',
+          master_pin_rev: MASTER_PIN_TARGET_REV,
           total_expenses: totalExpensesRef.current,
           total_expenses_updated_at: totalExpensesUpdatedAtRef.current || Date.now()
         }).catch(() => {});
