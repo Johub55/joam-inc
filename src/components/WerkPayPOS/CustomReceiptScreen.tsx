@@ -16,6 +16,7 @@ import type {
   SavedCustomReceiptTemplate,
 } from '../../types';
 import { BarcodeGraphic } from './BarcodeGraphic';
+import { QrCodeGraphic } from './QrCodeGraphic';
 import {
   AlignCenter,
   AlignLeft,
@@ -32,6 +33,7 @@ import {
   Minus,
   Plus,
   Printer,
+  QrCode,
   Receipt,
   RotateCcw,
   Save,
@@ -234,6 +236,40 @@ const BUILTIN_PRESETS: BuiltinPreset[] = [
           id: 'p_wifi_4',
           type: 'text',
           text: 'Let op: hoofdlettergevoelig.',
+          align: 'center',
+          bold: false,
+          large: false,
+        },
+      ],
+    },
+  },
+  {
+    id: 'qr_bon',
+    label: 'QR-Code Bon',
+    description: 'Link, Wi-Fi of actiecode als scanbare QR',
+    payload: {
+      title: 'SCAN DE QR-CODE',
+      subtitle: 'WerkPay & Kassa',
+      showTitle: true,
+      showTimestamp: true,
+      footerText: 'Scan met de camera van je telefoon',
+      showFooter: true,
+      cutPaper: true,
+      feedLines: 2,
+      openCashDrawer: false,
+      lines: [
+        {
+          id: 'p_qr_1',
+          type: 'qr',
+          text: 'https://werkdonalds.nl',
+          rightText: 'Menu & Acties',
+          align: 'center',
+        },
+        { id: 'p_qr_2', type: 'separator' },
+        {
+          id: 'p_qr_3',
+          type: 'text',
+          text: 'Bedankt voor uw bezoek!',
           align: 'center',
           bold: false,
           large: false,
@@ -551,6 +587,8 @@ export const CustomReceiptScreen: React.FC = () => {
         ? { id: makeLineId(), type: 'two_col', text: '', rightText: '', bold: false }
         : type === 'barcode'
         ? { id: makeLineId(), type: 'barcode', text: 'GC-1234-5678', align: 'center' }
+        : type === 'qr'
+        ? { id: makeLineId(), type: 'qr', text: 'https://werkdonalds.nl', rightText: '', align: 'center' }
         : { id: makeLineId(), type };
     setLines((prev) => [...prev, base]);
   };
@@ -1143,6 +1181,14 @@ export const CustomReceiptScreen: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => addLine('qr')}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>QR-Code</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => addLine('separator')}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
                   >
@@ -1161,8 +1207,8 @@ export const CustomReceiptScreen: React.FC = () => {
 
               {lines.length === 0 ? (
                 <div className="p-6 text-center rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400">
-                  Nog geen regels toegevoegd. Klik hierboven op <strong>+ Vrije tekst</strong> of{' '}
-                  <strong>+ 2 Kolommen</strong>.
+                  Nog geen regels toegevoegd. Klik hierboven op <strong>+ Vrije tekst</strong>,{' '}
+                  <strong>+ 2 Kolommen</strong> of <strong>+ QR-Code</strong>.
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -1180,19 +1226,21 @@ export const CustomReceiptScreen: React.FC = () => {
                             ? '2 Kolommen (Links + Rechts)'
                             : line.type === 'barcode'
                             ? 'Scanbare Barcode (Code 128)'
+                            : line.type === 'qr'
+                            ? 'Scanbare QR-Code'
                             : line.type === 'separator'
                             ? 'Scheidingslijn (---)'
                             : 'Witregel'}
                         </span>
 
                         <div className="flex items-center gap-1">
-                          {line.type === 'text' && (
+                          {(line.type === 'text' || line.type === 'qr') && (
                             <>
                               <button
                                 type="button"
                                 onClick={() => updateLine(line.id, { align: 'left' })}
                                 className={`p-1 rounded border text-xs ${
-                                  (line.align || 'left') === 'left'
+                                  (line.align || (line.type === 'qr' ? 'center' : 'left')) === 'left'
                                     ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
                                     : 'bg-slate-900 border-slate-800 text-slate-400'
                                 }`}
@@ -1204,7 +1252,7 @@ export const CustomReceiptScreen: React.FC = () => {
                                 type="button"
                                 onClick={() => updateLine(line.id, { align: 'center' })}
                                 className={`p-1 rounded border text-xs ${
-                                  line.align === 'center'
+                                  (line.align || (line.type === 'qr' ? 'center' : 'left')) === 'center'
                                     ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
                                     : 'bg-slate-900 border-slate-800 text-slate-400'
                                 }`}
@@ -1224,30 +1272,34 @@ export const CustomReceiptScreen: React.FC = () => {
                               >
                                 <AlignRight className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => updateLine(line.id, { bold: !line.bold })}
-                                className={`px-2 py-0.5 rounded border text-[11px] font-black ${
-                                  line.bold
-                                    ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400'
-                                }`}
-                                title="Vetgedrukt"
-                              >
-                                B
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => updateLine(line.id, { large: !line.large })}
-                                className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
-                                  line.large
-                                    ? 'bg-purple-500/20 border-purple-500/50 text-purple-200'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400'
-                                }`}
-                                title="Extra grote letters"
-                              >
-                                Groot
-                              </button>
+                              {line.type === 'text' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateLine(line.id, { bold: !line.bold })}
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-black ${
+                                      line.bold
+                                        ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+                                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                                    }`}
+                                    title="Vetgedrukt"
+                                  >
+                                    B
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateLine(line.id, { large: !line.large })}
+                                    className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
+                                      line.large
+                                        ? 'bg-purple-500/20 border-purple-500/50 text-purple-200'
+                                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                                    }`}
+                                    title="Extra grote letters"
+                                  >
+                                    Groot
+                                  </button>
+                                </>
+                              )}
                             </>
                           )}
 
@@ -1332,6 +1384,25 @@ export const CustomReceiptScreen: React.FC = () => {
                           placeholder="Scan of typ barcode code (bijv. GC-8932-XXXX)..."
                           className="w-full bg-slate-900 border border-slate-800 focus:border-amber-400 rounded-lg px-3 py-2 text-xs font-mono text-amber-300 outline-none"
                         />
+                      )}
+
+                      {line.type === 'qr' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={line.text || ''}
+                            onChange={(e) => updateLine(line.id, { text: e.target.value })}
+                            placeholder="Link of tekst voor QR (bijv. https://...)..."
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-400 rounded-lg px-3 py-2 text-xs font-mono text-emerald-300 outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={line.rightText || ''}
+                            onChange={(e) => updateLine(line.id, { rightText: e.target.value })}
+                            placeholder="Onderschrift onder QR (optioneel)"
+                            className="w-full bg-slate-900 border border-slate-800 focus:border-emerald-400 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                          />
+                        </div>
                       )}
 
                       {line.type === 'separator' && (
@@ -1515,6 +1586,17 @@ export const CustomReceiptScreen: React.FC = () => {
                             key={line.id}
                             code={line.text || ''}
                             compact={isCompactRoll}
+                          />
+                        );
+                      }
+                      if (line.type === 'qr') {
+                        return (
+                          <QrCodeGraphic
+                            key={line.id}
+                            data={line.text || ''}
+                            label={line.rightText}
+                            align={line.align || 'center'}
+                            size={isCompactRoll ? 104 : 136}
                           />
                         );
                       }

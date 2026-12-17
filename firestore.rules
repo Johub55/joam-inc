@@ -149,7 +149,8 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'price', 'cat', 'inStock'])
         && data.keys().hasOnly([
           'id', 'name', 'price', 'salePrice', 'onSale', 'cat', 'emoji',
-          'inStock', 'options', 'brand', 'recipe', 'recipeDescription', 'imageUrl', 'updatedAt'
+          'inStock', 'options', 'brand', 'recipe', 'recipeDescription', 'imageUrl',
+          'isDonation', 'customFormPrice', 'minPrice', 'updatedAt'
         ])
         && isNumRange(data.id, 0, 9999999999999)
         && isStrLen(data.name, 160)
@@ -164,6 +165,9 @@ service cloud.firestore {
         && (!('recipe' in data) || (data.recipe is list && data.recipe.size() <= 50 && (data.recipe.size() == 0 || data.recipe[0] is map)))
         && (!('recipeDescription' in data) || isStrLen(data.recipeDescription, 1000))
         && (!('imageUrl' in data) || isStrLen(data.imageUrl, 150000))
+        && (!('isDonation' in data) || data.isDonation is bool)
+        && (!('customFormPrice' in data) || data.customFormPrice is bool)
+        && (!('minPrice' in data) || isNumRange(data.minPrice, 0, 100000))
         && (!('updatedAt' in data) || data.updatedAt is number);
     }
 

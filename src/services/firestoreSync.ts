@@ -1,3 +1,4 @@
+import { limit } from 'firebase/firestore';
 import {
   BankAccount,
   BankTransaction,
@@ -101,6 +102,16 @@ export function toFirestoreProduct(p: Product): Record<string, any> {
     docData.imageUrl = p.imageUrl.trim().slice(0, 150000);
   }
 
+  if (p.isDonation !== undefined) {
+    docData.isDonation = Boolean(p.isDonation);
+  }
+  if (p.customFormPrice !== undefined) {
+    docData.customFormPrice = Boolean(p.customFormPrice);
+  }
+  if (p.minPrice !== undefined && Number.isFinite(Number(p.minPrice))) {
+    docData.minPrice = clampNum(p.minPrice, 0, 100000, 0);
+  }
+
   return docData;
 }
 
@@ -145,7 +156,12 @@ export function fromFirestoreProduct(raw: any): Product {
     imageUrl:
       typeof raw.imageUrl === 'string' && raw.imageUrl.trim()
         ? raw.imageUrl.trim()
-        : defP?.imageUrl
+        : defP?.imageUrl,
+    isDonation: raw.isDonation !== undefined ? Boolean(raw.isDonation) : defP?.isDonation,
+    customFormPrice: raw.customFormPrice !== undefined ? Boolean(raw.customFormPrice) : defP?.customFormPrice,
+    minPrice: raw.minPrice !== undefined && Number.isFinite(Number(raw.minPrice))
+      ? Number(raw.minPrice)
+      : defP?.minPrice
   };
 }
 
@@ -846,7 +862,7 @@ export function toFirestoreLoyaltyCustomer(c: LoyaltyCustomer): Record<string, a
 }
 
 export async function getAllBankAccountsFromFirestore(): Promise<BankAccount[]> {
-  const rows = await fsGetCollection('bank_accounts');
+  const rows = await fsGetCollection('bank_accounts', [limit(150)]);
   return rows.map(fromFirestoreBankAccount);
 }
 

@@ -111,6 +111,7 @@ import {
   isStaticDeploymentHost,
   markStaticBackendUnavailable
 } from '../services/firebase';
+import { limit, orderBy } from 'firebase/firestore';
 import {
   constantTimeEqual,
   generateSecureToken,
@@ -2723,19 +2724,19 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         dbSessions,
         dbAccountReqs
       ] = await Promise.all([
-        captureQuota(fsGetCollection('orders'), []),
+        captureQuota(fsGetCollection('orders', [orderBy('timestamp', 'desc'), limit(80)]), []),
         captureQuota(getAllBankAccountsFromFirestore(), []),
-        captureQuota(fsGetCollection('bank_transactions'), []),
-        captureQuota(fsGetCollection('pos_users'), []),
-        captureQuota(fsGetCollection('products'), []),
-        captureQuota(fsGetCollection('inventory'), []),
-        captureQuota(fsGetCollection('coupons'), []),
-        captureQuota(fsGetCollection('gift_cards'), []),
+        captureQuota(fsGetCollection('bank_transactions', [orderBy('timestamp', 'desc'), limit(100)]), []),
+        captureQuota(fsGetCollection('pos_users', [limit(100)]), []),
+        captureQuota(fsGetCollection('products', [limit(200)]), []),
+        captureQuota(fsGetCollection('inventory', [limit(150)]), []),
+        captureQuota(fsGetCollection('coupons', [limit(100)]), []),
+        captureQuota(fsGetCollection('gift_cards', [limit(100)]), []),
         captureQuota(getPosSettingsFromFirestore(), null),
-        captureQuota(fsGetCollection('cash_requests'), []),
-        captureQuota(fsGetCollection('loyalty_customers'), []),
-        captureQuota(fsGetCollection('pos_sessions'), []),
-        captureQuota(fsGetCollection('werkpay_account_requests'), [])
+        captureQuota(fsGetCollection('cash_requests', [orderBy('requestedAt', 'desc'), limit(40)]), []),
+        captureQuota(fsGetCollection('loyalty_customers', [limit(150)]), []),
+        captureQuota(fsGetCollection('pos_sessions', [orderBy('last_seen', 'desc'), limit(20)]), []),
+        captureQuota(fsGetCollection('werkpay_account_requests', [orderBy('created_at', 'desc'), limit(40)]), [])
       ]);
 
       if (quotaHit) {
@@ -3264,44 +3265,25 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     };
   }, []);
 
-  // Initial Firebase seed check for products & inventory
+  // Initial lightweight seed check (uses limit(1) and persistent sentinel flag to avoid full collection reads on every load)
   useEffect(() => {
-    const dbProductsToSorted = (rows: any[]) =>
-      rows.map(fromFirestoreProduct).sort((a, b) => Number(a.id) - Number(b.id));
     const initSeedData = async () => {
       try {
-        const [dbProds, dbInv] = await Promise.all([
-          fsGetCollection('products').catch(() => []),
-          fsGetCollection('inventory').catch(() => [])
+        if (localStorage.getItem('wd_cloud_seeded_v1') === '1') {
+          return;
+        }
+        const [prodHead, invHead] = await Promise.all([
+          fsGetCollection('products', [limit(1)]).catch(() => null),
+          fsGetCollection('inventory', [limit(1)]).catch(() => null)
         ]);
-        if (Array.isArray(dbProds) && dbProds.length >= 1) {
-          const parsed = mergeMissingVoordeelMenus(
-            dbProductsToSorted(dbProds).filter(p => !deletedProductIdsRef.current.has(Number(p.id)))
-          );
-          productsRef.current = parsed;
-          setProducts(parsed);
-        } else {
+        const hasProds = Array.isArray(prodHead) && prodHead.length >= 1;
+        const hasInv = Array.isArray(invHead) && invHead.length >= 1;
+        if (!hasProds && prodHead !== null) {
           await saveProductsBatchToFirestore(ALL_DEFAULT_PRODUCTS);
           productsRef.current = ALL_DEFAULT_PRODUCTS;
           setProducts(ALL_DEFAULT_PRODUCTS);
         }
-
-        if (Array.isArray(dbInv) && dbInv.length >= 1) {
-          const remoteInv = dbInv.map(fromFirestoreInventoryItem);
-          const { merged, nextKnownCloudIds } = mergeByIdWithCloud({
-            local: inventoryRef.current,
-            remote: remoteInv,
-            knownCloudIds: cloudKnownInventoryIdsRef.current,
-            deletedIds: deletedInventoryIdsRef.current
-          });
-          merged.sort((a, b) => Number(a.id) - Number(b.id));
-          cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
-          try {
-            localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
-          } catch {}
-          inventoryRef.current = merged;
-          setInventory(merged);
-        } else {
+        if (!hasInv && invHead !== null) {
           const seedInv = inventoryRef.current.length > 0 ? inventoryRef.current : INITIAL_INVENTORY;
           await saveInventoryBatchToFirestore(seedInv).catch(() => {});
           seedInv.forEach(item => cloudKnownInventoryIdsRef.current.add(Number(item.id)));
@@ -3311,18 +3293,25 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           inventoryRef.current = seedInv;
           setInventory(seedInv);
         }
+        if (prodHead !== null && invHead !== null) {
+          try {
+            localStorage.setItem('wd_cloud_seeded_v1', '1');
+          } catch {}
+        }
       } catch (err) {
         console.error('Product/Inventory init error:', err);
       }
     };
     initSeedData();
-  }, [mergeMissingVoordeelMenus]);
+  }, []);
 
-  // Active Device Heartbeat to pos_sessions (lightweight 12s heartbeat, skips hidden tabs)
+  // Active Device Heartbeat to pos_sessions (deduplicated + 45s interval, skips unchanged tabs)
+  const lastHeartbeatSigRef = useRef<string>('');
+  const lastHeartbeatAtRef = useRef<number>(0);
   useEffect(() => {
     if (!deviceId || firestoreQuotaBlocked) return;
 
-    const sendHeartbeat = async () => {
+    const sendHeartbeat = async (force = false) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const userLabel = currentPosUser
@@ -3359,6 +3348,23 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           werkpayScreen
         };
 
+        const sig = JSON.stringify({
+          userLabel,
+          appMode,
+          posScreen,
+          werkpayScreen,
+          activeBrand,
+          tvModeActive,
+          myPairingCode,
+          liveSummary
+        });
+        const now = Date.now();
+        if (!force && sig === lastHeartbeatSigRef.current && now - lastHeartbeatAtRef.current < 42000) {
+          return;
+        }
+        lastHeartbeatSigRef.current = sig;
+        lastHeartbeatAtRef.current = now;
+
         await savePosSessionToFirestore({
           device_id: deviceId,
           ip_address: clientIp || 'Detecteren...',
@@ -3377,18 +3383,24 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }
     };
 
-    sendHeartbeat();
-    const interval = setInterval(sendHeartbeat, 12000);
-    return () => clearInterval(interval);
+    const debouncedTimer = window.setTimeout(() => {
+      void sendHeartbeat(false);
+    }, 1500);
+    const interval = setInterval(() => {
+      void sendHeartbeat(true);
+    }, 45000);
+    return () => {
+      window.clearTimeout(debouncedTimer);
+      clearInterval(interval);
+    };
   }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, werkpayScreen, activeBrand, cart.length, myPairingCode, firestoreQuotaBlocked]);
 
-  // Live Firebase Cloud Firestore Realtime Subscriptions
+  // Live Firebase Cloud Firestore Realtime Subscriptions (bounded queries, no duplicate initial/focus bulk reads)
   useEffect(() => {
     let isMounted = true;
     const audioMountTs = Date.now();
     lastHandledAudioTsRef.current = audioMountTs;
-
-    fetchCloudData(false);
+    setInitialCloudChecked(true);
 
     AudioFX.setBroadcastSender((event: string, pld: any) => {
       emitAudioBroadcastEvent(event, pld || {}).catch((e: any) => console.warn('Broadcast send error:', e));
@@ -3396,7 +3408,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     const unsubs: Array<() => void> = [];
 
-    // 1. Orders Realtime (incl. bell & speakOrder on kitchen stage changes)
+    // 1. Orders Realtime (incl. bell & speakOrder on kitchen stage changes, bounded to 80 newest)
     unsubs.push(
       fsSubscribeCollection('orders', (rawOrders) => {
         if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
@@ -3447,7 +3459,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setFirestoreQuotaError(true);
           if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
         }
-      })
+      }, [orderBy('timestamp', 'desc'), limit(80)])
     );
 
     // 2. Bank Accounts Realtime (safe merge)
@@ -3486,7 +3498,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           }
         }
         setLastSyncTime(new Date());
-      }, (err) => console.warn('Bank accounts listener error:', err))
+      }, (err) => console.warn('Bank accounts listener error:', err), [limit(150)])
     );
 
     // 2b. Bank Transactions Realtime
@@ -3509,7 +3521,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
           .slice(0, 100);
         setBankTransactions(parsedTxs);
-      }, (err) => console.warn('Bank transactions listener error:', err))
+      }, (err) => console.warn('Bank transactions listener error:', err), [orderBy('timestamp', 'desc'), limit(100)])
     );
 
     // 3. Products Realtime (FULL product & keuzemenu's / options / brand / recipe sync!)
@@ -3531,7 +3543,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           localStorage.setItem('wd_products', prodSnap);
         }
         setLastSyncTime(new Date());
-      }, (err) => console.warn('Products listener error:', err))
+      }, (err) => console.warn('Products listener error:', err), [limit(200)])
     );
 
     // 3b. Inventory Realtime (Voorraad)
@@ -3559,7 +3571,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           localStorage.setItem('wd_inventory', invSnap);
         }
         setLastSyncTime(new Date());
-      }, (err) => console.warn('Inventory listener error:', err))
+      }, (err) => console.warn('Inventory listener error:', err), [limit(150)])
     );
 
     // 4. Coupons Realtime (safe merge)
@@ -3594,7 +3606,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setCoupons(parsed);
           localStorage.setItem('wd_coupons', snap);
         }
-      }, (err) => console.warn('Coupons listener error:', err))
+      }, (err) => console.warn('Coupons listener error:', err), [limit(100)])
     );
 
     // 5. Gift Cards Realtime (safe merge)
@@ -3632,7 +3644,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setGiftCards(parsed);
           localStorage.setItem('wd_gift_cards', snap);
         }
-      }, (err) => console.warn('Gift cards listener error:', err))
+      }, (err) => console.warn('Gift cards listener error:', err), [limit(100)])
     );
 
     // 6. Cash Requests Realtime
@@ -3663,7 +3675,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
             try { AudioFX.bell(); } catch {}
           }
         }
-      }, (err) => console.warn('Cash requests listener error:', err))
+      }, (err) => console.warn('Cash requests listener error:', err), [orderBy('requestedAt', 'desc'), limit(40)])
     );
 
     // 7. POS Users Realtime (safe merge)
@@ -3689,7 +3701,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setPosUsers(parsedUsers);
           localStorage.setItem('wd_pos_users', usersSnap);
         }
-      }, (err) => console.warn('POS users listener error:', err))
+      }, (err) => console.warn('POS users listener error:', err), [limit(100)])
     );
 
     // 8. POS Settings Realtime
@@ -3773,10 +3785,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           localStorage.setItem('wd_loyalty_ts', Date.now().toString());
           window.dispatchEvent(new Event('wd_loyalty_updated'));
         }
-      }, (err) => console.warn('Loyalty listener error:', err))
+      }, (err) => console.warn('Loyalty listener error:', err), [limit(150)])
     );
 
-    // 10. POS Sessions Realtime
+    // 10. POS Sessions Realtime (bounded, 95s grace matching 45s heartbeat)
     unsubs.push(
       fsSubscribeCollection('pos_sessions', (rawSessions) => {
         if (!isMounted || !rawSessions) return;
@@ -3784,7 +3796,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const recent = rawSessions
           .filter((s: any) => {
             const t = new Date(s.last_seen).getTime();
-            return Number.isFinite(t) && (now - t) < 60000;
+            return Number.isFinite(t) && (now - t) < 95000;
           })
           .map(parsePosSessionRow);
         setActiveSessions(recent);
@@ -3794,7 +3806,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setFirestoreQuotaError(true);
           if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
         }
-      })
+      }, [orderBy('last_seen', 'desc'), limit(20)])
     );
 
     // 10b. WerkPay Account Requests Realtime
@@ -3808,7 +3820,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         try {
           localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(parsedReqs));
         } catch {}
-      }, (err) => console.warn('Account requests listener error:', err))
+      }, (err) => console.warn('Account requests listener error:', err), [orderBy('created_at', 'desc'), limit(40)])
     );
 
     // 11. Global Audio & Security Broadcast Events (deduplicated by timestamp)
@@ -3862,12 +3874,17 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       )
     );
 
+    let lastQueueFlushAt = 0;
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        const now = Date.now();
+        if (
+          now - lastQueueFlushAt > 15000 &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          lastQueueFlushAt = now;
           flushOfflineQueueNow().catch(() => {});
         }
-        fetchCloudData(false);
       }
     };
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -3885,7 +3902,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       window.removeEventListener('focus', onVisibilityOrFocus);
     };
-  }, [fetchCloudData, applyRemoteSettings, flushOfflineQueueNow]);
+  }, [applyRemoteSettings, flushOfflineQueueNow]);
 
   // Test Firebase Cloud Firestore Connection
   const testConnection = async (): Promise<{ success: boolean; message: string }> => {

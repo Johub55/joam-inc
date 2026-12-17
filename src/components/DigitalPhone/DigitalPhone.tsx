@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { euro, formatCardUid, isVirtualCardNumber } from '../../services/store';
 import { AudioFX } from '../../services/audio';
 import { fsSetDoc, fsSubscribeCollection, sanitizeDocId } from '../../services/firebase';
+import { limit, orderBy, where } from 'firebase/firestore';
 import { adjustBankBalanceTransaction, saveBankTransactionToFirestore } from '../../services/firestoreSync';
 import { 
   Phone, 
@@ -949,21 +950,24 @@ export const DigitalPhone: React.FC = () => {
       localChan.onmessage = (event) => processSignal(event.data);
     } catch {}
 
-    // Listen via Firebase Firestore phone_signals collection
-    const unsubSignals = fsSubscribeCollection<any>(
-      'phone_signals',
-      (rows) => {
-        const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
-        for (const row of sorted) {
-          const sigKey = String(row._docId || `${row.type}_${row.ts}`);
-          if (seenPhoneSignalsRef.current.has(sigKey)) continue;
-          seenPhoneSignalsRef.current.add(sigKey);
-          if (Number(row.ts || 0) < phoneMountTsRef.current - 5000) continue;
-          processSignal(row);
-        }
-      },
-      () => {}
-    );
+    // Listen via Firebase Firestore phone_signals collection (bounded to 20 newest signals, active when myId present)
+    const unsubSignals = myId
+      ? fsSubscribeCollection<any>(
+          'phone_signals',
+          (rows) => {
+            const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+            for (const row of sorted) {
+              const sigKey = String(row._docId || `${row.type}_${row.ts}`);
+              if (seenPhoneSignalsRef.current.has(sigKey)) continue;
+              seenPhoneSignalsRef.current.add(sigKey);
+              if (Number(row.ts || 0) < phoneMountTsRef.current - 5000) continue;
+              processSignal(row);
+            }
+          },
+          () => {},
+          [orderBy('ts', 'desc'), limit(20)]
+        )
+      : () => {};
 
     return () => {
       if (localChan) localChan.close();
@@ -971,8 +975,9 @@ export const DigitalPhone: React.FC = () => {
     };
   }, [isOpen, activeApp, activeContactId, myId, callPartnerId]);
 
-  // Firebase Firestore phone_messages Real-Time Subscription
+  // Firebase Firestore phone_messages Real-Time Subscription (scoped by target_id & limited)
   useEffect(() => {
+    if (!myId) return;
     const unsubMessages = fsSubscribeCollection<any>(
       'phone_messages',
       (rows) => {
@@ -1039,7 +1044,8 @@ export const DigitalPhone: React.FC = () => {
           try { AudioFX.beep(); } catch {}
         }
       },
-      () => {}
+      () => {},
+      [where('target_id', '==', myId), limit(30)]
     );
 
     return () => {

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { DEFAULT_PORTO_CHANNELS, useApp } from '../../context/AppContext';
 import { fsDeleteDoc, fsSetDoc, fsSubscribeCollection } from '../../services/firebase';
+import { limit, orderBy } from 'firebase/firestore';
 import { showToast } from '../../services/appToast';
 import type { PortoChannel } from '../../types';
 
@@ -977,48 +978,51 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       bc.onmessage = e => handleSignal(e.data);
     } catch {}
 
-    const unsub = fsSubscribeCollection<any>(
-      'phone_signals',
-      rows => {
-        const now = Date.now();
-        const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
-        if (seenSignalsRef.current.size > 400) {
-          seenSignalsRef.current.clear();
-        }
-        for (const row of sorted) {
-          const sigType = String(row.type || '');
-          if (!sigType.startsWith('PORTO_')) continue;
-          const docId = String(row._docId || '');
-          const fromId = String(row.fromId || '');
-          const ts = Number(row.ts || 0);
-          if (fromId === myPeerId) continue;
+    const unsub = (isOpen || connected)
+      ? fsSubscribeCollection<any>(
+          'phone_signals',
+          rows => {
+            const now = Date.now();
+            const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+            if (seenSignalsRef.current.size > 400) {
+              seenSignalsRef.current.clear();
+            }
+            for (const row of sorted) {
+              const sigType = String(row.type || '');
+              if (!sigType.startsWith('PORTO_')) continue;
+              const docId = String(row._docId || '');
+              const fromId = String(row.fromId || '');
+              const ts = Number(row.ts || 0);
+              if (fromId === myPeerId) continue;
 
-          // Overwriting audio docs (porto_tx_*) must never be permanently blocked in seenSignalsRef
-          if (sigType === 'PORTO_AUDIO') {
-            if (now - ts > 1400) continue;
-            handleSignal(row);
-            continue;
-          }
+              // Overwriting audio docs (porto_tx_*) must never be permanently blocked in seenSignalsRef
+              if (sigType === 'PORTO_AUDIO') {
+                if (now - ts > 1400) continue;
+                handleSignal(row);
+                continue;
+              }
 
-          // Overwriting presence docs (porto_peer_*) track latest timestamp per peer
-          if (sigType === 'PORTO_HELLO') {
-            if (now - ts > 25000) continue;
-            const prevTs = lastHelloTsRef.current.get(fromId) || 0;
-            if (ts <= prevTs) continue;
-            lastHelloTsRef.current.set(fromId, ts);
-            handleSignal(row);
-            continue;
-          }
+              // Overwriting presence docs (porto_peer_*) track latest timestamp per peer
+              if (sigType === 'PORTO_HELLO') {
+                if (now - ts > 45000) continue;
+                const prevTs = lastHelloTsRef.current.get(fromId) || 0;
+                if (ts <= prevTs) continue;
+                lastHelloTsRef.current.set(fromId, ts);
+                handleSignal(row);
+                continue;
+              }
 
-          const key = `${docId || sigType}_${fromId}_${ts}`;
-          if (seenSignalsRef.current.has(key)) continue;
-          seenSignalsRef.current.add(key);
-          if (ts < mountTsRef.current - 12000) continue;
-          handleSignal(row);
-        }
-      },
-      () => {}
-    );
+              const key = `${docId || sigType}_${fromId}_${ts}`;
+              if (seenSignalsRef.current.has(key)) continue;
+              seenSignalsRef.current.add(key);
+              if (ts < mountTsRef.current - 12000) continue;
+              handleSignal(row);
+            }
+          },
+          () => {},
+          [orderBy('ts', 'desc'), limit(25)]
+        )
+      : () => {};
 
     return () => {
       if (bc) bc.close();
@@ -1027,6 +1031,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     };
   }, [
     isStaff,
+    isOpen,
     myPeerId,
     connected,
     channel,
@@ -1040,7 +1045,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     flushPendingIceCandidates
   ]);
 
-  // Periodic heartbeat & stale peer cleanup
+  // Periodic heartbeat & stale peer cleanup (15s interval to stay Firestore quota-friendly)
   useEffect(() => {
     if (!isStaff || !connected) return;
     sendPortoSignal({
@@ -1056,7 +1061,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         text: isTransmitting ? 'tx' : 'idle'
       });
 
-      const cutoff = Date.now() - 25000;
+      const cutoff = Date.now() - 45000;
       setPeers(prev => {
         let changed = false;
         const next: Record<string, PortoPeer> = {};
@@ -1070,7 +1075,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         }
         return changed ? next : prev;
       });
-    }, 5000);
+    }, 15000);
 
     return () => clearInterval(hb);
   }, [isStaff, connected, channel, isTransmitting, sendPortoSignal, closePeerConnection]);

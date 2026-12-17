@@ -144,6 +144,8 @@ export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   showItemNotes: true,
   showCustomerInfo: true,
   showPaymentDetails: false,
+  showOrderQr: false,
+  orderQrText: '',
   printerHostMode: 'auto',
   preferredPrinterDeviceId: '',
   accountFilterMode: 'all',
@@ -280,6 +282,11 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
     showItemNotes: src.showItemNotes !== undefined ? Boolean(src.showItemNotes) : true,
     showCustomerInfo: src.showCustomerInfo !== undefined ? Boolean(src.showCustomerInfo) : true,
     showPaymentDetails: src.showPaymentDetails !== undefined ? Boolean(src.showPaymentDetails) : false,
+    showOrderQr: Boolean(src.showOrderQr),
+    orderQrText:
+      typeof src.orderQrText === 'string'
+        ? src.orderQrText.trim().slice(0, 240)
+        : '',
     printerHostMode,
     preferredPrinterDeviceId:
       typeof src.preferredPrinterDeviceId === 'string' ? src.preferredPrinterDeviceId.trim().slice(0, 128) : '',
@@ -582,6 +589,60 @@ class EscPosBuilder {
     return this;
   }
 
+  public qrCode(
+    rawData: string,
+    align: 'left' | 'center' | 'right' = 'center',
+    cols: number = 48,
+    offsetCols: number = 0
+  ): this {
+    const clean = String(rawData || '').trim().slice(0, 350);
+    if (!clean) return this;
+
+    const encodedBytes: number[] = [];
+    if (typeof TextEncoder !== 'undefined') {
+      const utf8 = new TextEncoder().encode(clean);
+      for (let i = 0; i < utf8.length; i++) encodedBytes.push(utf8[i]);
+    } else {
+      for (let i = 0; i < clean.length; i++) encodedBytes.push(clean.charCodeAt(i) & 0xff);
+    }
+    if (encodedBytes.length === 0) return this;
+
+    // Module size scaled cleanly to roll width
+    const moduleSize = cols <= 26 ? 4 : cols <= 36 ? 5 : 6;
+    const storeLen = encodedBytes.length + 3;
+    const pL = storeLen & 0xff;
+    const pH = (storeLen >> 8) & 0xff;
+
+    // Centering on wide/offset strips or direct ESC a alignment
+    if (align === 'center') {
+      this.align('center');
+    } else if (align === 'right') {
+      this.align('right');
+    } else {
+      this.align('left');
+    }
+    if (offsetCols !== 0) {
+      const shiftedDots = Math.max(0, this.baseLeftMarginDots);
+      this.raw(0x1d, 0x4c, shiftedDots & 0xff, (shiftedDots >> 8) & 0xff);
+    }
+
+    // GS ( k <pL> <pH> cn fn [parameters]
+    // 1. Select Model 2 (cn=49, fn=65)
+    this.raw(0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00);
+    // 2. Set module size (cn=49, fn=67)
+    this.raw(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, moduleSize);
+    // 3. Set error correction level M (cn=49, fn=69, 49='1')
+    this.raw(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31);
+    // 4. Store symbol data (cn=49, fn=80)
+    this.raw(0x1d, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30, ...encodedBytes);
+    // 5. Print symbol (cn=49, fn=81)
+    this.raw(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30);
+    this.bytes.push(0x0a);
+
+    this.align('left');
+    return this;
+  }
+
   public openCashDrawer(): this {
     return this.raw(0x1b, 0x70, 0x00, 0x19, 0xfa);
   }
@@ -790,6 +851,15 @@ export function buildEscPosReceiptBytes(
     }
   }
 
+  if (options?.showOrderQr) {
+    const template = String(options.orderQrText || '').trim();
+    const qrPayload = template
+      ? template.replace(/\{orderNo\}/gi, String(order.no)).replace(/\{total\}/gi, Number(order.total || 0).toFixed(2))
+      : `WERKPAY-BON #${order.no} | Totaal: EUR ${Number(order.total || 0).toFixed(2)}`;
+    b.line(sep);
+    b.qrCode(qrPayload, 'center', cols, offsetCols);
+  }
+
   if (showFooter && footer) {
     b.line(isNormal ? dblSep : sep);
     for (const fLine of wrapTextLines(footer, cols, keepUnicode)) {
@@ -930,6 +1000,18 @@ export function buildCustomEscPosReceiptBytes(
     }
     if (item.type === 'barcode') {
       b.barcode(item.text || '', cols, offsetCols, preset.printableDots);
+      continue;
+    }
+    if (item.type === 'qr') {
+      const qrAlign = item.align === 'left' || item.align === 'right' ? item.align : 'center';
+      b.qrCode(item.text || '', qrAlign, cols, offsetCols);
+      if (item.rightText && item.rightText.trim()) {
+        for (const cLine of wrapTextLines(item.rightText.trim(), cols, keepUnicode)) {
+          if (qrAlign === 'left') b.align('left').line(cLine);
+          else if (qrAlign === 'right') b.rightLine(cLine, cols);
+          else b.centeredLine(cLine, cols, offsetCols);
+        }
+      }
       continue;
     }
     if (item.type === 'two_col') {

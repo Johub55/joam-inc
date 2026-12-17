@@ -334,6 +334,8 @@ export interface ReceiptPrinterConfig {
   showItemNotes: boolean;
   showCustomerInfo: boolean;
   showPaymentDetails: boolean;
+  showOrderQr?: boolean;
+  orderQrText?: string;
   printerHostMode: ReceiptHostMode;
   preferredPrinterDeviceId: string;
   accountFilterMode: ReceiptAccountFilterMode;
@@ -358,7 +360,7 @@ export interface PrinterHostInfo {
 
 export interface CustomReceiptLine {
   id: string;
-  type: 'text' | 'two_col' | 'separator' | 'spacer' | 'barcode';
+  type: 'text' | 'two_col' | 'separator' | 'spacer' | 'barcode' | 'qr';
   text?: string;
   rightText?: string;
   align?: 'left' | 'center' | 'right';

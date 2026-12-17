@@ -4,6 +4,7 @@ import { euro } from '../../services/store';
 import { showToast } from '../../services/appToast';
 import { RECEIPT_SIZE_PRESETS, ReceiptSizeId, receiptPrinter } from '../../services/receiptPrinter';
 import { BarcodeGraphic } from './BarcodeGraphic';
+import { QrCodeGraphic } from './QrCodeGraphic';
 import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock, Wifi } from 'lucide-react';
 
 export const ReceiptModal: React.FC = () => {
@@ -175,6 +176,17 @@ export const ReceiptModal: React.FC = () => {
                         key={line.id}
                         code={line.text || ''}
                         compact={customCompact}
+                      />
+                    );
+                  }
+                  if (line.type === 'qr') {
+                    return (
+                      <QrCodeGraphic
+                        key={line.id}
+                        data={line.text || ''}
+                        label={line.rightText}
+                        align={line.align || 'center'}
+                        size={customCompact ? 104 : 136}
                       />
                     );
                   }
@@ -545,6 +557,23 @@ export const ReceiptModal: React.FC = () => {
                     <span>{euro(activeReceiptOrder.paymentMeta.change)}</span>
                   </div>
                 )}
+              </div>
+            )}
+
+            {receiptPrinterConfig.showOrderQr && (
+              <div className="pt-2 border-t border-dashed border-slate-300 mt-1.5 flex justify-center">
+                <QrCodeGraphic
+                  data={
+                    (receiptPrinterConfig.orderQrText || '').trim()
+                      ? (receiptPrinterConfig.orderQrText || '')
+                          .trim()
+                          .replace(/\{orderNo\}/gi, String(activeReceiptOrder.no))
+                          .replace(/\{total\}/gi, Number(activeReceiptOrder.total || 0).toFixed(2))
+                      : `WERKPAY-BON #${activeReceiptOrder.no} | Totaal: EUR ${Number(activeReceiptOrder.total || 0).toFixed(2)}`
+                  }
+                  size={isCompactRoll ? 96 : 120}
+                  align="center"
+                />
               </div>
             )}
 

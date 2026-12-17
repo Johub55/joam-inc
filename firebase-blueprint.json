@@ -18,6 +18,9 @@
         "recipe": { "type": "array" },
         "recipeDescription": { "type": "string", "maxLength": 1000 },
         "imageUrl": { "type": "string", "maxLength": 150000 },
+        "isDonation": { "type": "boolean" },
+        "customFormPrice": { "type": "boolean" },
+        "minPrice": { "type": "number" },
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "name", "price", "cat", "inStock"]

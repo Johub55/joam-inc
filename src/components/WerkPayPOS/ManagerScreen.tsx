@@ -540,6 +540,9 @@ export const ManagerScreen: React.FC = () => {
   const [newProdAutoAiPhoto, setNewProdAutoAiPhoto] = useState<boolean>(true);
   const [generatingNewProdAi, setGeneratingNewProdAi] = useState<boolean>(false);
   const [newProdOptions, setNewProdOptions] = useState<ProductOption[]>([]);
+  const [newProdIsDonation, setNewProdIsDonation] = useState<boolean>(false);
+  const [newProdCustomFormPrice, setNewProdCustomFormPrice] = useState<boolean>(false);
+  const [newProdMinPrice, setNewProdMinPrice] = useState<string>('');
 
   // Edit Product Modal State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -848,8 +851,11 @@ export const ManagerScreen: React.FC = () => {
 
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    const pr = parseFloat(newProdPrice);
-    if (!newProdName.trim() || isNaN(pr) || pr <= 0) {
+    const isFlexiblePrice = newProdIsDonation || newProdCustomFormPrice;
+    const rawPr = parseFloat(newProdPrice);
+    const pr = isFlexiblePrice && isNaN(rawPr) ? 0 : rawPr;
+    const minPr = parseFloat(newProdMinPrice);
+    if (!newProdName.trim() || isNaN(pr) || (isFlexiblePrice ? pr < 0 : pr <= 0)) {
       showToast('Vul geldige productgegevens in.', 'warning');
       return;
     }
@@ -899,7 +905,10 @@ export const ManagerScreen: React.FC = () => {
       inStock: true,
       brand: newProdBrand,
       recipeDescription: cleanRecipe || undefined,
-      options: cleanedOptions.length > 0 ? cleanedOptions : undefined
+      options: cleanedOptions.length > 0 ? cleanedOptions : undefined,
+      isDonation: newProdIsDonation || undefined,
+      customFormPrice: newProdCustomFormPrice || undefined,
+      minPrice: isFlexiblePrice && Number.isFinite(minPr) && minPr >= 0 ? minPr : undefined
     });
     setNewProdName('');
     setNewProdPrice('');
@@ -907,6 +916,9 @@ export const ManagerScreen: React.FC = () => {
     setNewProdRecipe('');
     setNewProdImageUrl('');
     setNewProdOptions([]);
+    setNewProdIsDonation(false);
+    setNewProdCustomFormPrice(false);
+    setNewProdMinPrice('');
     showToast(`Product ${cleanName} toegevoegd!`, 'success');
   };
 
@@ -3662,6 +3674,7 @@ export const ManagerScreen: React.FC = () => {
                   { key: 'showCustomerInfo', label: 'Klant op bon' },
                   { key: 'showPaymentDetails', label: 'Betaalinfo op bon' },
                   { key: 'showFooter', label: 'Voettekst tonen' },
+                  { key: 'showOrderQr', label: 'QR-code op bestelbon' },
                 ].map((toggle) => {
                   const active = Boolean((printerDraft as any)[toggle.key]);
                   return (
@@ -3713,6 +3726,20 @@ export const ManagerScreen: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {printerDraft.showOrderQr && (
+                <div className="space-y-1 text-xs">
+                  <label className="text-[11px] font-bold text-emerald-300">
+                    QR-code link / tekst op elke bestelbon (gebruik {'{orderNo}'} voor bonnummer)
+                  </label>
+                  <input
+                    value={printerDraft.orderQrText || ''}
+                    onChange={(e) => setPrinterDraft((prev) => ({ ...prev, orderQrText: e.target.value }))}
+                    className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2 text-white font-mono"
+                    placeholder="https://werkdonalds.nl/bon/{orderNo} (leeg = automatisch bonnummer)"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Live Mini Bon Preview */}
@@ -3755,6 +3782,13 @@ export const ManagerScreen: React.FC = () => {
                 </div>
                 {printerDraft.showPaymentDetails && printerDraft.receiptStyle !== 'ultra_compact' && (
                   <div className="text-[9px] text-slate-600">Betaald: WerkPay</div>
+                )}
+                {printerDraft.showOrderQr && (
+                  <div className="flex justify-center py-1 border-t border-dashed border-slate-300">
+                    <div className="w-10 h-10 border-2 border-slate-900 rounded bg-slate-100 flex items-center justify-center text-[8px] font-black text-slate-900">
+                      QR
+                    </div>
+                  </div>
                 )}
                 {printerDraft.showFooter && printerDraft.footerText && (
                   <div className="text-center text-[9px] text-slate-500 border-t border-dashed border-slate-300 pt-1">
@@ -4975,6 +5009,39 @@ export const ManagerScreen: React.FC = () => {
             </button>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newProdIsDonation}
+                onChange={e => setNewProdIsDonation(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-emerald-400"
+              />
+              <span className="font-bold">💝 Donatie (zelf bedrag kiezen)</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newProdCustomFormPrice}
+                onChange={e => setNewProdCustomFormPrice(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-cyan-400"
+              />
+              <span className="font-bold">📝 Formulier / eigen prijs</span>
+            </label>
+            <div>
+              <input
+                type="number"
+                step="0.05"
+                min="0"
+                disabled={!newProdIsDonation && !newProdCustomFormPrice}
+                value={newProdMinPrice}
+                onChange={e => setNewProdMinPrice(e.target.value)}
+                placeholder="Min. bedrag (€)"
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white disabled:opacity-40 placeholder:text-slate-500"
+              />
+            </div>
+          </div>
+
           {/* Productfoto selector + AI generator */}
           <div className="space-y-2 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5948,6 +6015,48 @@ export const ManagerScreen: React.FC = () => {
                 />
                 <span className="font-bold text-slate-300">🔥 Actieprijs</span>
               </label>
+
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingProduct.isDonation)}
+                      onChange={e => setEditingProduct({ ...editingProduct, isDonation: e.target.checked })}
+                      className="rounded border-slate-700 bg-slate-900 text-emerald-400"
+                    />
+                    <span className="font-bold text-emerald-300">💝 Zelfgekozen donatie</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingProduct.customFormPrice)}
+                      onChange={e => setEditingProduct({ ...editingProduct, customFormPrice: e.target.checked })}
+                      className="rounded border-slate-700 bg-slate-900 text-cyan-400"
+                    />
+                    <span className="font-bold text-cyan-300">📝 Formulier / eigen prijs</span>
+                  </label>
+                </div>
+                {(editingProduct.isDonation || editingProduct.customFormPrice) && (
+                  <div>
+                    <label className="text-[10px] text-slate-400 block mb-1">Minimum bedrag (€)</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      value={editingProduct.minPrice ?? ''}
+                      onChange={e =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          minPrice: e.target.value === '' ? undefined : parseFloat(e.target.value) || 0
+                        })
+                      }
+                      placeholder="Bijv. 1.00"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 text-white text-xs"
+                    />
+                  </div>
+                )}
+              </div>
 
               {/* Product Opties Aanpassen (Volledig Keuzemenu Editor + Presets) */}
               <div className="pt-3 border-t border-slate-800">
