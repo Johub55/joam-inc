@@ -15,7 +15,7 @@ export interface BrandConfig {
   headerGradient: string;
 }
 
-export type PosScreenType = 'kassa' | 'keuken' | 'afhaal' | 'pickup_control' | 'volgscherm' | 'kassa_klanten_scherm' | 'voorraad' | 'manager' | 'bonnen' | 'loyalty_terminal' | 'sumup_terminal';
+export type PosScreenType = 'kassa' | 'keuken' | 'bezorgers' | 'afhaal' | 'pickup_control' | 'volgscherm' | 'kassa_klanten_scherm' | 'voorraad' | 'manager' | 'bonnen' | 'loyalty_terminal' | 'sumup_terminal';
 
 export type WerkPayScreenType = 'wallet' | 'overboeken' | 'accounts';
 
@@ -50,6 +50,7 @@ export interface Product {
   isDonation?: boolean;
   minPrice?: number;
   customFormPrice?: boolean;
+  allergens?: string[];
 }
 
 export interface CartItem {
@@ -59,6 +60,7 @@ export interface CartItem {
   price: number;
   qty: number;
   itemNote?: string;
+  allergens?: string[];
 }
 
 export type OrderStatus =
@@ -85,6 +87,7 @@ export interface OrderItem {
   itemNote?: string;
   done?: boolean;
   stage?: OrderItemStage;
+  allergens?: string[];
 }
 
 export interface Order {
@@ -115,6 +118,20 @@ export interface Order {
     refunded?: boolean;
     refundedAt?: number;
     refundedBy?: string;
+    deliveryInfo?: {
+      name: string;
+      street: string;
+      houseNumber?: string;
+      postalCode?: string;
+      city?: string;
+      phone?: string;
+      note?: string;
+    };
+    deliveryStatus?: 'wachten' | 'klaar' | 'onderweg' | 'bezorgd';
+    driverName?: string;
+    deliveryEtaMin?: number;
+    dispatchedAt?: number;
+    deliveredAt?: number;
   };
   cashier: string;
   status: OrderStatus;
@@ -336,6 +353,12 @@ export interface ReceiptPrinterConfig {
   showPaymentDetails: boolean;
   showOrderQr?: boolean;
   orderQrText?: string;
+  antiSpamEnabled?: boolean;
+  antiSpamMaxPrintsPerWindow?: number;
+  antiSpamWindowSec?: number;
+  antiSpamMaxOrderItems?: number;
+  antiSpamMaxCustomLines?: number;
+  antiSpamMaxCustomChars?: number;
   printerHostMode: ReceiptHostMode;
   preferredPrinterDeviceId: string;
   accountFilterMode: ReceiptAccountFilterMode;
@@ -401,8 +424,15 @@ export interface RemotePrintJob {
   targetDeviceId: string;
   requestedBy: string;
   requestedByUsername: string;
+  requestedByDeviceId?: string;
+  isStaffRequest?: boolean;
   createdAt: number;
-  status: 'pending' | 'printed' | 'error';
+  status: 'pending' | 'awaiting_approval' | 'printed' | 'rejected' | 'error';
+  approvalReason?: string;
+  approvedBy?: string;
+  approvedAt?: number;
+  rejectedBy?: string;
+  rejectedReason?: string;
   printedByDeviceId?: string;
   printedAt?: number;
   errorMessage?: string;

@@ -302,6 +302,16 @@ interface AppContextType {
   toggleOrderStop: () => void;
   togglePickupClosed: () => void;
   updateOrderStatus: (orderNo: number, newStatus: OrderStatus) => Promise<void>;
+  updateOrderDeliveryMeta: (
+    orderNo: number,
+    patch: {
+      deliveryStatus?: 'wachten' | 'klaar' | 'onderweg' | 'bezorgd';
+      driverName?: string;
+      deliveryEtaMin?: number;
+      dispatchedAt?: number;
+      deliveredAt?: number;
+    }
+  ) => Promise<void>;
   toggleOrderItemDone: (orderNo: number, itemIndex: number) => void;
   updateOrderItemStage: (orderNo: number, itemIndex: number, stage: OrderItemStage) => void;
   toggleOrderPrio: (orderNo: number) => void;
@@ -421,8 +431,11 @@ interface AppContextType {
   canAccountPrint: (user: PosUser | null, paymentMethod?: string) => boolean;
   canCurrentAccountPrint: boolean;
   scanAndSyncPrinterHost: (tryAutoConnect?: boolean) => Promise<void>;
-  printOrderSmart: (order: Order) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
-  printCustomReceiptSmart: (payload: CustomReceiptPayload) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
+  printOrderSmart: (order: Order) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none'; message: string; targetLabel?: string }>;
+  printCustomReceiptSmart: (payload: CustomReceiptPayload) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none'; message: string; targetLabel?: string }>;
+  pendingPrintApprovals: RemotePrintJob[];
+  approvePrintJob: (jobId: string) => Promise<{ success: boolean; message: string }>;
+  rejectPrintJob: (jobId: string, reason?: string) => Promise<void>;
   printGiftCardReceipt: (
     card: Pick<GiftCard, 'code' | 'current_balance'> & {
       initial_balance?: number;
@@ -523,9 +536,9 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean } => {
+const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean; trackedOrderNo: number | null } => {
   if (typeof window === 'undefined') {
-    return { posScreen: 'kassa', isEmbedMode: false };
+    return { posScreen: 'kassa', isEmbedMode: false, trackedOrderNo: null };
   }
   try {
     const params = new URLSearchParams(window.location.search);
@@ -533,6 +546,14 @@ const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean }
     const screenParam = (params.get('screen') || params.get('view') || '').toLowerCase().trim();
     const embedParam = (params.get('embed') || params.get('widget') || '').toLowerCase().trim();
     const tvParam = (params.get('tv') || params.get('mode') || '').toLowerCase().trim();
+    const rawTrackParam = (params.get('track') || params.get('volg') || params.get('bon') || '').trim().replace(/^#/, '');
+    const hashTrackMatch = rawHash.match(/(?:^|[?&])(?:track|volg|bon)=#?(\d+)/i);
+    const parsedTrackNo = rawTrackParam && /^\d+$/.test(rawTrackParam)
+      ? Number(rawTrackParam)
+      : hashTrackMatch
+      ? Number(hashTrackMatch[1])
+      : null;
+    const trackedOrderNo = parsedTrackNo && Number.isFinite(parsedTrackNo) && parsedTrackNo > 0 ? parsedTrackNo : null;
 
     const isEmbedMode =
       embedParam === '1' ||
@@ -543,7 +564,9 @@ const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean }
       params.get('kiosk') === '1';
 
     let posScreen: PosScreenType = 'kassa';
-    if (
+    if (trackedOrderNo !== null || screenParam === 'volgscherm' || screenParam === 'tracking') {
+      posScreen = 'volgscherm';
+    } else if (
       screenParam === 'afhaal' ||
       screenParam === 'pickup' ||
       screenParam === 'tv' ||
@@ -558,13 +581,13 @@ const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean }
       posScreen = 'afhaal';
     } else if (screenParam === 'keuken' || screenParam === 'kds') {
       posScreen = 'keuken';
-    } else if (screenParam === 'volgscherm' || screenParam === 'tracking') {
-      posScreen = 'volgscherm';
+    } else if (screenParam === 'bezorgers' || screenParam === 'delivery') {
+      posScreen = 'bezorgers';
     }
 
-    return { posScreen, isEmbedMode };
+    return { posScreen, isEmbedMode, trackedOrderNo };
   } catch {
-    return { posScreen: 'kassa', isEmbedMode: false };
+    return { posScreen: 'kassa', isEmbedMode: false, trackedOrderNo: null };
   }
 };
 
@@ -1810,7 +1833,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   );
   const [localPrinterHardware, setLocalPrinterHardware] = useState<LocalHardwareScanResult | null>(null);
   const [printerHostsRaw, setPrinterHostsRaw] = useState<Record<string, PrinterHostInfo>>({});
+  const [pendingPrintApprovals, setPendingPrintApprovals] = useState<RemotePrintJob[]>([]);
   const processedPrintJobsRef = useRef<Set<string>>(new Set());
+  const localPrintTimestampsRef = useRef<number[]>([]);
 
   const printerHosts = useMemo(() => {
     const now = Date.now();
@@ -1974,9 +1999,154 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     receiptPrinterConfig.serialFlowControl
   ]);
 
+  const isStaffPrintDevice = useCallback((): boolean => {
+    const u = currentPosUserRef.current;
+    return Boolean(
+      managerOverride ||
+        (u && u.username !== 'bestel_kassa' && u.username !== 'gast')
+    );
+  }, [managerOverride]);
+
+  const recordDevicePrintTimestamp = useCallback((ts: number = Date.now()) => {
+    const key = `wd_print_history_${deviceId}`;
+    let arr: number[] = [];
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) arr = parsed.filter((n) => typeof n === 'number' && Number.isFinite(n));
+      }
+    } catch {}
+    const merged = Array.from(new Set([...localPrintTimestampsRef.current, ...arr, ts]))
+      .filter((t) => ts - t < 600_000)
+      .slice(-40);
+    localPrintTimestampsRef.current = merged;
+    try {
+      localStorage.setItem(key, JSON.stringify(merged));
+    } catch {}
+  }, [deviceId]);
+
+  const checkPrintAntiSpam = useCallback((opts: { order?: Order; customReceipt?: CustomReceiptPayload }): string | null => {
+    const cfg = receiptPrinterConfigRef.current;
+    if (cfg.antiSpamEnabled === false) return null;
+    if (isStaffPrintDevice()) return null;
+
+    const now = Date.now();
+    const windowMs = (cfg.antiSpamWindowSec || 120) * 1000;
+    const maxPrints = cfg.antiSpamMaxPrintsPerWindow || 3;
+
+    // 1. Check frequency from this device
+    let stored: number[] = [];
+    try {
+      const raw = localStorage.getItem(`wd_print_history_${deviceId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) stored = parsed.filter((n) => typeof n === 'number' && Number.isFinite(n));
+      }
+    } catch {}
+    const recent = Array.from(new Set([...localPrintTimestampsRef.current, ...stored]))
+      .filter((t) => now - t < windowMs);
+    localPrintTimestampsRef.current = recent;
+
+    if (recent.length >= maxPrints) {
+      return `Vaak geprint vanaf dit apparaat (${recent.length + 1}× binnen ${Math.round(windowMs / 1000)}s)`;
+    }
+
+    // 2. Check receipt length
+    if (opts.order) {
+      const maxOrderItems = cfg.antiSpamMaxOrderItems || 10;
+      const totalQty = (opts.order.items || []).reduce((s, it) => s + (Number(it.qty) || 1), 0);
+      if (totalQty >= maxOrderItems) {
+        return `Extra lange bestelbon (${totalQty} items, limiet ${maxOrderItems - 1})`;
+      }
+    }
+
+    if (opts.customReceipt) {
+      const maxLines = cfg.antiSpamMaxCustomLines || 15;
+      const maxChars = cfg.antiSpamMaxCustomChars || 500;
+      const lines = Array.isArray(opts.customReceipt.lines) ? opts.customReceipt.lines : [];
+      const totalChars = lines.reduce(
+        (s, l) => s + String(l?.text || '').length + String(l?.rightText || '').length,
+        String(opts.customReceipt.title || '').length
+      );
+      if (lines.length >= maxLines) {
+        return `Extra lange vrije bon (${lines.length} regels, limiet ${maxLines - 1})`;
+      }
+      if (totalChars >= maxChars) {
+        return `Extra lange bon-tekst (${totalChars} tekens, limiet ${maxChars - 1})`;
+      }
+    }
+
+    return null;
+  }, [deviceId, isStaffPrintDevice]);
+
+  const approvePrintJob = useCallback(async (jobId: string): Promise<{ success: boolean; message: string }> => {
+    const job = pendingPrintApprovals.find((j) => j.jobId === jobId);
+    if (!job) return { success: false, message: 'Printverzoek niet meer gevonden.' };
+    const approverName = currentPosUserRef.current?.name || 'Medewerker';
+    const localConn = receiptPrinter.getConnectionInfo();
+    const cfg = receiptPrinterConfigRef.current;
+
+    if (localConn.connected && cfg.receiptSize !== 'a4') {
+      processedPrintJobsRef.current.add(jobId);
+      try {
+        if (job.jobType === 'custom' || job.customReceipt) {
+          if (!job.customReceipt) throw new Error('Geen bon-inhoud gevonden.');
+          await receiptPrinter.printCustomReceipt(job.customReceipt, job.customReceipt.receiptSize || cfg.receiptSize, cfg);
+        } else if (job.order) {
+          await receiptPrinter.printOrder(job.order, cfg.receiptSize, cfg);
+        } else {
+          throw new Error('Printopdracht bevat geen bongegevens.');
+        }
+        await updateRemotePrintJobStatusInHub(jobId, {
+          status: 'printed',
+          approvedBy: approverName,
+          approvedAt: Date.now(),
+          printedByDeviceId: deviceId,
+          printedAt: Date.now()
+        });
+        setPendingPrintApprovals((prev) => prev.filter((j) => j.jobId !== jobId));
+        return { success: true, message: `Printverzoek geaccepteerd en geprint op ${localConn.deviceName}!` };
+      } catch (err: any) {
+        return { success: false, message: err?.message || 'Printen mislukt na goedkeuring.' };
+      }
+    }
+
+    // No local printer connected: release to connected printer host
+    const targetHost =
+      cfg.printerHostMode === 'specific' && cfg.preferredPrinterDeviceId
+        ? printerHosts.find((h) => h.deviceId === cfg.preferredPrinterDeviceId && h.connected)
+        : printerHosts.find((h) => h.connected);
+
+    await updateRemotePrintJobStatusInHub(jobId, {
+      status: 'pending',
+      targetDeviceId: targetHost?.deviceId || 'auto',
+      approvedBy: approverName,
+      approvedAt: Date.now(),
+      createdAt: Date.now()
+    });
+    setPendingPrintApprovals((prev) => prev.filter((j) => j.jobId !== jobId));
+    return {
+      success: true,
+      message: targetHost
+        ? `Goedgekeurd! Bon wordt geprint op ${targetHost.deviceLabel}.`
+        : 'Goedgekeurd! Bon wacht op een verbonden bonprinter.'
+    };
+  }, [deviceId, pendingPrintApprovals, printerHosts]);
+
+  const rejectPrintJob = useCallback(async (jobId: string, reason?: string): Promise<void> => {
+    const rejectorName = currentPosUserRef.current?.name || 'Medewerker';
+    await updateRemotePrintJobStatusInHub(jobId, {
+      status: 'rejected',
+      rejectedBy: rejectorName,
+      rejectedReason: reason || `Geweigerd door ${rejectorName}`
+    }).catch(() => {});
+    setPendingPrintApprovals((prev) => prev.filter((j) => j.jobId !== jobId));
+  }, []);
+
   const printOrderSmart = useCallback(async (order: Order): Promise<{
     success: boolean;
-    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none';
+    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none';
     message: string;
     targetLabel?: string;
   }> => {
@@ -1984,6 +2154,33 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const allowed = canAccountPrintWithConfig(currentPosUserRef.current, order.paymentMethod, cfg);
     if (!allowed) {
       return { success: false, mode: 'blocked', message: 'Printen is uitgeschakeld voor dit account.' };
+    }
+
+    const spamReason = checkPrintAntiSpam({ order });
+    if (spamReason) {
+      const targetHost =
+        cfg.printerHostMode === 'specific' && cfg.preferredPrinterDeviceId
+          ? printerHosts.find((h) => h.deviceId === cfg.preferredPrinterDeviceId && h.connected)
+          : printerHosts.find((h) => h.connected);
+      const job: RemotePrintJob = {
+        jobId: `appr_${order.no}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        orderNo: order.no,
+        order,
+        targetDeviceId: targetHost?.deviceId || 'auto',
+        requestedBy: currentPosUserRef.current?.name || 'Klant',
+        requestedByUsername: currentPosUserRef.current?.username || 'gast',
+        requestedByDeviceId: deviceId,
+        isStaffRequest: false,
+        createdAt: Date.now(),
+        status: 'awaiting_approval',
+        approvalReason: spamReason
+      };
+      await enqueueRemotePrintJobInHub(job);
+      return {
+        success: false,
+        mode: 'awaiting_approval',
+        message: `Anti-spam: melding verstuurd naar medewerker ter goedkeuring (${spamReason}).`
+      };
     }
 
     const localConn = receiptPrinter.getConnectionInfo();
@@ -1995,6 +2192,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (useLocalDirect && cfg.receiptSize !== 'a4') {
       await receiptPrinter.printOrder(order, cfg.receiptSize, cfg);
+      recordDevicePrintTimestamp();
       return {
         success: true,
         mode: 'local',
@@ -2017,10 +2215,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           targetDeviceId: targetHost.deviceId,
           requestedBy: currentPosUserRef.current?.name || 'Kassa',
           requestedByUsername: currentPosUserRef.current?.username || 'gast',
+          requestedByDeviceId: deviceId,
+          isStaffRequest: isStaffPrintDevice(),
           createdAt: Date.now(),
           status: 'pending'
         };
         await enqueueRemotePrintJobInHub(job);
+        recordDevicePrintTimestamp();
         return {
           success: true,
           mode: 'remote',
@@ -2035,16 +2236,45 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       mode: 'none',
       message: 'Geen actieve bonprinter (Netwerk/USB-Serieel) gevonden op de verbonden apparaten.'
     };
-  }, [deviceId, printerHosts]);
+  }, [deviceId, printerHosts, checkPrintAntiSpam, recordDevicePrintTimestamp, isStaffPrintDevice]);
 
   const printCustomReceiptSmart = useCallback(async (payload: CustomReceiptPayload): Promise<{
     success: boolean;
-    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none';
+    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none';
     message: string;
     targetLabel?: string;
   }> => {
     const cfg = receiptPrinterConfigRef.current;
     const effectiveSize = payload.receiptSize || cfg.receiptSize || '80mm';
+
+    const spamReason = checkPrintAntiSpam({ customReceipt: payload });
+    if (spamReason) {
+      const targetHost =
+        cfg.printerHostMode === 'specific' && cfg.preferredPrinterDeviceId
+          ? printerHosts.find((h) => h.deviceId === cfg.preferredPrinterDeviceId && h.connected)
+          : printerHosts.find((h) => h.connected);
+      const job: RemotePrintJob = {
+        jobId: `appr_custom_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        jobType: 'custom',
+        orderNo: 0,
+        customReceipt: payload,
+        targetDeviceId: targetHost?.deviceId || 'auto',
+        requestedBy: currentPosUserRef.current?.name || 'Klant',
+        requestedByUsername: currentPosUserRef.current?.username || 'gast',
+        requestedByDeviceId: deviceId,
+        isStaffRequest: false,
+        createdAt: Date.now(),
+        status: 'awaiting_approval',
+        approvalReason: spamReason
+      };
+      await enqueueRemotePrintJobInHub(job);
+      return {
+        success: false,
+        mode: 'awaiting_approval',
+        message: `Anti-spam: melding verstuurd naar medewerker ter goedkeuring (${spamReason}).`
+      };
+    }
+
     const localConn = receiptPrinter.getConnectionInfo();
     const useLocalDirect =
       localConn.connected &&
@@ -2054,6 +2284,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (useLocalDirect && effectiveSize !== 'a4') {
       await receiptPrinter.printCustomReceipt(payload, effectiveSize, cfg);
+      recordDevicePrintTimestamp();
       const label = payload.title?.trim() || 'Custom bon';
       return {
         success: true,
@@ -2078,10 +2309,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           targetDeviceId: targetHost.deviceId,
           requestedBy: currentPosUserRef.current?.name || 'Medewerker',
           requestedByUsername: currentPosUserRef.current?.username || 'gast',
+          requestedByDeviceId: deviceId,
+          isStaffRequest: isStaffPrintDevice(),
           createdAt: Date.now(),
           status: 'pending'
         };
         await enqueueRemotePrintJobInHub(job);
+        recordDevicePrintTimestamp();
         const label = payload.title?.trim() || 'Custom bon';
         return {
           success: true,
@@ -2100,7 +2334,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           ? 'A4 formaat wordt via Browser / PDF Print afgedrukt.'
           : 'Geen actieve bonprinter (Netwerk/USB-Serieel) gevonden op de verbonden apparaten.'
     };
-  }, [deviceId, printerHosts]);
+  }, [deviceId, printerHosts, checkPrintAntiSpam, recordDevicePrintTimestamp, isStaffPrintDevice]);
 
   const printGiftCardReceipt = useCallback(async (
     card: Pick<GiftCard, 'code' | 'current_balance'> & {
@@ -2112,7 +2346,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   ): Promise<{
     success: boolean;
-    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none';
+    mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none';
     message: string;
     targetLabel?: string;
   }> => {
@@ -2278,7 +2512,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [activeReceiptOrder, setActiveReceiptOrder] = useState<Order | null>(null);
   const [activeCustomReceipt, setActiveCustomReceipt] = useState<CustomReceiptPayload | null>(null);
-  const [trackedOrderNo, setTrackedOrderNoInternal] = useState<number | null>(null);
+  const [trackedOrderNo, setTrackedOrderNoInternal] = useState<number | null>(initialLaunch.trackedOrderNo);
 
   const setTrackedOrderNo = useCallback((orderNo: number | null) => {
     setTrackedOrderNoInternal(orderNo);
@@ -3765,6 +3999,16 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setPrinterHostsRaw(hub.hosts);
         }
 
+        if (hub.printJobs && typeof hub.printJobs === 'object') {
+          const nowTs = Date.now();
+          const awaiting = (Object.values(hub.printJobs) as RemotePrintJob[])
+            .filter((j) => j && typeof j === 'object' && j.status === 'awaiting_approval' && j.createdAt && nowTs - j.createdAt < 600_000)
+            .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+          setPendingPrintApprovals(awaiting);
+        } else {
+          setPendingPrintApprovals([]);
+        }
+
         const localConn = receiptPrinter.getConnectionInfo();
         const cfg = receiptPrinterConfigRef.current;
         if (
@@ -4575,12 +4819,17 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
 
     // 3. Create the order
-    const orderItems = cart.map(x => ({
-      name: x.name,
-      qty: x.qty,
-      price: x.price,
-      itemNote: x.itemNote
-    }));
+    const orderItems = cart.map(x => {
+      const matchedProd = products.find(p => p.id === x.productId || p.name === x.name);
+      const allergens = x.allergens && x.allergens.length > 0 ? x.allergens : matchedProd?.allergens;
+      return {
+        name: x.name,
+        qty: x.qty,
+        price: x.price,
+        itemNote: x.itemNote,
+        ...(allergens && allergens.length > 0 ? { allergens } : {})
+      };
+    });
 
     const newOrder: Order = {
       id: Date.now(),
@@ -5204,6 +5453,53 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       await saveOrderToFirestore(updatedOrder);
     } catch (err) {
       console.warn('Firestore order status queued offline:', err);
+      enqueueOfflineMutation({ type: 'order', payload: updatedOrder });
+    }
+  };
+
+  const updateOrderDeliveryMeta = async (
+    orderNum: number,
+    patch: {
+      deliveryStatus?: 'wachten' | 'klaar' | 'onderweg' | 'bezorgd';
+      driverName?: string;
+      deliveryEtaMin?: number;
+      dispatchedAt?: number;
+      deliveredAt?: number;
+    }
+  ) => {
+    const now = Date.now();
+    const currentOrder = ordersRef.current.find(o => o.no === orderNum);
+    if (!currentOrder) return;
+
+    const nextPaymentMeta = {
+      ...(currentOrder.paymentMeta || {}),
+      ...(patch.deliveryStatus !== undefined ? { deliveryStatus: patch.deliveryStatus } : {}),
+      ...(patch.driverName !== undefined ? { driverName: patch.driverName.trim().slice(0, 80) } : {}),
+      ...(patch.deliveryEtaMin !== undefined ? { deliveryEtaMin: patch.deliveryEtaMin } : {}),
+      ...(patch.dispatchedAt !== undefined ? { dispatchedAt: patch.dispatchedAt } : {}),
+      ...(patch.deliveredAt !== undefined ? { deliveredAt: patch.deliveredAt } : {}),
+    };
+
+    const updatedOrder: Order = {
+      ...currentOrder,
+      paymentMeta: nextPaymentMeta,
+      updatedAt: now,
+    };
+
+    setOrders(prev => {
+      const next = prev.map(o => (o.no === orderNum ? updatedOrder : o));
+      try {
+        localStorage.setItem('wd_orders', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    broadcastSync('SYNC_ORDER_STATUS', { orderNo: orderNum, status: updatedOrder.status, updatedAt: now });
+
+    try {
+      await saveOrderToFirestore(updatedOrder);
+    } catch (err) {
+      console.warn('Firestore delivery meta queued offline:', err);
       enqueueOfflineMutation({ type: 'order', payload: updatedOrder });
     }
   };
@@ -7953,6 +8249,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         toggleOrderStop,
         togglePickupClosed,
         updateOrderStatus,
+        updateOrderDeliveryMeta,
         toggleOrderItemDone,
         updateOrderItemStage,
         toggleOrderPrio,
@@ -8028,6 +8325,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         scanAndSyncPrinterHost,
         printOrderSmart,
         printCustomReceiptSmart,
+        pendingPrintApprovals,
+        approvePrintJob,
+        rejectPrintJob,
         printGiftCardReceipt,
         myOrderNumbers,
         addMyOrderNumber,

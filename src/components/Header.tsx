@@ -36,7 +36,8 @@ import {
   Lock,
   Printer,
   Monitor,
-  Headphones
+  Headphones,
+  Bike
 } from 'lucide-react';
 import { getStatusMeta, isOrderInProgress } from '../services/orderStatus';
 
@@ -143,6 +144,10 @@ export const Header: React.FC<HeaderProps> = ({
     }
     if (screen === 'keuken' && !canAccessKitchen) {
       showToast('Geen toegang tot de keuken. Als je dit recht niet hebt mag je dit scherm niet openen.', 'error');
+      return;
+    }
+    if (screen === 'bezorgers' && !isLoggedInStaff) {
+      showToast('Log eerst in als medewerker om het bezorgersoverzicht te openen.', 'error');
       return;
     }
     if (screen === 'voorraad' && !canAccessInventory) {
@@ -697,6 +702,36 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </button>
           )}
+
+          {/* Bezorgers & Route - strictly hidden from customers */}
+          {!isCustomer && isLoggedInStaff && (() => {
+            const activeDeliveryCount = orders.filter(
+              o =>
+                o.orderType === 'delivery' &&
+                o.status !== 'geannuleerd' &&
+                o.status !== 'cancelled' &&
+                o.status !== 'afgehaald' &&
+                o.status !== 'archived' &&
+                o.paymentMeta?.deliveryStatus !== 'bezorgd'
+            ).length;
+            return (
+              <button
+                onClick={() => handleSelectPosScreen('bezorgers')}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                  posScreen === 'bezorgers' ? 'bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/25' : 'text-slate-300 hover:bg-slate-800'
+                }`}
+                title="Overzicht van actieve bezorgingen, routevolgorde & Google Maps links"
+              >
+                <Bike className="w-4 h-4" />
+                <span>Bezorgers</span>
+                {activeDeliveryCount > 0 && (
+                  <span className={`px-1.5 py-0.2 rounded-full font-black text-[10px] ${posScreen === 'bezorgers' ? 'bg-slate-950 text-amber-400' : 'bg-amber-500 text-slate-950'}`}>
+                    {activeDeliveryCount}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
 
           {/* Voorraad & Inkoop - strictly hidden from customers */}
           {!isCustomer && canAccessInventory && (

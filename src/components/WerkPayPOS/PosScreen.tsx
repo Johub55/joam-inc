@@ -40,6 +40,12 @@ import {
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { getProductImagePresentation } from '../../services/productImages';
+import {
+  ALLERGEN_FILTER_IDS,
+  getAllergenMeta,
+  matchesDietaryFilters,
+  normalizeAllergens
+} from '../../services/allergens';
 
 interface PosScreenProps {
   onOpenPaymentModal: () => void;
@@ -129,6 +135,30 @@ const ProductGridCard: React.FC<{
           <h3 className={`font-bold ${TITLE_TEXT_CLASS[iconSize]} text-slate-100 line-clamp-2 break-words`} title={prod.name}>
             {prod.name}
           </h3>
+          {(() => {
+            const tags = normalizeAllergens(prod.allergens);
+            if (tags.length === 0) return null;
+            return (
+              <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                {tags.slice(0, 3).map(tagId => {
+                  const meta = getAllergenMeta(tagId);
+                  if (!meta) return null;
+                  return (
+                    <span
+                      key={tagId}
+                      className={`text-[9px] font-bold px-1 py-0.2 rounded border leading-tight ${meta.badgeClass}`}
+                      title={meta.label}
+                    >
+                      {meta.emoji} {meta.shortLabel}
+                    </span>
+                  );
+                })}
+                {tags.length > 3 && (
+                  <span className="text-[9px] font-bold text-slate-400">+{tags.length - 3}</span>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -399,6 +429,13 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   // Coupons input
   const [typedCoupon, setTypedCoupon] = useState<string>('');
   const [couponFeedback, setCouponFeedback] = useState<string>('');
+  const [selectedDietaryFilters, setSelectedDietaryFilters] = useState<string[]>([]);
+
+  const toggleDietaryFilter = useCallback((id: string) => {
+    setSelectedDietaryFilters(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  }, []);
 
   // Categories list (put Voordeelmenu's right after Alles when present)
   const categories = useMemo(() => {
@@ -418,10 +455,11 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
 
     if (q && !customBranding.realRestaurantMode) {
       const matches = products.filter(p =>
-        p.name.toLowerCase().includes(q) ||
-        p.cat.toLowerCase().includes(q) ||
-        String(p.brand || '').toLowerCase().includes(q) ||
-        (idQuery.length > 0 && String(p.id).includes(idQuery))
+        (p.name.toLowerCase().includes(q) ||
+          p.cat.toLowerCase().includes(q) ||
+          String(p.brand || '').toLowerCase().includes(q) ||
+          (idQuery.length > 0 && String(p.id).includes(idQuery))) &&
+        matchesDietaryFilters(p, selectedDietaryFilters)
       );
       return [...matches].sort((a, b) => {
         const aIsCurrent = isKoekploeg ? (a.brand === 'koekploeg' || a.id >= 200) : (a.brand !== 'koekploeg' && a.id < 200);
@@ -439,9 +477,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
         p.name.toLowerCase().includes(q) ||
         p.cat.toLowerCase().includes(q) ||
         (idQuery.length > 0 && String(p.id).includes(idQuery));
-      return matchCat && matchQuery;
+      return matchCat && matchQuery && matchesDietaryFilters(p, selectedDietaryFilters);
     });
-  }, [displayProducts, products, selectedCat, searchQuery, customBranding.realRestaurantMode, isKoekploeg]);
+  }, [displayProducts, products, selectedCat, searchQuery, customBranding.realRestaurantMode, isKoekploeg, selectedDietaryFilters]);
 
   // Filtered drinks for menu selection
   const filteredMenuDrinks = useMemo(() => {
@@ -1146,6 +1184,41 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
               {cat}
             </button>
           ))}
+        </div>
+
+        {/* Dietary & Allergen Filter Bar */}
+        <div className="px-2.5 sm:px-4 py-1.5 border-b border-slate-800/80 bg-slate-950/50 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider shrink-0 mr-0.5">
+            Dieet:
+          </span>
+          {ALLERGEN_FILTER_IDS.map(filterId => {
+            const meta = getAllergenMeta(filterId);
+            if (!meta) return null;
+            const active = selectedDietaryFilters.includes(filterId);
+            return (
+              <button
+                key={filterId}
+                type="button"
+                onClick={() => toggleDietaryFilter(filterId)}
+                className={`px-2 py-0.5 rounded-lg text-[11px] font-bold whitespace-nowrap border transition ${
+                  active
+                    ? meta.filterActiveClass
+                    : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                {meta.emoji} {meta.filterLabel}
+              </button>
+            );
+          })}
+          {selectedDietaryFilters.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedDietaryFilters([])}
+              className="px-2 py-0.5 rounded-lg text-[11px] font-bold text-rose-300 bg-rose-500/15 border border-rose-500/30 hover:bg-rose-500/25 whitespace-nowrap transition"
+            >
+              Reset
+            </button>
+          )}
         </div>
 
         {/* Products Grid */}

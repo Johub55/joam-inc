@@ -98,8 +98,36 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const [paymentMethod, setPaymentMethod] = useState<'workpay' | 'cash' | 'giftcard'>('workpay');
   const [orderType, setOrderType] = useState<'dine_in' | 'takeaway' | 'delivery'>('dine_in');
   const [identifier, setIdentifier] = useState<string>('');
+  const [deliveryName, setDeliveryName] = useState<string>('');
+  const [deliveryStreet, setDeliveryStreet] = useState<string>('');
+  const [deliveryHouseNumber, setDeliveryHouseNumber] = useState<string>('');
+  const [deliveryPostalCode, setDeliveryPostalCode] = useState<string>('');
+  const [deliveryCity, setDeliveryCity] = useState<string>('');
+  const [deliveryPhone, setDeliveryPhone] = useState<string>('');
+  const [deliveryNote, setDeliveryNote] = useState<string>('');
   const [tempCouponCode, setTempCouponCode] = useState<string>('');
   const [identifierError, setIdentifierError] = useState<boolean>(false);
+
+  const buildDeliveryInfo = () => ({
+    name: deliveryName.trim(),
+    street: deliveryStreet.trim(),
+    houseNumber: deliveryHouseNumber.trim() || undefined,
+    postalCode: deliveryPostalCode.trim() || undefined,
+    city: deliveryCity.trim() || undefined,
+    phone: deliveryPhone.trim() || undefined,
+    note: deliveryNote.trim() || undefined,
+  });
+
+  const buildEffectiveIdentifier = () => {
+    if (orderType === 'delivery') {
+      const addr = `${deliveryStreet.trim()} ${deliveryHouseNumber.trim()}`.trim();
+      const loc = [addr, deliveryCity.trim()].filter(Boolean).join(', ');
+      const nm = deliveryName.trim();
+      if (nm && loc) return `${nm} • ${loc}`;
+      return nm || loc || identifier.trim();
+    }
+    return identifier.trim();
+  };
 
   const [isCouponsUnlocked, setIsCouponsUnlocked] = useState<boolean>(false);
   const [showStaffCouponUnlock, setShowStaffCouponUnlock] = useState<boolean>(false);
@@ -575,12 +603,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     if (found.status === 'approved') {
       cashCheckoutInFlightRef.current = true;
       setIsProcessing(true);
-      const targetIdentifier = identifier.trim() || found.identifier || (orderType === 'dine_in' ? 'Eetzaal' : 'Meenemen');
+      const targetIdentifier = buildEffectiveIdentifier() || found.identifier || (orderType === 'dine_in' ? 'Eetzaal' : orderType === 'delivery' ? 'Bezorgen' : 'Meenemen');
       processCheckout('cash', orderType, targetIdentifier, {
         cashRequestId: found.id,
         received: found.received,
         change: found.change,
         cashier: found.approvedBy || 'Kassamedewerker',
+        ...(orderType === 'delivery' ? { deliveryInfo: buildDeliveryInfo(), note: deliveryNote.trim() || undefined } : {}),
         ...(activeLoyaltyCustomer ? { loyaltyPhone: activeLoyaltyCustomer.phone, loyaltyCustomerName: activeLoyaltyCustomer.name } : {})
       }).then(res => {
         setIsProcessing(false);
@@ -617,13 +646,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const handleConfirmPayment = async () => {
     setErrorMessage('');
 
-    if (!identifier.trim()) {
+    const effectiveIdentifier = buildEffectiveIdentifier();
+    if (orderType === 'delivery') {
+      if (!deliveryName.trim() || !deliveryStreet.trim() || !deliveryHouseNumber.trim()) {
+        setIdentifierError(true);
+        setErrorMessage('Vul bij bezorgen verplicht je naam, straatnaam en huisnummer in.');
+        return;
+      }
+    } else if (!effectiveIdentifier) {
       setIdentifierError(true);
       setErrorMessage(
         orderType === 'dine_in'
           ? 'Voer verplicht een tafelnummer of klantnaam in.'
-          : orderType === 'delivery'
-          ? 'Voer verplicht een bezorgadres en naam in.'
           : 'Voer verplicht een klantnaam of bestelcode in.'
       );
       return;
@@ -637,7 +671,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
           orderNo,
           finalTotal,
           orderType,
-          identifier.trim() || (orderType === 'dine_in' ? 'Eetzaal' : 'Meenemen')
+          effectiveIdentifier || (orderType === 'dine_in' ? 'Eetzaal' : orderType === 'delivery' ? 'Bezorgen' : 'Meenemen')
         );
         setWaitingCashRequest(req);
         return;
@@ -714,7 +748,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
         meta.loyaltyCustomerName = activeLoyaltyCustomer.name;
       }
 
-      const res = await processCheckout(paymentMethod, orderType, identifier, meta);
+      if (orderType === 'delivery') {
+        meta.deliveryInfo = buildDeliveryInfo();
+        if (deliveryNote.trim()) {
+          meta.note = deliveryNote.trim();
+        }
+      }
+
+      const res = await processCheckout(paymentMethod, orderType, effectiveIdentifier, meta);
       if (!res.success) {
         setErrorMessage(res.message);
         setIsProcessing(false);
@@ -737,13 +778,17 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     setErrorMessage('');
 
     try {
-      const targetIdentifier = identifier.trim() || (orderType === 'dine_in' ? 'Tafel -' : 'Afhaal');
+      const targetIdentifier = buildEffectiveIdentifier() || (orderType === 'dine_in' ? 'Tafel -' : orderType === 'delivery' ? 'Bezorgen' : 'Afhaal');
       const meta: any = {
         received: data.received,
         change: data.change,
         cashier: data.acceptedBy,
         approvalPin: data.approvalPin
       };
+      if (orderType === 'delivery') {
+        meta.deliveryInfo = buildDeliveryInfo();
+        if (deliveryNote.trim()) meta.note = deliveryNote.trim();
+      }
       if (activeLoyaltyCustomer) {
         meta.loyaltyPhone = activeLoyaltyCustomer.phone;
         meta.loyaltyCustomerName = activeLoyaltyCustomer.name;
@@ -874,48 +919,160 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                   </div>
                 </div>
 
-          <div>
-            <label className="text-xs text-slate-400 font-semibold block mb-1 flex items-center justify-between">
-              <span>
-                {orderType === 'dine_in'
-                  ? 'Tafelnummer of Klantnaam'
-                  : orderType === 'delivery'
-                  ? 'Bezorgadres & Klantnaam (Geen omroep)'
-                  : 'Klantnaam of Bestelcode'}
-              </span>
-              <span className="text-rose-400 text-[10px] font-black uppercase flex items-center gap-0.5">
-                <span className="w-1.5 h-1.5 bg-rose-400 rounded-full inline-block mr-1" />
-                * Verplicht veld
-              </span>
-            </label>
-            <input
-              type="text"
-              value={identifier}
-              onChange={e => {
-                setIdentifier(e.target.value);
-                if (e.target.value.trim()) {
-                  setIdentifierError(false);
-                }
-              }}
-              placeholder={
-                orderType === 'dine_in'
-                  ? 'bijv. Tafel 4 of Jan'
-                  : orderType === 'delivery'
-                  ? 'bijv. Dorpsstraat 12 (Jan)'
-                  : 'bijv. Afhaal Jan'
-              }
-              className={`w-full bg-slate-900 border rounded-xl px-3.5 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition ${
-                identifierError 
-                  ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' 
-                  : 'border-slate-800 focus:border-blue-500'
-              }`}
-            />
-            {orderType === 'delivery' && (
-              <p className="text-[11px] text-amber-400/90 font-medium mt-1">
+          {orderType === 'delivery' ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs text-slate-300 font-bold">
+                  Bezorggegevens (Geen omroep)
+                </label>
+                <span className="text-rose-400 text-[10px] font-black uppercase flex items-center gap-0.5">
+                  <span className="w-1.5 h-1.5 bg-rose-400 rounded-full inline-block mr-1" />
+                  Naam, straat &amp; nr. verplicht
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1">Naam klant *</label>
+                  <input
+                    type="text"
+                    value={deliveryName}
+                    onChange={e => {
+                      setDeliveryName(e.target.value);
+                      if (e.target.value.trim()) setIdentifierError(false);
+                    }}
+                    placeholder="bijv. Jan Jansen"
+                    className={`w-full bg-slate-900 border rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition ${
+                      identifierError && !deliveryName.trim()
+                        ? 'border-rose-500 ring-2 ring-rose-500/20'
+                        : 'border-slate-800 focus:border-amber-400'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1">Telefoonnummer</label>
+                  <input
+                    type="tel"
+                    value={deliveryPhone}
+                    onChange={e => setDeliveryPhone(e.target.value)}
+                    placeholder="bijv. 06-12345678"
+                    className="w-full bg-slate-900 border border-slate-800 focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <div className="col-span-8">
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1">Straatnaam *</label>
+                  <input
+                    type="text"
+                    value={deliveryStreet}
+                    onChange={e => {
+                      setDeliveryStreet(e.target.value);
+                      if (e.target.value.trim()) setIdentifierError(false);
+                    }}
+                    placeholder="bijv. Dorpsstraat"
+                    className={`w-full bg-slate-900 border rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition ${
+                      identifierError && !deliveryStreet.trim()
+                        ? 'border-rose-500 ring-2 ring-rose-500/20'
+                        : 'border-slate-800 focus:border-amber-400'
+                    }`}
+                  />
+                </div>
+                <div className="col-span-4">
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1">Huisnr. *</label>
+                  <input
+                    type="text"
+                    value={deliveryHouseNumber}
+                    onChange={e => {
+                      setDeliveryHouseNumber(e.target.value);
+                      if (e.target.value.trim()) setIdentifierError(false);
+                    }}
+                    placeholder="bijv. 12A"
+                    className={`w-full bg-slate-900 border rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition ${
+                      identifierError && !deliveryHouseNumber.trim()
+                        ? 'border-rose-500 ring-2 ring-rose-500/20'
+                        : 'border-slate-800 focus:border-amber-400'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <div className="col-span-5">
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1">Postcode</label>
+                  <input
+                    type="text"
+                    value={deliveryPostalCode}
+                    onChange={e => setDeliveryPostalCode(e.target.value)}
+                    placeholder="bijv. 1234 AB"
+                    className="w-full bg-slate-900 border border-slate-800 focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition"
+                  />
+                </div>
+                <div className="col-span-7">
+                  <label className="text-[10px] font-bold text-slate-400 block mb-1">Woonplaats</label>
+                  <input
+                    type="text"
+                    value={deliveryCity}
+                    onChange={e => setDeliveryCity(e.target.value)}
+                    placeholder="bijv. Utrecht"
+                    className="w-full bg-slate-900 border border-slate-800 focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold text-slate-400 block mb-1">
+                  Bezorginstructies / etage / bel-info (optioneel)
+                </label>
+                <input
+                  type="text"
+                  value={deliveryNote}
+                  onChange={e => setDeliveryNote(e.target.value)}
+                  placeholder="bijv. Bel 2e etage, achterom of niet aanbellen"
+                  className="w-full bg-slate-900 border border-slate-800 focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition"
+                />
+              </div>
+
+              <p className="text-[11px] text-amber-400/90 font-medium">
                 ℹ️ Bezorgbestellingen worden niet omgeroepen via de speakers en niet op het afhaalscherm getoond.
               </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div>
+              <label className="text-xs text-slate-400 font-semibold block mb-1 flex items-center justify-between">
+                <span>
+                  {orderType === 'dine_in'
+                    ? 'Tafelnummer of Klantnaam'
+                    : 'Klantnaam of Bestelcode'}
+                </span>
+                <span className="text-rose-400 text-[10px] font-black uppercase flex items-center gap-0.5">
+                  <span className="w-1.5 h-1.5 bg-rose-400 rounded-full inline-block mr-1" />
+                  * Verplicht veld
+                </span>
+              </label>
+              <input
+                type="text"
+                value={identifier}
+                onChange={e => {
+                  setIdentifier(e.target.value);
+                  if (e.target.value.trim()) {
+                    setIdentifierError(false);
+                  }
+                }}
+                placeholder={
+                  orderType === 'dine_in'
+                    ? 'bijv. Tafel 4 of Jan'
+                    : 'bijv. Afhaal Jan'
+                }
+                className={`w-full bg-slate-900 border rounded-xl px-3.5 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none transition ${
+                  identifierError 
+                    ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500' 
+                    : 'border-slate-800 focus:border-blue-500'
+                }`}
+              />
+            </div>
+          )}
           </div>
 
           {/* WerkLoyalty Spaarprogramma Card */}

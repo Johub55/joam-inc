@@ -6,6 +6,7 @@ import { PosScreen } from './components/WerkPayPOS/PosScreen';
 import { ReceiptModal } from './components/WerkPayPOS/ReceiptModal';
 import { PaymentModal } from './components/WerkPayPOS/PaymentModal';
 import { StaffCashRequestNotifier } from './components/WerkPayPOS/StaffCashRequestNotifier';
+import { StaffPrintApprovalNotifier } from './components/WerkPayPOS/StaffPrintApprovalNotifier';
 import { StaffPaalPairingNotifier } from './components/WerkPayPOS/StaffPaalPairingNotifier';
 import { TerminalBellNotifier } from './components/WerkPayPOS/TerminalBellNotifier';
 import { AutoUpdateBanner } from './components/AutoUpdateBanner';
@@ -15,6 +16,7 @@ import { TwoFactorSetupModal } from './components/TwoFactorSetupModal';
 import { SystemLockScreen } from './components/WerkPayPOS/SystemLockScreen';
 import { FirstRunSetupModal } from './components/WerkPayPOS/FirstRunSetupModal';
 import { KitchenScreen } from './components/WerkPayPOS/KitchenScreen';
+import { DeliveryScreen } from './components/WerkPayPOS/DeliveryScreen';
 import { PickupScreen } from './components/WerkPayPOS/PickupScreen';
 import { PickupControlScreen } from './components/WerkPayPOS/PickupControlScreen';
 import { InventoryScreen } from './components/WerkPayPOS/InventoryScreen';
@@ -352,6 +354,7 @@ const MainLayout: React.FC = () => {
                 <PosScreen onOpenPaymentModal={() => setShowPaymentModal(true)} />
               )}
               {posScreen === 'keuken' && <KitchenScreen />}
+              {posScreen === 'bezorgers' && isLoggedInStaff && <DeliveryScreen />}
               {posScreen === 'afhaal' && <PickupScreen />}
               {posScreen === 'pickup_control' && <PickupControlScreen />}
               {posScreen === 'voorraad' && <InventoryScreen />}
@@ -432,6 +435,7 @@ const MainLayout: React.FC = () => {
       {/* Global Modals & Notifications */}
       <AppToast />
       {!isEmbedMode && <StaffCashRequestNotifier />}
+      {!isEmbedMode && <StaffPrintApprovalNotifier />}
       {!isEmbedMode && <StaffPaalPairingNotifier />}
       {!isEmbedMode && <TerminalBellNotifier />}
       <ReceiptModal />

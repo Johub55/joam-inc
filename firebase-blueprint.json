@@ -21,6 +21,7 @@
         "isDonation": { "type": "boolean" },
         "customFormPrice": { "type": "boolean" },
         "minPrice": { "type": "number" },
+        "allergens": { "type": "array" },
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "name", "price", "cat", "inStock"]

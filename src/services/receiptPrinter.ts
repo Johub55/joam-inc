@@ -131,7 +131,7 @@ export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   cutPaper: true,
   compactText: true,
   leftOffsetCols: 0,
-  autoPrintOnOrder: false,
+  autoPrintOnOrder: true,
   openCashDrawer: false,
   showReceiptPopup: true,
   hidePopupForBlockedAccounts: false,
@@ -144,14 +144,47 @@ export const DEFAULT_RECEIPT_PRINTER_CONFIG: ReceiptPrinterConfig = {
   showItemNotes: true,
   showCustomerInfo: true,
   showPaymentDetails: false,
-  showOrderQr: false,
+  showOrderQr: true,
   orderQrText: '',
+  antiSpamEnabled: true,
+  antiSpamMaxPrintsPerWindow: 3,
+  antiSpamWindowSec: 120,
+  antiSpamMaxOrderItems: 10,
+  antiSpamMaxCustomLines: 15,
+  antiSpamMaxCustomChars: 500,
   printerHostMode: 'auto',
   preferredPrinterDeviceId: '',
   accountFilterMode: 'all',
   selectedAccounts: [],
   allowedPaymentMethods: ['workpay', 'cash', 'giftcard'],
 };
+
+export function resolveOrderTrackingUrl(
+  orderNo: number | string,
+  total: number = 0,
+  customTemplate?: string
+): string {
+  const numStr = String(orderNo ?? '').trim();
+  const totalStr = Number(total || 0).toFixed(2);
+  const template = String(customTemplate || '').trim();
+  const baseUrl =
+    typeof window !== 'undefined' && window.location
+      ? `${window.location.origin}${window.location.pathname}`
+      : '';
+
+  if (template) {
+    return template
+      .replace(/\{baseUrl\}/gi, baseUrl)
+      .replace(/\{orderNo\}/gi, numStr)
+      .replace(/\{total\}/gi, totalStr);
+  }
+
+  if (baseUrl) {
+    return `${baseUrl}?screen=volgscherm&track=${encodeURIComponent(numStr)}`;
+  }
+
+  return `WERKPAY-BON #${numStr} | Totaal: EUR ${totalStr}`;
+}
 
 export function parseNetworkTarget(
   rawHost?: string,
@@ -263,7 +296,7 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
     leftOffsetCols: Number.isFinite(Number(src.leftOffsetCols))
       ? Math.max(-8, Math.min(6, Math.round(Number(src.leftOffsetCols))))
       : 0,
-    autoPrintOnOrder: Boolean(src.autoPrintOnOrder),
+    autoPrintOnOrder: src.autoPrintOnOrder !== undefined ? Boolean(src.autoPrintOnOrder) : true,
     openCashDrawer: Boolean(src.openCashDrawer),
     showReceiptPopup: src.showReceiptPopup !== undefined ? Boolean(src.showReceiptPopup) : true,
     hidePopupForBlockedAccounts: Boolean(src.hidePopupForBlockedAccounts),
@@ -282,11 +315,27 @@ export function normalizeReceiptPrinterConfig(raw: any): ReceiptPrinterConfig {
     showItemNotes: src.showItemNotes !== undefined ? Boolean(src.showItemNotes) : true,
     showCustomerInfo: src.showCustomerInfo !== undefined ? Boolean(src.showCustomerInfo) : true,
     showPaymentDetails: src.showPaymentDetails !== undefined ? Boolean(src.showPaymentDetails) : false,
-    showOrderQr: Boolean(src.showOrderQr),
+    showOrderQr: src.showOrderQr !== undefined ? Boolean(src.showOrderQr) : true,
     orderQrText:
       typeof src.orderQrText === 'string'
         ? src.orderQrText.trim().slice(0, 240)
         : '',
+    antiSpamEnabled: src.antiSpamEnabled !== undefined ? Boolean(src.antiSpamEnabled) : true,
+    antiSpamMaxPrintsPerWindow: Number.isFinite(Number(src.antiSpamMaxPrintsPerWindow))
+      ? Math.max(1, Math.min(20, Math.round(Number(src.antiSpamMaxPrintsPerWindow))))
+      : 3,
+    antiSpamWindowSec: Number.isFinite(Number(src.antiSpamWindowSec))
+      ? Math.max(30, Math.min(600, Math.round(Number(src.antiSpamWindowSec))))
+      : 120,
+    antiSpamMaxOrderItems: Number.isFinite(Number(src.antiSpamMaxOrderItems))
+      ? Math.max(4, Math.min(100, Math.round(Number(src.antiSpamMaxOrderItems))))
+      : 10,
+    antiSpamMaxCustomLines: Number.isFinite(Number(src.antiSpamMaxCustomLines))
+      ? Math.max(5, Math.min(60, Math.round(Number(src.antiSpamMaxCustomLines))))
+      : 15,
+    antiSpamMaxCustomChars: Number.isFinite(Number(src.antiSpamMaxCustomChars))
+      ? Math.max(150, Math.min(3000, Math.round(Number(src.antiSpamMaxCustomChars))))
+      : 500,
     printerHostMode,
     preferredPrinterDeviceId:
       typeof src.preferredPrinterDeviceId === 'string' ? src.preferredPrinterDeviceId.trim().slice(0, 128) : '',
@@ -796,9 +845,30 @@ export function buildEscPosReceiptBytes(
     writeTwoColWrapped(b, `BON #${order.no}`, showOrderType ? orderTypeShort : '', boldCols, keepUnicode);
     b.bold(false);
 
-    if (showCustomerInfo && order.identifier) {
-      for (const l of wrapTextLines(`Klant: ${order.identifier}`, cols, keepUnicode)) {
-        b.line(l);
+    if (showCustomerInfo) {
+      const del = order.paymentMeta?.deliveryInfo;
+      if (order.orderType === 'delivery' && del && (del.name || del.street)) {
+        b.bold(true);
+        for (const l of wrapTextLines(`Bezorgen: ${del.name || '-'}`, cols, keepUnicode)) b.line(l);
+        b.bold(false);
+        const addrLine = `${del.street || ''} ${del.houseNumber || ''}`.trim();
+        if (addrLine) {
+          for (const l of wrapTextLines(`Adres: ${addrLine}`, cols, keepUnicode)) b.line(l);
+        }
+        const cityLine = `${del.postalCode || ''} ${del.city || ''}`.trim();
+        if (cityLine) {
+          for (const l of wrapTextLines(`Plaats: ${cityLine}`, cols, keepUnicode)) b.line(l);
+        }
+        if (del.phone) {
+          for (const l of wrapTextLines(`Tel: ${del.phone}`, cols, keepUnicode)) b.line(l);
+        }
+        if (del.note) {
+          for (const l of wrapTextLines(`Let op: ${del.note}`, cols, keepUnicode)) b.line(l);
+        }
+      } else if (order.identifier) {
+        for (const l of wrapTextLines(`Klant: ${order.identifier}`, cols, keepUnicode)) {
+          b.line(l);
+        }
       }
     }
     b.line(sep);
@@ -851,13 +921,11 @@ export function buildEscPosReceiptBytes(
     }
   }
 
-  if (options?.showOrderQr) {
-    const template = String(options.orderQrText || '').trim();
-    const qrPayload = template
-      ? template.replace(/\{orderNo\}/gi, String(order.no)).replace(/\{total\}/gi, Number(order.total || 0).toFixed(2))
-      : `WERKPAY-BON #${order.no} | Totaal: EUR ${Number(order.total || 0).toFixed(2)}`;
+  if (options?.showOrderQr !== false) {
+    const qrPayload = resolveOrderTrackingUrl(order.no, order.total, options?.orderQrText);
     b.line(sep);
     b.qrCode(qrPayload, 'center', cols, offsetCols);
+    b.centeredLine('Scan voor bon & live status', cols, offsetCols);
   }
 
   if (showFooter && footer) {

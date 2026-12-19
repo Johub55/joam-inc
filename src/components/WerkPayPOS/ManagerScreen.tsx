@@ -32,6 +32,7 @@ import { showToast } from '../../services/appToast';
 import { AudioFX } from '../../services/audio';
 import { ensureAdminServerSession } from '../../services/firebase';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
+import { ALLERGEN_OPTIONS, normalizeAllergens } from '../../services/allergens';
 import { 
   getLoyaltyCustomers, 
   saveLoyaltyCustomers, 
@@ -543,6 +544,7 @@ export const ManagerScreen: React.FC = () => {
   const [newProdIsDonation, setNewProdIsDonation] = useState<boolean>(false);
   const [newProdCustomFormPrice, setNewProdCustomFormPrice] = useState<boolean>(false);
   const [newProdMinPrice, setNewProdMinPrice] = useState<string>('');
+  const [newProdAllergens, setNewProdAllergens] = useState<string[]>([]);
 
   // Edit Product Modal State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -908,7 +910,8 @@ export const ManagerScreen: React.FC = () => {
       options: cleanedOptions.length > 0 ? cleanedOptions : undefined,
       isDonation: newProdIsDonation || undefined,
       customFormPrice: newProdCustomFormPrice || undefined,
-      minPrice: isFlexiblePrice && Number.isFinite(minPr) && minPr >= 0 ? minPr : undefined
+      minPrice: isFlexiblePrice && Number.isFinite(minPr) && minPr >= 0 ? minPr : undefined,
+      allergens: newProdAllergens.length > 0 ? normalizeAllergens(newProdAllergens) : undefined
     });
     setNewProdName('');
     setNewProdPrice('');
@@ -919,6 +922,7 @@ export const ManagerScreen: React.FC = () => {
     setNewProdIsDonation(false);
     setNewProdCustomFormPrice(false);
     setNewProdMinPrice('');
+    setNewProdAllergens([]);
     showToast(`Product ${cleanName} toegevoegd!`, 'success');
   };
 
@@ -935,9 +939,11 @@ export const ManagerScreen: React.FC = () => {
           priceAdjustment: Number(c.priceAdjustment) || 0
         }))
       }));
+    const cleanedAllergens = normalizeAllergens(editingProduct.allergens);
     updateProduct({
       ...editingProduct,
-      options: cleanedOptions.length > 0 ? cleanedOptions : undefined
+      options: cleanedOptions.length > 0 ? cleanedOptions : undefined,
+      allergens: cleanedAllergens
     });
     setEditingProduct(null);
   };
@@ -3730,14 +3736,17 @@ export const ManagerScreen: React.FC = () => {
               {printerDraft.showOrderQr && (
                 <div className="space-y-1 text-xs">
                   <label className="text-[11px] font-bold text-emerald-300">
-                    QR-code link / tekst op elke bestelbon (gebruik {'{orderNo}'} voor bonnummer)
+                    QR-code link volgwebsite (leeg = automatisch huidige GitHub Pages site + {'?screen=volgscherm&track={orderNo}'})
                   </label>
                   <input
                     value={printerDraft.orderQrText || ''}
                     onChange={(e) => setPrinterDraft((prev) => ({ ...prev, orderQrText: e.target.value }))}
                     className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-2 text-white font-mono"
-                    placeholder="https://werkdonalds.nl/bon/{orderNo} (leeg = automatisch bonnummer)"
+                    placeholder="https://jouw-naam.github.io/jouw-repo/?screen=volgscherm&track={orderNo}"
                   />
+                  <p className="text-[10px] text-slate-400">
+                    Tip: gebruik {'{orderNo}'} voor het bonnummer. Laat leeg om automatisch de huidige website-URL (zoals je GitHub Pages link) te gebruiken.
+                  </p>
                 </div>
               )}
             </div>
@@ -3784,10 +3793,11 @@ export const ManagerScreen: React.FC = () => {
                   <div className="text-[9px] text-slate-600">Betaald: WerkPay</div>
                 )}
                 {printerDraft.showOrderQr && (
-                  <div className="flex justify-center py-1 border-t border-dashed border-slate-300">
+                  <div className="flex flex-col items-center py-1 border-t border-dashed border-slate-300 gap-0.5">
                     <div className="w-10 h-10 border-2 border-slate-900 rounded bg-slate-100 flex items-center justify-center text-[8px] font-black text-slate-900">
                       QR
                     </div>
+                    <div className="text-[7px] text-slate-600 text-center">Scan voor bon &amp; status</div>
                   </div>
                 )}
                 {printerDraft.showFooter && printerDraft.footerText && (
@@ -4123,6 +4133,105 @@ export const ManagerScreen: React.FC = () => {
                   </button>
                 );
               })}
+            </div>
+
+            {/* Anti-spam bonbeveiliging (alleen voor niet-medewerker apparaten) */}
+            <div className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/30 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-amber-300 text-[11px]">
+                    Anti-spam bonbeveiliging (medewerkers vrijgesteld)
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Vraagt eerst toestemming aan een medewerker bij vaak printen of extra lange bonnen.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrinterDraft((prev) => ({
+                      ...prev,
+                      antiSpamEnabled: prev.antiSpamEnabled === false ? true : false,
+                    }))
+                  }
+                  className={`px-3 py-1 rounded-lg border text-[11px] font-black transition ${
+                    printerDraft.antiSpamEnabled !== false
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'bg-slate-800 text-slate-400 border-slate-700'
+                  }`}
+                >
+                  {printerDraft.antiSpamEnabled !== false ? 'AAN' : 'UIT'}
+                </button>
+              </div>
+              {printerDraft.antiSpamEnabled !== false && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <div>
+                    <label className="text-slate-400 block mb-0.5">Max prints / periode</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={printerDraft.antiSpamMaxPrintsPerWindow ?? 3}
+                      onChange={(e) =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          antiSpamMaxPrintsPerWindow: Math.max(1, Math.min(20, Number(e.target.value) || 3)),
+                        }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-0.5">Periode (sec)</label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={600}
+                      step={10}
+                      value={printerDraft.antiSpamWindowSec ?? 120}
+                      onChange={(e) =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          antiSpamWindowSec: Math.max(30, Math.min(600, Number(e.target.value) || 120)),
+                        }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-0.5">Max items per bon</label>
+                    <input
+                      type="number"
+                      min={4}
+                      max={100}
+                      value={printerDraft.antiSpamMaxOrderItems ?? 10}
+                      onChange={(e) =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          antiSpamMaxOrderItems: Math.max(4, Math.min(100, Number(e.target.value) || 10)),
+                        }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-0.5">Max regels vrije bon</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={60}
+                      value={printerDraft.antiSpamMaxCustomLines ?? 15}
+                      onChange={(e) =>
+                        setPrinterDraft((prev) => ({
+                          ...prev,
+                          antiSpamMaxCustomLines: Math.max(5, Math.min(60, Number(e.target.value) || 15)),
+                        }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -5039,6 +5148,36 @@ export const ManagerScreen: React.FC = () => {
                 placeholder="Min. bedrag (€)"
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-xs text-white disabled:opacity-40 placeholder:text-slate-500"
               />
+            </div>
+          </div>
+
+          {/* Allergenen & Dieettags */}
+          <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Allergenen &amp; Dieetlabels
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {ALLERGEN_OPTIONS.map(opt => {
+                const selected = newProdAllergens.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      setNewProdAllergens(prev =>
+                        prev.includes(opt.id) ? prev.filter(id => id !== opt.id) : [...prev, opt.id]
+                      )
+                    }
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                      selected
+                        ? opt.badgeClass
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.emoji} {opt.shortLabel}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -6056,6 +6195,38 @@ export const ManagerScreen: React.FC = () => {
                     />
                   </div>
                 )}
+              </div>
+
+              {/* Allergenen & Dieetlabels bewerken */}
+              <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Allergenen &amp; Dieetlabels
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ALLERGEN_OPTIONS.map(opt => {
+                    const currentTags = normalizeAllergens(editingProduct.allergens);
+                    const selected = currentTags.includes(opt.id);
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          const next = selected
+                            ? currentTags.filter(id => id !== opt.id)
+                            : [...currentTags, opt.id];
+                          setEditingProduct({ ...editingProduct, allergens: next });
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition ${
+                          selected
+                            ? opt.badgeClass
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.emoji} {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Product Opties Aanpassen (Volledig Keuzemenu Editor + Presets) */}

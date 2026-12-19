@@ -1,18 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { AudioFX } from '../../services/audio';
-import { 
-  getStatusMeta, 
-  isOrderReady, 
-  isOrderFinished, 
-  parseKitchenNotes 
+import { showToast } from '../../services/appToast';
+import { getAllergenMeta, resolveOrderItemAllergens } from '../../services/allergens';
+import {
+  getStatusMeta,
+  isOrderReady,
+  isOrderFinished,
+  parseKitchenNotes
 } from '../../services/orderStatus';
-import { 
-  Clock, 
-  Flame, 
-  PackageCheck, 
-  BellRing, 
+import {
+  Clock,
+  Flame,
+  PackageCheck,
+  BellRing,
   Receipt,
   Sparkles,
   Tv,
@@ -21,19 +23,54 @@ import {
   RefreshCw,
   ShoppingBag,
   Radio,
-  Zap,
-  CheckCircle2,
   Search,
-  X
+  X,
+  Bike,
+  MapPin,
+  RotateCcw,
+  Star,
+  CheckCircle2,
+  MessageSquare
 } from 'lucide-react';
 
+interface OrderFeedbackEntry {
+  rating: number;
+  note: string;
+  savedAt: number;
+}
+
+const FEEDBACK_STORAGE_KEY = 'wd_order_feedback_v1';
+
+function loadOrderFeedback(orderNo: number): OrderFeedbackEntry | null {
+  try {
+    const raw = localStorage.getItem(FEEDBACK_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw);
+    return map && typeof map === 'object' ? (map[String(orderNo)] || null) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveOrderFeedback(orderNo: number, entry: OrderFeedbackEntry): void {
+  try {
+    const raw = localStorage.getItem(FEEDBACK_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[String(orderNo)] = entry;
+    localStorage.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const OrderTrackingScreen: React.FC = () => {
-  const { 
-    trackedOrderNo, 
-    setTrackedOrderNo, 
-    orders, 
+  const {
+    trackedOrderNo,
+    setTrackedOrderNo,
+    orders,
+    products,
+    addToCart,
     setActiveReceiptOrder,
-    setAppMode,
     setPosScreen,
     getUserOrders,
     forceSyncNow,
@@ -43,10 +80,13 @@ export const OrderTrackingScreen: React.FC = () => {
 
   const [hasPlayedChime, setHasPlayedChime] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [feedbackRating, setFeedbackRating] = useState<number>(0);
+  const [feedbackNote, setFeedbackNote] = useState<string>('');
+  const [feedbackSaved, setFeedbackSaved] = useState<boolean>(false);
 
   const myOrders = getUserOrders();
 
-  const searchMatches = React.useMemo(() => {
+  const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
     const numQ = q.replace(/^#/, '');
@@ -55,15 +95,15 @@ export const OrderTrackingScreen: React.FC = () => {
       const idMatch = (o.identifier || '').toLowerCase().includes(q);
       const acctMatch = (o.paymentMeta?.account || '').toLowerCase().includes(q);
       const refMatch = (o.paymentMeta?.reference || '').toLowerCase().includes(q);
-      return noMatch || idMatch || acctMatch || refMatch;
+      const delNameMatch = (o.paymentMeta?.deliveryInfo?.name || '').toLowerCase().includes(q);
+      return noMatch || idMatch || acctMatch || refMatch || delNameMatch;
     });
   }, [orders, searchQuery]);
 
-  // If no order is selected yet, default to the most recent user order or latest order
+  // If a specific QR order number was passed in URL (?track=123), stick to it when found.
   const effectiveOrderNo = trackedOrderNo || (myOrders.length > 0 ? myOrders[0].no : (orders.length > 0 ? orders[0].no : null));
   const order = orders.find(o => o.no === effectiveOrderNo);
 
-  // Trigger sound when status changes to ready/done
   useEffect(() => {
     if (order && isOrderReady(order.status) && !hasPlayedChime) {
       AudioFX.bell();
@@ -71,17 +111,19 @@ export const OrderTrackingScreen: React.FC = () => {
     }
   }, [order?.status, hasPlayedChime]);
 
-  // Reset chime trigger if order changes
   useEffect(() => {
     setHasPlayedChime(false);
+    if (effectiveOrderNo) {
+      const existing = loadOrderFeedback(effectiveOrderNo);
+      setFeedbackRating(existing?.rating || 0);
+      setFeedbackNote(existing?.note || '');
+      setFeedbackSaved(Boolean(existing));
+    } else {
+      setFeedbackRating(0);
+      setFeedbackNote('');
+      setFeedbackSaved(false);
+    }
   }, [effectiveOrderNo]);
-
-  const stages = [
-    { key: 'wachten', label: 'Ontvangen', icon: Clock, desc: 'Bestelling genoteerd' },
-    { key: 'cooking', label: 'Bereiding', icon: Flame, desc: 'Grill & Frituur' },
-    { key: 'inpakken', label: 'Inpakken', icon: PackageCheck, desc: 'Tray & Zak' },
-    { key: 'klaar', label: 'Klaar!', icon: BellRing, desc: 'Afhalen bij balie' }
-  ];
 
   if (!order) {
     return (
@@ -93,12 +135,25 @@ export const OrderTrackingScreen: React.FC = () => {
           <div>
             <h2 className="text-xl font-black text-white flex items-center justify-center gap-2">
               <Radio className="w-5 h-5 text-amber-400 animate-spin" />
-              <span>OrderRadar: Geen Bestelling</span>
+              <span>{trackedOrderNo ? `Bon #${trackedOrderNo} niet gevonden` : 'OrderRadar: Geen Bestelling'}</span>
             </h2>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Er is momenteel geen actieve bestelling op de radar. Plaats een bestelling via de kassa of selecteer een bestelnummer hieronder.
+              {trackedOrderNo
+                ? 'We konden deze bestelling nog niet vinden. Tik op Verversen of zoek hieronder op bonnummer of naam.'
+                : 'Er is momenteel geen actieve bestelling op de radar. Plaats een bestelling via de kassa of zoek een bonnummer hieronder.'}
             </p>
           </div>
+
+          {trackedOrderNo && (
+            <button
+              type="button"
+              onClick={() => forceSyncNow()}
+              className="w-full py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-xs border border-amber-500/40 flex items-center justify-center gap-2 transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+              <span>Ververs bestellingen</span>
+            </button>
+          )}
 
           <div className="space-y-2 text-left pt-2 border-t border-slate-800">
             <label className="text-xs text-slate-300 font-bold block">
@@ -178,15 +233,49 @@ export const OrderTrackingScreen: React.FC = () => {
     );
   }
 
+  const isDelivery = order.orderType === 'delivery';
+  const deliveryStatus = order.paymentMeta?.deliveryStatus;
+  const deliveryInfo = order.paymentMeta?.deliveryInfo;
+  const deliveryEta = order.paymentMeta?.deliveryEtaMin;
+  const driverName = order.paymentMeta?.driverName;
+
   const statusMeta = getStatusMeta(order.status);
   const isReady = isOrderReady(order.status);
   const isFinished = isOrderFinished(order.status);
+  const isDelivered = deliveryStatus === 'bezorgd' || (isDelivery && isFinished);
+  const isOnTheWay = isDelivery && deliveryStatus === 'onderweg' && !isDelivered;
+
+  const stages = isDelivery
+    ? [
+        { key: 'wachten', label: 'Ontvangen', icon: Clock, desc: 'Bestelling genoteerd' },
+        { key: 'cooking', label: 'Bereiding', icon: Flame, desc: 'Keuken maakt het klaar' },
+        { key: 'klaar', label: 'Klaar', icon: PackageCheck, desc: 'Wacht op bezorger' },
+        {
+          key: 'onderweg',
+          label: isDelivered ? 'Bezorgd!' : 'Onderweg',
+          icon: isDelivered ? CheckCircle2 : Bike,
+          desc: isDelivered ? 'Afgeleverd bij adres' : deliveryEta ? `ETA ~${deliveryEta} min` : 'Naar jouw adres'
+        }
+      ]
+    : [
+        { key: 'wachten', label: 'Ontvangen', icon: Clock, desc: 'Bestelling genoteerd' },
+        { key: 'cooking', label: 'Bereiding', icon: Flame, desc: 'Grill & Frituur' },
+        { key: 'inpakken', label: 'Inpakken', icon: PackageCheck, desc: 'Tray & Zak' },
+        { key: 'klaar', label: 'Klaar!', icon: BellRing, desc: 'Afhalen bij balie' }
+      ];
 
   let currentStageIndex = 0;
-  if (order.status === 'wachten' || order.status === 'new') currentStageIndex = 0;
-  else if (order.status === 'oven_grill' || order.status === 'frituren') currentStageIndex = 1;
-  else if (order.status === 'inpakken') currentStageIndex = 2;
-  else if (isReady || isFinished) currentStageIndex = 3;
+  if (isDelivery) {
+    if (isDelivered || isOnTheWay) currentStageIndex = 3;
+    else if (deliveryStatus === 'klaar' || isReady) currentStageIndex = 2;
+    else if (order.status === 'oven_grill' || order.status === 'frituren' || order.status === 'bereiden' || order.status === 'inpakken') currentStageIndex = 1;
+    else currentStageIndex = 0;
+  } else {
+    if (order.status === 'wachten' || order.status === 'new') currentStageIndex = 0;
+    else if (order.status === 'oven_grill' || order.status === 'frituren' || order.status === 'bereiden') currentStageIndex = 1;
+    else if (order.status === 'inpakken') currentStageIndex = 2;
+    else if (isReady || isFinished) currentStageIndex = 3;
+  }
 
   const totalItems = order.items.reduce((sum, it) => sum + it.qty, 0);
   const doneItems = order.items.filter(it => it.done).reduce((sum, it) => sum + it.qty, 0);
@@ -196,9 +285,65 @@ export const OrderTrackingScreen: React.FC = () => {
     setActiveReceiptOrder(order);
   };
 
+  const handleReorder = () => {
+    let addedCount = 0;
+    for (const it of order.items) {
+      const matchedProd = products.find(p => p.name.trim().toLowerCase() === it.name.trim().toLowerCase());
+      addToCart({
+        productId: matchedProd?.id ?? Date.now() + addedCount,
+        name: it.name,
+        price: matchedProd ? (matchedProd.onSale && matchedProd.salePrice > 0 ? matchedProd.salePrice : matchedProd.price) : it.price,
+        qty: it.qty,
+        itemNote: it.itemNote,
+        allergens: it.allergens || matchedProd?.allergens,
+      });
+      addedCount += it.qty;
+    }
+    showToast(`${addedCount} item${addedCount === 1 ? '' : 's'} opnieuw in je winkelmand gezet!`, 'success');
+    setPosScreen('kassa');
+  };
+
+  const handleSaveFeedback = () => {
+    if (feedbackRating < 1) {
+      showToast('Kies eerst het aantal sterren.', 'warning');
+      return;
+    }
+    saveOrderFeedback(order.no, {
+      rating: feedbackRating,
+      note: feedbackNote.trim().slice(0, 300),
+      savedAt: Date.now()
+    });
+    setFeedbackSaved(true);
+    showToast('Bedankt voor je beoordeling!', 'success');
+  };
+
+  const heroTitle = isDelivery
+    ? isDelivered
+      ? `Bestelling #${order.no} is bezorgd!`
+      : isOnTheWay
+      ? `Bezorger is onderweg met #${order.no}!`
+      : isReady || deliveryStatus === 'klaar'
+      ? `Bestelling #${order.no} staat klaar voor de bezorger`
+      : statusMeta.description
+    : isReady
+    ? `Bestelling #${order.no} staat KLAAR!`
+    : statusMeta.description;
+
+  const heroBadgeText = isDelivery
+    ? isDelivered
+      ? 'Bezorgd'
+      : isOnTheWay
+      ? `Onderweg${deliveryEta ? ` · ~${deliveryEta} min` : ''}`
+      : isReady || deliveryStatus === 'klaar'
+      ? 'Klaar voor bezorger'
+      : statusMeta.label
+    : isReady
+    ? 'Gereed om af te halen'
+    : statusMeta.label;
+
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-5">
-      
+
       {/* Top Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
         <div className="flex items-center gap-3">
@@ -210,24 +355,32 @@ export const OrderTrackingScreen: React.FC = () => {
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-xl font-black text-white flex items-center gap-2">
                 <span className="p-1 rounded-lg bg-amber-500/20 text-amber-400 border border-amber-500/30">
                   <Radio className="w-5 h-5 animate-pulse" />
                 </span>
-                <span>📡 WERKPAY ORDER-RADAR</span>
+                <span>WERKPAY ORDER-RADAR</span>
               </h1>
               <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono font-black border border-amber-500/40">
                 #{order.no}
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Live radar monitoring van je bestelling. Synchroniseert real-time met de keuken en de KDS schermen.
+              Live status &amp; digitale kassabon van je bestelling.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={handleReorder}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-500 text-white transition"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Opnieuw bestellen</span>
+          </button>
+
           <button
             onClick={() => forceSyncNow()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition"
@@ -249,7 +402,7 @@ export const OrderTrackingScreen: React.FC = () => {
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-800 transition"
           >
             <Tv className="w-3.5 h-3.5" />
-            <span>Afhaal-TV</span>
+            <span className="hidden sm:inline">Afhaal-TV</span>
           </button>
         </div>
       </div>
@@ -263,7 +416,7 @@ export const OrderTrackingScreen: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Zoek bestelling op ordernummer (bijv. 1005) of naam..."
+              placeholder="Zoek bestelling op bonnummer (bijv. 1005) of naam..."
               className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-8 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
             />
             {searchQuery && (
@@ -306,8 +459,8 @@ export const OrderTrackingScreen: React.FC = () => {
                 key={o.no}
                 onClick={() => setTrackedOrderNo(o.no)}
                 className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center gap-2 shrink-0 border ${
-                  isCurrent 
-                    ? 'bg-amber-400 text-slate-950 border-amber-400 shadow-md shadow-amber-400/20' 
+                  isCurrent
+                    ? 'bg-amber-400 text-slate-950 border-amber-400 shadow-md shadow-amber-400/20'
                     : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-800'
                 }`}
               >
@@ -315,7 +468,11 @@ export const OrderTrackingScreen: React.FC = () => {
                 <span className={`text-[10px] px-1.5 py-0.2 rounded font-black ${
                   isCurrent ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-slate-300'
                 }`}>
-                  {meta.shortLabel}
+                  {o.paymentMeta?.deliveryStatus === 'bezorgd'
+                    ? 'Bezorgd'
+                    : o.paymentMeta?.deliveryStatus === 'onderweg'
+                    ? 'Onderweg'
+                    : meta.shortLabel}
                 </span>
               </button>
             );
@@ -325,31 +482,45 @@ export const OrderTrackingScreen: React.FC = () => {
 
       {/* Status Hero Card */}
       <div className={`p-6 sm:p-8 rounded-3xl border transition-all shadow-xl ${
-        isReady 
-          ? 'bg-gradient-to-br from-emerald-950/60 via-slate-900 to-slate-950 border-emerald-500/50 shadow-emerald-500/10' 
+        isDelivered || (isReady && !isDelivery)
+          ? 'bg-gradient-to-br from-emerald-950/60 via-slate-900 to-slate-950 border-emerald-500/50 shadow-emerald-500/10'
+          : isOnTheWay
+          ? 'bg-gradient-to-br from-cyan-950/60 via-slate-900 to-slate-950 border-cyan-500/50 shadow-cyan-500/10'
           : 'bg-gradient-to-br from-amber-950/40 via-slate-900 to-slate-950 border-amber-500/30'
       }`}>
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-start gap-4">
             <div className={`w-16 h-16 rounded-2xl flex items-center justify-center text-4xl shadow-xl shrink-0 ${
-              isReady 
-                ? 'bg-emerald-500 text-slate-950 ring-4 ring-emerald-500/20 animate-bounce' 
+              isDelivered || (isReady && !isDelivery)
+                ? 'bg-emerald-500 text-slate-950 ring-4 ring-emerald-500/20'
+                : isOnTheWay
+                ? 'bg-cyan-500 text-slate-950 ring-4 ring-cyan-500/20'
                 : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
             }`}>
-              {isReady ? '🔔' : statusMeta.emoji}
+              {isDelivery ? (isDelivered ? '✅' : isOnTheWay ? '🛵' : '📦') : (isReady ? '🔔' : statusMeta.emoji)}
             </div>
 
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className={`text-xs font-black uppercase tracking-wider px-3 py-1 rounded-full border ${
-                  isReady ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : `${statusMeta.badgeBg} ${statusMeta.badgeText} ${statusMeta.badgeBorder}`
+                  isDelivered || (isReady && !isDelivery)
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : isOnTheWay
+                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                    : `${statusMeta.badgeBg} ${statusMeta.badgeText} ${statusMeta.badgeBorder}`
                 }`}>
-                  {isReady ? 'Gereed om af te halen' : statusMeta.label}
+                  {heroBadgeText}
                 </span>
-                {isReady && (
+                {isReady && !isDelivery && (
                   <span className="flex items-center gap-1 text-xs text-emerald-400 font-bold animate-pulse">
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Meld je bij de balie!</span>
+                  </span>
+                )}
+                {driverName && isDelivery && (
+                  <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 font-bold">
+                    <Bike className="w-3 h-3 text-cyan-400" />
+                    <span>Bezorger: {driverName}</span>
                   </span>
                 )}
                 {order.paymentMeta?.account && (
@@ -360,47 +531,50 @@ export const OrderTrackingScreen: React.FC = () => {
                 )}
               </div>
 
-              <h2 className={`text-2xl sm:text-3xl font-black mt-2 ${isReady ? 'text-emerald-300' : 'text-white'}`}>
-                {isReady ? `Bestelling #${order.no} staat KLAAR!` : statusMeta.description}
+              <h2 className={`text-2xl sm:text-3xl font-black mt-2 ${
+                isDelivered || (isReady && !isDelivery) ? 'text-emerald-300' : isOnTheWay ? 'text-cyan-300' : 'text-white'
+              }`}>
+                {heroTitle}
               </h2>
 
               <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
-                {isReady ? (
-                  order.orderType === 'dine_in' ? (
+                {isDelivery ? (
+                  isDelivered ? (
+                    <span>Je bestelling is afgeleverd. Eet smakelijk! Laat hieronder gerust een korte beoordeling achter.</span>
+                  ) : isOnTheWay ? (
                     <span>
-                      Meld je nu bij de afhaalbalie om je bestelling op te halen om <strong className="text-emerald-300 font-bold">hier heerlijk op te eten</strong>! Vergeet je dienblad niet. Eet smakelijk!
+                      Onze bezorger is onderweg naar jouw adres
+                      {deliveryEta ? <> (verwachte aankomst over ongeveer <strong className="text-cyan-300">{deliveryEta} min</strong>)</> : null}.
                     </span>
                   ) : (
-                    <span>
-                      Meld je nu bij de afhaalbalie om je bestelling <strong className="text-emerald-300 font-bold">in te pakken en mee te nemen</strong>! Je tas staat klaar. Eet smakelijk!
-                    </span>
+                    <span>We bereiden je bezorgbestelling voor en sturen een bezorger op pad zodra alles warm is ingepakt.</span>
+                  )
+                ) : isReady ? (
+                  order.orderType === 'dine_in' ? (
+                    <span>Meld je bij de afhaalbalie om je bestelling op te halen om <strong className="text-emerald-300 font-bold">hier op te eten</strong>. Eet smakelijk!</span>
+                  ) : (
+                    <span>Meld je bij de afhaalbalie om je tas op te halen voor <strong className="text-emerald-300 font-bold">meenemen</strong>. Eet smakelijk!</span>
                   )
                 ) : (
                   order.orderType === 'dine_in' ? (
-                    <span>
-                      Neem alvast gezellig plaats aan een tafeltje. Onze koks bereiden je gerechten met zorg voor om <strong className="text-amber-300 font-bold">hier op te eten</strong>. We roepen je nummer om zodra het klaar is!
-                    </span>
+                    <span>Neem alvast plaats aan een tafel. Onze keuken bereidt je gerechten voor om hier op te eten.</span>
                   ) : (
-                    <span>
-                      Onze koks pakken je bestelling zo meteen stevig in voor <strong className="text-amber-300 font-bold">onderweg / meenemen</strong>. Zodra je tas klaarstaat bij de balie, roepen we je bestelnummer om!
-                    </span>
+                    <span>Onze keuken bereidt en pakt je bestelling in om mee te nemen. Je nummer verschijnt op het afhaalscherm zodra het klaar is.</span>
                   )
                 )}
               </p>
 
-              {isReady && (
+              {isReady && !isDelivery && (
                 <div className="pt-4 flex items-center gap-3">
                   <button
                     onClick={async () => {
-                      try {
-                        AudioFX.bell();
-                      } catch {}
+                      try { AudioFX.bell(); } catch {}
                       await updateOrderStatus(order.no, 'afgehaald');
                     }}
                     className="px-5 py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 shadow-lg shadow-emerald-500/20 active:scale-95 transition flex items-center gap-2 cursor-pointer"
                   >
                     <PackageCheck className="w-4 h-4" />
-                    <span>Ik heb mijn bestelling afgehaald / ontvangen</span>
+                    <span>Ik heb mijn bestelling afgehaald</span>
                   </button>
                 </div>
               )}
@@ -408,10 +582,10 @@ export const OrderTrackingScreen: React.FC = () => {
           </div>
 
           <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 min-w-[200px] text-right shrink-0">
-            <div className="text-xs text-slate-400">Ordernummer</div>
+            <div className="text-xs text-slate-400">Bonnummer</div>
             <div className="text-3xl font-black font-mono text-amber-400">#{order.no}</div>
             <div className="text-[11px] text-slate-400 mt-1">
-              {order.orderType === 'dine_in' ? '🍽️ Opeten in de zaak' : '🛍️ Meenemen / Afhaal'}
+              {isDelivery ? '🛵 Bezorgen' : order.orderType === 'dine_in' ? '🍽️ Opeten in de zaak' : '🛍️ Meenemen / Afhaal'}
               {order.identifier ? ` • ${order.identifier}` : ''}
             </div>
           </div>
@@ -422,11 +596,11 @@ export const OrderTrackingScreen: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 relative">
             {stages.map((stage, idx) => {
               const Icon = stage.icon;
-              const isPassed = currentStageIndex > idx;
-              const isCurrent = currentStageIndex === idx;
+              const isPassed = currentStageIndex > idx || (idx === 3 && isDelivered);
+              const isCurrent = currentStageIndex === idx && !(idx === 3 && isDelivered);
 
               return (
-                <div 
+                <div
                   key={stage.key}
                   className={`p-3.5 rounded-2xl border transition-all ${
                     isCurrent
@@ -459,15 +633,15 @@ export const OrderTrackingScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Order Details & Items Grid */}
+      {/* Digital Receipt + Order Details Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        
-        {/* Items Progress & Breakdown */}
+
+        {/* Digitale Kassabon / Items */}
         <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-800 flex-wrap gap-2">
             <div>
-              <h3 className="font-bold text-sm text-white">Gerechten &amp; Bereidingsstatus</h3>
-              <p className="text-xs text-slate-400">Overzicht van items die in de keuken worden bereid</p>
+              <h3 className="font-bold text-sm text-white">Digitale Kassabon &amp; Bereidingsstatus</h3>
+              <p className="text-xs text-slate-400">Altijd terug te vinden via de QR-code op je bon</p>
             </div>
             <div className="text-xs font-bold text-slate-300">
               {doneItems} van {totalItems} gereed ({itemsPercent}%)
@@ -475,7 +649,7 @@ export const OrderTrackingScreen: React.FC = () => {
           </div>
 
           <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden border border-slate-800">
-            <div 
+            <div
               className={`h-full transition-all duration-500 rounded-full ${
                 itemsPercent === 100 ? 'bg-emerald-500' : 'bg-gradient-to-r from-blue-500 to-amber-400'
               }`}
@@ -485,13 +659,14 @@ export const OrderTrackingScreen: React.FC = () => {
 
           <div className="space-y-2.5 pt-2">
             {order.items.map((it, idx) => {
-              const notes = parseKitchenNotes(it.notes);
+              const notes = parseKitchenNotes(it.itemNote);
+              const itemAllergens = resolveOrderItemAllergens(it.allergens, it.name, products);
               return (
-                <div 
+                <div
                   key={idx}
                   className={`p-3.5 rounded-2xl border transition flex items-start justify-between gap-3 text-xs ${
-                    it.done 
-                      ? 'bg-slate-950/60 border-emerald-500/30' 
+                    it.done
+                      ? 'bg-slate-950/60 border-emerald-500/30'
                       : 'bg-slate-950 border-slate-800'
                   }`}
                 >
@@ -500,7 +675,7 @@ export const OrderTrackingScreen: React.FC = () => {
                       {it.qty}x
                     </span>
                     <div>
-                      <div className="font-bold text-white text-sm flex items-center gap-2">
+                      <div className="font-bold text-white text-sm flex items-center gap-2 flex-wrap">
                         <span>{it.name}</span>
                         {it.done && (
                           <span className="text-[10px] px-2 py-0.2 rounded-full font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
@@ -508,11 +683,27 @@ export const OrderTrackingScreen: React.FC = () => {
                           </span>
                         )}
                       </div>
+                      {itemAllergens.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {itemAllergens.map(tagId => {
+                            const meta = getAllergenMeta(tagId);
+                            if (!meta) return null;
+                            return (
+                              <span
+                                key={tagId}
+                                className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${meta.badgeClass}`}
+                              >
+                                {meta.emoji} {meta.shortLabel}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                       {notes.length > 0 && (
                         <div className="mt-1 space-y-0.5">
                           {notes.map((n, nIdx) => (
                             <div key={nIdx} className="text-[11px] text-slate-400">
-                              • {n}
+                              • {n.text}
                             </div>
                           ))}
                         </div>
@@ -530,8 +721,29 @@ export const OrderTrackingScreen: React.FC = () => {
           </div>
         </div>
 
-        {/* Order Meta & Receipt Summary */}
+        {/* Right Sidebar: Summary + Delivery Address + Quick Feedback */}
         <div className="lg:col-span-4 space-y-5">
+          {isDelivery && deliveryInfo && (
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow space-y-2.5 text-xs">
+              <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-rose-400" />
+                <span>Bezorgadres</span>
+              </h3>
+              <div className="space-y-1 text-slate-300">
+                <div className="font-bold text-white">{deliveryInfo.name}</div>
+                <div>{[deliveryInfo.street, deliveryInfo.houseNumber].filter(Boolean).join(' ')}</div>
+                <div className="text-slate-400">{[deliveryInfo.postalCode, deliveryInfo.city].filter(Boolean).join(' ')}</div>
+                {deliveryInfo.phone && <div className="text-cyan-300 font-mono">{deliveryInfo.phone}</div>}
+                {deliveryInfo.note && (
+                  <div className="mt-2 p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                    <span>{deliveryInfo.note}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow space-y-4 text-xs">
             <h3 className="font-bold text-sm text-white">Betaling &amp; Gegevens</h3>
 
@@ -543,7 +755,7 @@ export const OrderTrackingScreen: React.FC = () => {
               <div className="flex justify-between text-slate-400 pb-2 border-b border-slate-800">
                 <span>Type:</span>
                 <span className="text-white font-bold">
-                  {order.orderType === 'dine_in' ? 'Opeten in zaak' : 'Meenemen / Afhaal'}
+                  {isDelivery ? 'Bezorgen' : order.orderType === 'dine_in' ? 'Opeten in zaak' : 'Meenemen / Afhaal'}
                 </span>
               </div>
               <div className="flex justify-between text-slate-400 pb-2 border-b border-slate-800">
@@ -563,17 +775,70 @@ export const OrderTrackingScreen: React.FC = () => {
             </div>
 
             <button
+              onClick={handleReorder}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-2 transition"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Opnieuw bestellen</span>
+            </button>
+
+            <button
               onClick={handleOpenReceipt}
-              className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
+              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
             >
               <Receipt className="w-4 h-4 text-amber-400" />
-              <span>Bekijk Volledige Kassabon</span>
+              <span>Open Printbare Kassabon &amp; QR</span>
+            </button>
+          </div>
+
+          {/* Quick Star Rating & Feedback */}
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow space-y-3 text-xs">
+            <h3 className="font-bold text-sm text-white">Hoe was je bestelling?</h3>
+            <div className="flex items-center gap-1.5">
+              {[1, 2, 3, 4, 5].map(star => (
+                <button
+                  key={star}
+                  type="button"
+                  onClick={() => {
+                    setFeedbackRating(star);
+                    setFeedbackSaved(false);
+                  }}
+                  className="p-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-amber-400/50 transition"
+                  aria-label={`${star} sterren`}
+                >
+                  <Star
+                    className={`w-5 h-5 ${
+                      star <= feedbackRating ? 'text-amber-400 fill-amber-400' : 'text-slate-600'
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={2}
+              value={feedbackNote}
+              onChange={(e) => {
+                setFeedbackNote(e.target.value);
+                setFeedbackSaved(false);
+              }}
+              placeholder="Korte opmerking (optioneel)..."
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400 resize-none"
+            />
+            <button
+              type="button"
+              onClick={handleSaveFeedback}
+              className={`w-full py-2 rounded-xl font-bold text-xs transition flex items-center justify-center gap-1.5 ${
+                feedbackSaved
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+              }`}
+            >
+              {feedbackSaved && <CheckCircle2 className="w-3.5 h-3.5" />}
+              <span>{feedbackSaved ? 'Beoordeling opgeslagen' : 'Beoordeling opslaan'}</span>
             </button>
           </div>
         </div>
-
       </div>
-
     </div>
   );
 };

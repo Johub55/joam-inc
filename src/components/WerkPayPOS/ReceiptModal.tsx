@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { showToast } from '../../services/appToast';
-import { RECEIPT_SIZE_PRESETS, ReceiptSizeId, receiptPrinter } from '../../services/receiptPrinter';
+import { RECEIPT_SIZE_PRESETS, ReceiptSizeId, receiptPrinter, resolveOrderTrackingUrl } from '../../services/receiptPrinter';
 import { BarcodeGraphic } from './BarcodeGraphic';
 import { QrCodeGraphic } from './QrCodeGraphic';
 import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock, Wifi } from 'lucide-react';
@@ -58,6 +58,8 @@ export const ReceiptModal: React.FC = () => {
         .then((res) => {
           if (res.success) {
             showToast(res.message, 'success');
+          } else if (res.mode === 'awaiting_approval') {
+            showToast(res.message, 'warning');
           } else if (receiptPrinterConfig.printMode === 'browser') {
             window.print();
           }
@@ -348,7 +350,7 @@ export const ReceiptModal: React.FC = () => {
       const res = await printOrderSmart(activeReceiptOrder);
       if (res.success) {
         showToast(res.message, 'success');
-      } else if (res.mode === 'blocked') {
+      } else if (res.mode === 'blocked' || res.mode === 'awaiting_approval') {
         showToast(res.message, 'warning');
       } else {
         showToast(res.message, 'info');
@@ -490,10 +492,45 @@ export const ReceiptModal: React.FC = () => {
               </>
             )}
 
-            {showCustomerInfo && activeReceiptOrder.identifier && (
-              <div className="py-1 text-[10px] text-slate-700">
-                Klant: <strong className="text-slate-950">{activeReceiptOrder.identifier}</strong>
-              </div>
+            {showCustomerInfo && (
+              activeReceiptOrder.orderType === 'delivery' && activeReceiptOrder.paymentMeta?.deliveryInfo ? (
+                <div className="py-1.5 text-[10px] text-slate-700 space-y-0.5 border-b border-dashed border-slate-200">
+                  <div>
+                    Bezorgen: <strong className="text-slate-950">{activeReceiptOrder.paymentMeta.deliveryInfo.name}</strong>
+                  </div>
+                  <div>
+                    Adres:{' '}
+                    <strong className="text-slate-950">
+                      {activeReceiptOrder.paymentMeta.deliveryInfo.street}{' '}
+                      {activeReceiptOrder.paymentMeta.deliveryInfo.houseNumber || ''}
+                    </strong>
+                  </div>
+                  {(activeReceiptOrder.paymentMeta.deliveryInfo.postalCode ||
+                    activeReceiptOrder.paymentMeta.deliveryInfo.city) && (
+                    <div>
+                      Plaats:{' '}
+                      {[
+                        activeReceiptOrder.paymentMeta.deliveryInfo.postalCode,
+                        activeReceiptOrder.paymentMeta.deliveryInfo.city
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    </div>
+                  )}
+                  {activeReceiptOrder.paymentMeta.deliveryInfo.phone && (
+                    <div>Tel: {activeReceiptOrder.paymentMeta.deliveryInfo.phone}</div>
+                  )}
+                  {activeReceiptOrder.paymentMeta.deliveryInfo.note && (
+                    <div className="italic text-slate-600">
+                      ↳ {activeReceiptOrder.paymentMeta.deliveryInfo.note}
+                    </div>
+                  )}
+                </div>
+              ) : activeReceiptOrder.identifier ? (
+                <div className="py-1 text-[10px] text-slate-700">
+                  Klant: <strong className="text-slate-950">{activeReceiptOrder.identifier}</strong>
+                </div>
+              ) : null
             )}
 
             {/* Items */}
@@ -560,20 +597,20 @@ export const ReceiptModal: React.FC = () => {
               </div>
             )}
 
-            {receiptPrinterConfig.showOrderQr && (
-              <div className="pt-2 border-t border-dashed border-slate-300 mt-1.5 flex justify-center">
+            {receiptPrinterConfig.showOrderQr !== false && (
+              <div className="pt-2 border-t border-dashed border-slate-300 mt-1.5 flex flex-col items-center gap-1">
                 <QrCodeGraphic
-                  data={
-                    (receiptPrinterConfig.orderQrText || '').trim()
-                      ? (receiptPrinterConfig.orderQrText || '')
-                          .trim()
-                          .replace(/\{orderNo\}/gi, String(activeReceiptOrder.no))
-                          .replace(/\{total\}/gi, Number(activeReceiptOrder.total || 0).toFixed(2))
-                      : `WERKPAY-BON #${activeReceiptOrder.no} | Totaal: EUR ${Number(activeReceiptOrder.total || 0).toFixed(2)}`
-                  }
+                  data={resolveOrderTrackingUrl(
+                    activeReceiptOrder.no,
+                    activeReceiptOrder.total,
+                    receiptPrinterConfig.orderQrText
+                  )}
                   size={isCompactRoll ? 96 : 120}
                   align="center"
                 />
+                <div className="text-[9px] font-bold text-slate-600 text-center">
+                  Scan voor bon &amp; live status
+                </div>
               </div>
             )}
 

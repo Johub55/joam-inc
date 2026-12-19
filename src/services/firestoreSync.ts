@@ -112,6 +112,16 @@ export function toFirestoreProduct(p: Product): Record<string, any> {
     docData.minPrice = clampNum(p.minPrice, 0, 100000, 0);
   }
 
+  if (Array.isArray(p.allergens)) {
+    docData.allergens = Array.from(
+      new Set(
+        p.allergens
+          .map((a) => String(a || '').trim().toLowerCase().slice(0, 32))
+          .filter(Boolean)
+      )
+    ).slice(0, 15);
+  }
+
   return docData;
 }
 
@@ -134,6 +144,16 @@ export function fromFirestoreProduct(raw: any): Product {
         ? raw.recipe
         : []
       : defP?.recipe;
+
+  const allergens = Array.isArray(raw.allergens)
+    ? Array.from(
+        new Set<string>(
+          raw.allergens
+            .map((a: any) => String(a || '').trim().toLowerCase().slice(0, 32))
+            .filter(Boolean)
+        )
+      ).slice(0, 15)
+    : defP?.allergens;
 
   return {
     id: numId,
@@ -161,7 +181,8 @@ export function fromFirestoreProduct(raw: any): Product {
     customFormPrice: raw.customFormPrice !== undefined ? Boolean(raw.customFormPrice) : defP?.customFormPrice,
     minPrice: raw.minPrice !== undefined && Number.isFinite(Number(raw.minPrice))
       ? Number(raw.minPrice)
-      : defP?.minPrice
+      : defP?.minPrice,
+    allergens
   };
 }
 
@@ -905,7 +926,9 @@ export async function enqueueRemotePrintJobInHub(job: RemotePrintJob): Promise<v
     const now = Date.now();
     const cleanedJobs: Record<string, any> = {};
     for (const [k, v] of Object.entries(prevJobs)) {
-      if (v && typeof v === 'object' && typeof (v as any).createdAt === 'number' && now - (v as any).createdAt < 180000) {
+      if (!v || typeof v !== 'object' || typeof (v as any).createdAt !== 'number') continue;
+      const ttl = (v as any).status === 'awaiting_approval' ? 600000 : 180000;
+      if (now - (v as any).createdAt < ttl) {
         cleanedJobs[k] = v;
       }
     }

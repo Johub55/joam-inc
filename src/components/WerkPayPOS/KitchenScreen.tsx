@@ -41,6 +41,7 @@ import {
   Receipt
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
+import { getAllergenMeta, resolveOrderItemAllergens } from '../../services/allergens';
 
 export const STAGE_CONFIG: Record<OrderItemStage, {
   label: string;
@@ -236,6 +237,7 @@ export function getRecipeDetails(itemName: string): RecipeDetails {
 export const KitchenScreen: React.FC = () => {
   const { 
     orders, 
+    products,
     updateOrderStatus, 
     updateOrderItemStage,
     toggleOrderPrio,
@@ -1158,9 +1160,25 @@ export const KitchenScreen: React.FC = () => {
                         <div className="text-xs font-bold text-white flex items-center gap-1.5 mt-0.5">
                           <span>{order.orderType === 'dine_in' ? '🍽️' : order.orderType === 'delivery' ? '🛵' : '🛍️'}</span>
                           <span className="truncate max-w-[180px]">
-                            {order.identifier || (order.orderType === 'dine_in' ? 'Tafel' : order.orderType === 'delivery' ? 'Bezorgen' : 'Afhaal')}
+                            {order.orderType === 'delivery' && order.paymentMeta?.deliveryInfo?.name
+                              ? order.paymentMeta.deliveryInfo.name
+                              : order.identifier || (order.orderType === 'dine_in' ? 'Tafel' : order.orderType === 'delivery' ? 'Bezorgen' : 'Afhaal')}
                           </span>
                         </div>
+                        {order.orderType === 'delivery' && order.paymentMeta?.deliveryInfo && (
+                          <div className="mt-1 text-[10px] text-amber-200/90 leading-snug space-y-0.5 max-w-[210px]">
+                            <div className="truncate">
+                              📍 {order.paymentMeta.deliveryInfo.street} {order.paymentMeta.deliveryInfo.houseNumber || ''}
+                              {order.paymentMeta.deliveryInfo.city ? `, ${order.paymentMeta.deliveryInfo.city}` : ''}
+                            </div>
+                            {order.paymentMeta.deliveryInfo.phone && (
+                              <div className="truncate">📞 {order.paymentMeta.deliveryInfo.phone}</div>
+                            )}
+                            {order.paymentMeta.deliveryInfo.note && (
+                              <div className="truncate text-amber-300 font-semibold">↳ {order.paymentMeta.deliveryInfo.note}</div>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-col items-end gap-1">
@@ -1357,6 +1375,31 @@ export const KitchenScreen: React.FC = () => {
                                       <span>ℹ️ Recept</span>
                                     </button>
                                   </div>
+                                  {(() => {
+                                    const itemAllergens = resolveOrderItemAllergens(it.allergens, it.name, products);
+                                    if (itemAllergens.length === 0) return null;
+                                    return (
+                                      <div className="flex flex-wrap gap-1 mt-1">
+                                        {itemAllergens.map(tagId => {
+                                          const meta = getAllergenMeta(tagId);
+                                          if (!meta) return null;
+                                          return (
+                                            <span
+                                              key={tagId}
+                                              className={`text-[9px] font-black px-1.5 py-0.2 rounded border ${
+                                                meta.isDietary
+                                                  ? meta.badgeClass
+                                                  : 'bg-rose-500/25 text-rose-200 border-rose-500/50 ring-1 ring-rose-500/20'
+                                              }`}
+                                              title={meta.isDietary ? meta.label : `Bevat allergeen: ${meta.label}`}
+                                            >
+                                              {meta.isDietary ? meta.emoji : '⚠️'} {meta.shortLabel.toUpperCase()}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
