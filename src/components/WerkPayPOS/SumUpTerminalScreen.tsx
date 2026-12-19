@@ -76,7 +76,13 @@ import {
   Clock,
   ChefHat,
   Barcode,
-  Printer
+  Printer,
+  Bike,
+  MapPin,
+  Phone,
+  Navigation,
+  ExternalLink,
+  MessageSquare
 } from 'lucide-react';
 
 interface SumUpTerminalScreenProps {
@@ -86,7 +92,7 @@ interface SumUpTerminalScreenProps {
 
 type SumUpTab = 'charge' | 'history' | 'kassa_tools' | 'tools';
 type PayMethodTab = 'pico' | 'card' | 'login' | 'cash';
-type MobileOrderFilter = 'open' | 'wachten' | 'bereiden' | 'inpakken' | 'klaar' | 'afgerond';
+type MobileOrderFilter = 'open' | 'wachten' | 'bereiden' | 'inpakken' | 'klaar' | 'bezorgen' | 'afgerond';
 
 interface QuickCartEntry {
   name: string;
@@ -117,6 +123,8 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     refundSumUpTransaction,
     refundToWerkPayAccount,
     updateOrderStatus,
+    updateOrderDeliveryMeta,
+    setPosScreen,
     toggleOrderPrio,
     cancelOrder,
     orderStopActive,
@@ -163,6 +171,30 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   const [mobileOrderType, setMobileOrderType] = useState<'dine_in' | 'takeaway' | 'delivery'>('takeaway');
   const [mobileIdentifier, setMobileIdentifier] = useState<string>('');
   const [mobileOrderNote, setMobileOrderNote] = useState<string>('');
+  const [delName, setDelName] = useState<string>('');
+  const [delPhone, setDelPhone] = useState<string>('');
+  const [delStreet, setDelStreet] = useState<string>('');
+  const [delHouseNumber, setDelHouseNumber] = useState<string>('');
+  const [delPostalCode, setDelPostalCode] = useState<string>('');
+  const [delCity, setDelCity] = useState<string>('');
+  const [delNote, setDelNote] = useState<string>('');
+
+  const buildMobileDeliveryInfo = () => ({
+    name: delName.trim(),
+    street: delStreet.trim(),
+    ...(delHouseNumber.trim() ? { houseNumber: delHouseNumber.trim() } : {}),
+    ...(delPostalCode.trim() ? { postalCode: delPostalCode.trim() } : {}),
+    ...(delCity.trim() ? { city: delCity.trim() } : {}),
+    ...(delPhone.trim() ? { phone: delPhone.trim() } : {}),
+    ...(delNote.trim() ? { note: delNote.trim() } : {}),
+  });
+
+  const buildMobileDeliveryIdentifier = () => {
+    const line1 = [delStreet.trim(), delHouseNumber.trim()].filter(Boolean).join(' ');
+    const line2 = [delPostalCode.trim(), delCity.trim()].filter(Boolean).join(' ');
+    const addr = [line1, line2].filter(Boolean).join(', ');
+    return [delName.trim(), addr].filter(Boolean).join(' — ');
+  };
 
   // Pico W Cloud Relay Live State
   const [selectedTerminalId, setSelectedTerminalId] = useState<string>(() => getActiveHardwareTerminalId());
@@ -324,17 +356,31 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         });
       }
 
+      const effectiveMeta =
+        sendToKitchen && mobileOrderType === 'delivery'
+          ? {
+              ...(meta || {}),
+              deliveryInfo: buildMobileDeliveryInfo(),
+              ...(delNote.trim() ? { note: delNote.trim() } : {}),
+            }
+          : meta;
+
+      const effectiveIdentifier =
+        sendToKitchen && mobileOrderType === 'delivery'
+          ? buildMobileDeliveryIdentifier() || mobileIdentifier.trim() || 'Bezorgen'
+          : mobileIdentifier.trim() || description.trim() || (mobileOrderType === 'dine_in' ? 'Tafel -' : 'Mobiele Bestelling');
+
       const res = await processSumUpPayment({
         amount: baseAmount,
         tipAmount,
         description: description.trim() || 'WerkPin Betaling',
         method,
-        paymentMeta: meta,
+        paymentMeta: effectiveMeta,
         sendToKitchen,
         orderType: mobileOrderType,
-        identifier: mobileIdentifier.trim() || description.trim() || (mobileOrderType === 'dine_in' ? 'Tafel -' : 'Mobiele Bestelling'),
+        identifier: effectiveIdentifier,
         items: structuredItems.length > 0 ? structuredItems : undefined,
-        notes: mobileOrderNote.trim() || undefined
+        notes: mobileOrderNote.trim() || (sendToKitchen && mobileOrderType === 'delivery' ? delNote.trim() : '') || undefined
       });
 
       const currentTerm = selectedTerminalIdRef.current;
@@ -355,6 +401,13 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         setSendToKitchen(false);
         setMobileIdentifier('');
         setMobileOrderNote('');
+        setDelName('');
+        setDelPhone('');
+        setDelStreet('');
+        setDelHouseNumber('');
+        setDelPostalCode('');
+        setDelCity('');
+        setDelNote('');
         setDescription('');
         setTipPercent(0);
         setCardUid('');
@@ -625,9 +678,16 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
       showToast('Toets eerst een bedrag in.', 'error');
       return;
     }
-    if (sendToKitchen && !mobileIdentifier.trim() && !description.trim()) {
-      showToast('Vul een tafelnummer of klantnaam in voor de keukenbestelling.', 'error');
-      return;
+    if (sendToKitchen) {
+      if (mobileOrderType === 'delivery') {
+        if (!delName.trim() || !delStreet.trim() || !delHouseNumber.trim()) {
+          showToast('Vul minimaal naam, straatnaam en huisnummer in voor bezorgen.', 'error');
+          return;
+        }
+      } else if (!mobileIdentifier.trim() && !description.trim()) {
+        showToast('Vul een tafelnummer of klantnaam in voor de keukenbestelling.', 'error');
+        return;
+      }
     }
     setPayError('');
     setCashApprovalPin('');
@@ -881,9 +941,15 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     let bereiden = 0;
     let inpakken = 0;
     let klaar = 0;
+    let bezorgen = 0;
     let afgerond = 0;
 
     for (const o of orders) {
+      const isCancelled = o.status === 'cancelled' || o.status === 'geannuleerd';
+      const isDelivered = o.paymentMeta?.deliveryStatus === 'bezorgd';
+      if (o.orderType === 'delivery' && !isCancelled && !isDelivered && (isOrderInProgress(o.status) || isOrderReady(o.status))) {
+        bezorgen++;
+      }
       if (o.status === 'new' || o.status === 'wachten') {
         wachten++;
         open++;
@@ -900,7 +966,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         afgerond++;
       }
     }
-    return { open, wachten, bereiden, inpakken, klaar, afgerond };
+    return { open, wachten, bereiden, inpakken, klaar, bezorgen, afgerond };
   }, [orders]);
 
   const filteredMobileOrders = useMemo(() => {
@@ -916,6 +982,16 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         if (o.status !== 'inpakken') return false;
       } else if (mobileOrderFilter === 'klaar') {
         if (o.status !== 'klaar' && o.status !== 'done') return false;
+      } else if (mobileOrderFilter === 'bezorgen') {
+        if (
+          o.orderType !== 'delivery' ||
+          o.status === 'cancelled' ||
+          o.status === 'geannuleerd' ||
+          o.paymentMeta?.deliveryStatus === 'bezorgd' ||
+          (!isOrderInProgress(o.status) && !isOrderReady(o.status))
+        ) {
+          return false;
+        }
       } else if (mobileOrderFilter === 'afgerond') {
         if (isOrderInProgress(o.status) || isOrderReady(o.status)) return false;
       }
@@ -924,6 +1000,9 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
       if (String(o.no).includes(q)) return true;
       if ((o.identifier || '').toLowerCase().includes(q)) return true;
       if ((o.notes || '').toLowerCase().includes(q)) return true;
+      if ((o.paymentMeta?.deliveryInfo?.name || '').toLowerCase().includes(q)) return true;
+      if ((o.paymentMeta?.deliveryInfo?.street || '').toLowerCase().includes(q)) return true;
+      if ((o.paymentMeta?.deliveryInfo?.city || '').toLowerCase().includes(q)) return true;
       return o.items.some(it => it.name.toLowerCase().includes(q) || (it.itemNote || '').toLowerCase().includes(q));
     });
 
@@ -1408,22 +1487,82 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                           </button>
                         ))}
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          value={mobileIdentifier}
-                          onChange={e => setMobileIdentifier(e.target.value)}
-                          placeholder={mobileOrderType === 'dine_in' ? 'Tafelnummer / Naam...' : mobileOrderType === 'delivery' ? 'Adres & Naam...' : 'Klantnaam / Code...'}
-                          className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
-                        />
-                        <input
-                          type="text"
-                          value={mobileOrderNote}
-                          onChange={e => setMobileOrderNote(e.target.value)}
-                          placeholder="Keuken-opmerking (optioneel)..."
-                          className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
-                        />
-                      </div>
+                      {mobileOrderType === 'delivery' ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={delName}
+                              onChange={e => setDelName(e.target.value)}
+                              placeholder="Naam ontvanger *"
+                              className="w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                            />
+                            <input
+                              type="tel"
+                              value={delPhone}
+                              onChange={e => setDelPhone(e.target.value)}
+                              placeholder="Telefoonnummer"
+                              className="w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={delStreet}
+                              onChange={e => setDelStreet(e.target.value)}
+                              placeholder="Straatnaam *"
+                              className="col-span-2 w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                            />
+                            <input
+                              type="text"
+                              value={delHouseNumber}
+                              onChange={e => setDelHouseNumber(e.target.value)}
+                              placeholder="Huisnr. *"
+                              className="w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={delPostalCode}
+                              onChange={e => setDelPostalCode(e.target.value)}
+                              placeholder="Postcode"
+                              className="w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                            />
+                            <input
+                              type="text"
+                              value={delCity}
+                              onChange={e => setDelCity(e.target.value)}
+                              placeholder="Woonplaats"
+                              className="col-span-2 w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={delNote}
+                            onChange={e => setDelNote(e.target.value)}
+                            placeholder="Bezorginstructies (bijv. bel kapot, achterom...)"
+                            className="w-full min-h-[40px] bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={mobileIdentifier}
+                            onChange={e => setMobileIdentifier(e.target.value)}
+                            placeholder={mobileOrderType === 'dine_in' ? 'Tafelnummer / Naam...' : 'Klantnaam / Code...'}
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                          />
+                          <input
+                            type="text"
+                            value={mobileOrderNote}
+                            onChange={e => setMobileOrderNote(e.target.value)}
+                            placeholder="Keuken-opmerking (optioneel)..."
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1817,9 +1956,20 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                       Zoek, filter, geef prioriteit, roep af of pas status direct aan.
                     </p>
                   </div>
-                  <span className="text-xs font-mono font-black tabular-nums text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1 rounded-lg shrink-0">
-                    {mobileOrderCounts.open} open
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPosScreen('bezorgers')}
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-[11px] font-black flex items-center gap-1"
+                      title="Open volledig bezorgers- en route-overzicht"
+                    >
+                      <Bike className="w-3.5 h-3.5" />
+                      <span>Route</span>
+                    </button>
+                    <span className="text-xs font-mono font-black tabular-nums text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 px-2.5 py-1 rounded-lg">
+                      {mobileOrderCounts.open} open
+                    </span>
+                  </div>
                 </div>
 
                 {/* Zoekbalk */}
@@ -1847,6 +1997,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                   {([
                     { id: 'open', label: 'Alle Open', count: mobileOrderCounts.open },
+                    { id: 'bezorgen', label: '🛵 Bezorgen', count: mobileOrderCounts.bezorgen },
                     { id: 'wachten', label: 'Wachten', count: mobileOrderCounts.wachten },
                     { id: 'bereiden', label: 'Bereiden', count: mobileOrderCounts.bereiden },
                     { id: 'inpakken', label: 'Inpakken', count: mobileOrderCounts.inpakken },
@@ -1946,6 +2097,97 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             </div>
                           </div>
 
+                          {/* Bezorgadres & Routeinfo (indien bezorgbestelling) */}
+                          {ord.orderType === 'delivery' && (() => {
+                            const info = ord.paymentMeta?.deliveryInfo;
+                            const dStatus = ord.paymentMeta?.deliveryStatus;
+                            const eta = ord.paymentMeta?.deliveryEtaMin;
+                            const line1 = info ? [info.street, info.houseNumber].filter(Boolean).join(' ') : '';
+                            const line2 = info ? [info.postalCode, info.city].filter(Boolean).join(' ') : '';
+                            const fullAddr = [line1, line2].filter(Boolean).join(', ') || ord.identifier || '';
+                            const mapsUrl = fullAddr
+                              ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fullAddr)}`
+                              : '';
+                            return (
+                              <div className="bg-slate-900 border border-amber-500/30 rounded-xl p-2.5 space-y-2 text-xs">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="space-y-0.5 min-w-0">
+                                    <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                                      <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                      <span>{info?.name || ord.identifier}</span>
+                                      {dStatus && (
+                                        <span className={`text-[10px] px-1.5 py-0.2 rounded font-black border ${
+                                          dStatus === 'bezorgd'
+                                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                            : dStatus === 'onderweg'
+                                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                                            : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                        }`}>
+                                          {dStatus === 'bezorgd' ? 'Bezorgd' : dStatus === 'onderweg' ? 'Onderweg' : 'Klaar'}
+                                        </span>
+                                      )}
+                                      {eta && dStatus !== 'bezorgd' && (
+                                        <span className="text-[10px] font-mono text-amber-300 font-bold">~{eta}m</span>
+                                      )}
+                                    </div>
+                                    {line1 && <div className="text-slate-200 pl-5">{line1}</div>}
+                                    {line2 && <div className="text-slate-400 pl-5">{line2}</div>}
+                                    {info?.phone && (
+                                      <a
+                                        href={`tel:${info.phone.replace(/\s+/g, '')}`}
+                                        className="inline-flex items-center gap-1 text-cyan-300 font-bold pl-5"
+                                      >
+                                        <Phone className="w-3 h-3" />
+                                        <span>{info.phone}</span>
+                                      </a>
+                                    )}
+                                    {info?.note && (
+                                      <div className="flex items-start gap-1 text-amber-200 pl-5 pt-0.5">
+                                        <MessageSquare className="w-3 h-3 shrink-0 mt-0.5 text-amber-400" />
+                                        <span>{info.note}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                  {mapsUrl && (
+                                    <a
+                                      href={mapsUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 border border-blue-500/40 text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                                    >
+                                      <Navigation className="w-3 h-3" />
+                                      <span>Maps</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+
+                                {isOpen && dStatus !== 'bezorgd' && (
+                                  <div className="flex items-center gap-1 flex-wrap pt-1 border-t border-slate-800/80">
+                                    <span className="text-[10px] font-bold text-slate-400 mr-1">ETA:</span>
+                                    {[10, 15, 20, 30].map(min => (
+                                      <button
+                                        key={min}
+                                        type="button"
+                                        onClick={async () => {
+                                          await updateOrderDeliveryMeta(ord.no, { deliveryEtaMin: min });
+                                          showToast(`ETA voor #${ord.no}: ~${min} min`, 'info');
+                                        }}
+                                        className={`px-2 py-1 rounded-lg text-[10px] font-mono font-bold border ${
+                                          eta === min
+                                            ? 'bg-amber-400 text-slate-950 border-amber-300'
+                                            : 'bg-slate-950 text-slate-300 border-slate-800'
+                                        }`}
+                                      >
+                                        {min}m
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+
                           {/* Volledige Itemlijst + Opmerkingen (niet afgekapt) */}
                           <div className="bg-slate-900/70 border border-slate-800/80 rounded-xl p-2.5 space-y-1">
                             {ord.items.map((item, idx) => (
@@ -2016,28 +2258,69 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             )}
 
                             {isOrderReady(ord.status) && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => updateOrderStatus(ord.no, 'afgehaald')}
-                                  className="flex-1 min-w-[120px] min-h-[44px] px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5"
-                                >
-                                  <Package className="w-4 h-4" />
-                                  <span>Afgehaald</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    AudioFX.speakOrder(ord.no, ord.identifier, ord.orderType, true);
-                                    showToast(`Order #${ord.no} opnieuw afgeroepen.`, 'info');
-                                  }}
-                                  className="min-h-[44px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-black flex items-center justify-center gap-1.5"
-                                  title="Opnieuw afroepen via omroepsysteem"
-                                >
-                                  <Megaphone className="w-4 h-4" />
-                                  <span>Roep af</span>
-                                </button>
-                              </>
+                              ord.orderType === 'delivery' ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await updateOrderDeliveryMeta(ord.no, {
+                                        deliveryStatus: 'onderweg',
+                                        driverName: currentPosUser?.name || undefined,
+                                        dispatchedAt: Date.now(),
+                                        deliveryEtaMin: ord.paymentMeta?.deliveryEtaMin || 20
+                                      });
+                                      showToast(`Bestelling #${ord.no} is onderweg!`, 'info');
+                                    }}
+                                    className={`flex-1 min-w-[110px] min-h-[44px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 ${
+                                      ord.paymentMeta?.deliveryStatus === 'onderweg'
+                                        ? 'bg-cyan-500 text-slate-950'
+                                        : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                                    }`}
+                                  >
+                                    <Bike className="w-4 h-4" />
+                                    <span>Onderweg</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await updateOrderDeliveryMeta(ord.no, {
+                                        deliveryStatus: 'bezorgd',
+                                        driverName: currentPosUser?.name || ord.paymentMeta?.driverName,
+                                        deliveredAt: Date.now()
+                                      });
+                                      await updateOrderStatus(ord.no, 'afgehaald');
+                                      showToast(`Bestelling #${ord.no} bezorgd!`, 'success');
+                                    }}
+                                    className="flex-1 min-w-[110px] min-h-[44px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5"
+                                  >
+                                    <CheckCircle2 className="w-4 h-4" />
+                                    <span>Bezorgd</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateOrderStatus(ord.no, 'afgehaald')}
+                                    className="flex-1 min-w-[120px] min-h-[44px] px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5"
+                                  >
+                                    <Package className="w-4 h-4" />
+                                    <span>Afgehaald</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      AudioFX.speakOrder(ord.no, ord.identifier, ord.orderType, true);
+                                      showToast(`Order #${ord.no} opnieuw afgeroepen.`, 'info');
+                                    }}
+                                    className="min-h-[44px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-black flex items-center justify-center gap-1.5"
+                                    title="Opnieuw afroepen via omroepsysteem"
+                                  >
+                                    <Megaphone className="w-4 h-4" />
+                                    <span>Roep af</span>
+                                  </button>
+                                </>
+                              )
                             )}
 
                             {prevStatus && (

@@ -20,7 +20,10 @@ import {
   RefreshCw,
   Search,
   User,
-  X
+  X,
+  Bike,
+  MapPin,
+  MessageSquare
 } from 'lucide-react';
 
 interface MobileTerminalLoginScreenProps {
@@ -44,6 +47,7 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
     orders,
     getUserOrders,
     setActiveReceiptOrder,
+    trackedOrderNo,
     forceSyncNow,
     syncStatus
   } = useApp();
@@ -55,7 +59,7 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   const [orderQuery, setOrderQuery] = useState<string>('');
-  const [selectedOrderNo, setSelectedOrderNo] = useState<number | null>(null);
+  const [selectedOrderNo, setSelectedOrderNo] = useState<number | null>(trackedOrderNo);
 
   const isKoekploeg = activeBrand === 'koekploeg';
   const showCustom = Boolean(customBranding && (customBranding.useCustomBranding || customBranding.realRestaurantMode));
@@ -79,7 +83,8 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
       const identifierMatch = (o.identifier || '').toLowerCase().includes(q);
       const accountMatch = (o.paymentMeta?.account || '').toLowerCase().includes(q);
       const refMatch = (o.paymentMeta?.reference || '').toLowerCase().includes(q);
-      return exactOrPartialNo || identifierMatch || accountMatch || refMatch;
+      const delNameMatch = (o.paymentMeta?.deliveryInfo?.name || '').toLowerCase().includes(q);
+      return exactOrPartialNo || identifierMatch || accountMatch || refMatch || delNameMatch;
     });
   }, [orders, orderQuery]);
 
@@ -122,6 +127,13 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
   ];
 
   const getStageIndex = (order: Order) => {
+    if (order.orderType === 'delivery') {
+      const ds = order.paymentMeta?.deliveryStatus;
+      if (ds === 'bezorgd' || ds === 'onderweg' || isOrderFinished(order.status)) return 3;
+      if (ds === 'klaar' || isOrderReady(order.status)) return 2;
+      if (order.status === 'oven_grill' || order.status === 'frituren' || order.status === 'bereiden' || order.status === 'inpakken') return 1;
+      return 0;
+    }
     if (isOrderReady(order.status) || isOrderFinished(order.status)) return 3;
     if (order.status === 'inpakken') return 2;
     if (order.status === 'oven_grill' || order.status === 'frituren' || order.status === 'bereiden') return 1;
@@ -329,27 +341,67 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
 
               {/* Active Matched Order Live Status Card */}
               {activeOrder && (() => {
+                const isDelivery = activeOrder.orderType === 'delivery';
+                const dStatus = activeOrder.paymentMeta?.deliveryStatus;
+                const dEta = activeOrder.paymentMeta?.deliveryEtaMin;
+                const dDriver = activeOrder.paymentMeta?.driverName;
+                const dInfo = activeOrder.paymentMeta?.deliveryInfo;
                 const statusMeta = getStatusMeta(activeOrder.status);
                 const ready = isOrderReady(activeOrder.status);
                 const finished = isOrderFinished(activeOrder.status);
+                const isDelivered = dStatus === 'bezorgd' || (isDelivery && finished);
+                const isOnTheWay = isDelivery && dStatus === 'onderweg' && !isDelivered;
                 const stageIndex = getStageIndex(activeOrder);
+
+                const activeStages = isDelivery
+                  ? [
+                      { key: 'wachten', label: 'Ontvangen', icon: Clock },
+                      { key: 'cooking', label: 'Bereiding', icon: Flame },
+                      { key: 'klaar', label: 'Klaar', icon: PackageCheck },
+                      { key: 'onderweg', label: isDelivered ? 'Bezorgd' : 'Onderweg', icon: isDelivered ? CheckCircle2 : Bike }
+                    ]
+                  : stages;
+
+                const heading = isDelivery
+                  ? isDelivered
+                    ? 'Bezorgd!'
+                    : isOnTheWay
+                    ? `Onderweg${dEta ? ` (~${dEta} min)` : ''}`
+                    : ready || dStatus === 'klaar'
+                    ? 'Klaar voor bezorger'
+                    : statusMeta.label
+                  : ready
+                  ? 'Klaar om af te halen!'
+                  : finished
+                  ? 'Afgehaald'
+                  : statusMeta.label;
 
                 return (
                   <div className={`rounded-3xl border p-4 sm:p-5 space-y-4 shadow-xl ${
-                    ready
+                    isDelivered || (ready && !isDelivery)
                       ? 'bg-emerald-950/35 border-emerald-500/50'
+                      : isOnTheWay
+                      ? 'bg-cyan-950/35 border-cyan-500/50'
                       : 'bg-slate-900 border-slate-800'
                   }`}>
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="text-xs text-slate-400 font-semibold">
-                          Order #{activeOrder.no} {activeOrder.identifier ? `· ${activeOrder.identifier}` : ''}
+                          Order #{activeOrder.no} {isDelivery ? '· 🛵 Bezorgen' : activeOrder.identifier ? `· ${activeOrder.identifier}` : ''}
                         </div>
-                        <h3 className={`text-lg font-black mt-0.5 ${ready ? 'text-emerald-300' : 'text-white'}`}>
-                          {ready ? 'Klaar om af te halen!' : finished ? 'Afgehaald' : statusMeta.label}
+                        <h3 className={`text-lg font-black mt-0.5 ${
+                          isDelivered || (ready && !isDelivery) ? 'text-emerald-300' : isOnTheWay ? 'text-cyan-300' : 'text-white'
+                        }`}>
+                          {heading}
                         </h3>
                         <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                          {statusMeta.description}
+                          {isDelivery
+                            ? isDelivered
+                              ? 'Je bestelling is afgeleverd. Eet smakelijk!'
+                              : isOnTheWay
+                              ? `De bezorger is onderweg${dDriver ? ` (${dDriver})` : ''}${dEta ? ` · verwachte aankomst over ~${dEta} min` : ''}.`
+                              : 'We bereiden je bezorgbestelling voor en sturen een bezorger op pad zodra alles klaarstaat.'
+                            : statusMeta.description}
                         </p>
                       </div>
                       <div className="px-3 py-2 rounded-2xl bg-slate-950 border border-slate-800 text-right shrink-0">
@@ -362,10 +414,10 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
 
                     {/* 4-Step Progress Grid */}
                     <div className="grid grid-cols-4 gap-1.5">
-                      {stages.map((st, idx) => {
+                      {activeStages.map((st, idx) => {
                         const Icon = st.icon;
-                        const passed = stageIndex > idx;
-                        const current = stageIndex === idx;
+                        const passed = stageIndex > idx || (idx === 3 && isDelivered);
+                        const current = stageIndex === idx && !(idx === 3 && isDelivered);
                         return (
                           <div
                             key={st.key}
@@ -383,6 +435,26 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
                         );
                       })}
                     </div>
+
+                    {/* Separated Delivery Address */}
+                    {isDelivery && dInfo && (
+                      <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 space-y-1 text-xs">
+                        <div className="font-bold text-white flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          <span>Bezorgadres</span>
+                        </div>
+                        <div className="text-slate-200 font-semibold pl-5">{dInfo.name}</div>
+                        <div className="text-slate-300 pl-5">{[dInfo.street, dInfo.houseNumber].filter(Boolean).join(' ')}</div>
+                        <div className="text-slate-400 pl-5">{[dInfo.postalCode, dInfo.city].filter(Boolean).join(' ')}</div>
+                        {dInfo.phone && <div className="text-cyan-300 font-mono pl-5">{dInfo.phone}</div>}
+                        {dInfo.note && (
+                          <div className="flex items-start gap-1.5 text-amber-200 pl-5 pt-0.5">
+                            <MessageSquare className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                            <span>{dInfo.note}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Items list */}
                     <div className="space-y-2 pt-2 border-t border-slate-800">
