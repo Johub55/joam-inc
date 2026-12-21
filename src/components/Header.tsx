@@ -621,6 +621,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         ) : (
           <div className="px-2.5 sm:px-5 py-1.5 flex items-center gap-1.5 sm:gap-2 overflow-x-auto bg-slate-900/90 border-b border-slate-800 text-xs">
+          {/* 1. Kassa / Bestellen */}
           <button
             onClick={() => handleSelectPosScreen('kassa')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
@@ -636,6 +637,7 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </button>
 
+          {/* 2. WerkPin Terminal */}
           {isLoggedInStaff && (
             <button
               onClick={() => handleSelectPosScreen('sumup_terminal')}
@@ -649,70 +651,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          <button
-            onClick={() => handleSelectPosScreen('afhaal')}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-              posScreen === 'afhaal' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Tv className="w-4 h-4" />
-            <span>Afhaalscherm</span>
-          </button>
-
-          {isLoggedInStaff && !isDedicatedBezorger && (
-            <button
-              onClick={() => handleSelectPosScreen('kassa_klanten_scherm')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'kassa_klanten_scherm' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
-              }`}
-              title="Kassa Klanten Volgscherm (voor balie/klantweergave)"
-            >
-              <Tv className="w-4 h-4" />
-              <span>Kassa Klanten Scherm</span>
-            </button>
-          )}
-
-          {!isCustomer && canAccessPickupControl && (
-            <button
-              onClick={() => handleSelectPosScreen('pickup_control')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'pickup_control' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
-              }`}
-              title="Open het Afhaalscherm & NOS Nieuwsbalk Regiescherm"
-            >
-              <Sliders className="w-4 h-4" />
-              <span>TV &amp; Nieuws Beheer</span>
-            </button>
-          )}
-
-          {/* OrderRadar (Live Volgscherm) Button */}
-          <button
-            type="button"
-            onClick={() => {
-              if (activeUserOrders.length > 0) {
-                setTrackedOrderNo(activeUserOrders[0].no);
-              } else {
-                const myOrders = getUserOrders();
-                if (myOrders.length > 0) {
-                  setTrackedOrderNo(myOrders[0].no);
-                } else if (orders.length > 0) {
-                  setTrackedOrderNo(orders[0].no);
-                }
-              }
-            }}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap text-slate-300 hover:bg-slate-800"
-            title="Open de OrderRadar live status voor jouw bestelling"
-          >
-            <Radio className="w-4 h-4" />
-            <span>OrderRadar</span>
-            {activeUserOrders.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full font-black text-[10px] bg-blue-600 text-white">
-                #{activeUserOrders[0].no}
-              </span>
-            )}
-          </button>
-
-          {/* Keuken (KDS) - strictly hidden from customers */}
+          {/* 3. Keuken (KDS) - strictly hidden from customers */}
           {!isCustomer && canAccessKitchen && (
             <button
               onClick={() => handleSelectPosScreen('keuken')}
@@ -730,7 +669,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* Bezorgers & Route - visible for logged in staff & dedicated bezorgers */}
+          {/* 4. Bezorgers & Route - visible for logged in staff & dedicated bezorgers */}
           {!isCustomer && isLoggedInStaff && (() => {
             const activeDeliveryCount = orders.filter(
               o =>
@@ -760,7 +699,73 @@ export const Header: React.FC<HeaderProps> = ({
             );
           })()}
 
-          {/* Voorraad & Inkoop - strictly hidden from customers */}
+          {/* 5. Afhaalscherm */}
+          <button
+            onClick={() => handleSelectPosScreen('afhaal')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+              posScreen === 'afhaal' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Tv className="w-4 h-4" />
+            <span>Afhaalscherm</span>
+          </button>
+
+          {/* 6. Kassa Klanten Scherm */}
+          {isLoggedInStaff && !isDedicatedBezorger && (
+            <button
+              onClick={() => handleSelectPosScreen('kassa_klanten_scherm')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                posScreen === 'kassa_klanten_scherm' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Kassa Klanten Volgscherm (voor balie/klantweergave)"
+            >
+              <Tv className="w-4 h-4" />
+              <span>Kassa Klanten Scherm</span>
+            </button>
+          )}
+
+          {/* 7. OrderRadar (Live Volgscherm) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (activeUserOrders.length > 0) {
+                setTrackedOrderNo(activeUserOrders[0].no);
+              } else {
+                const myOrders = getUserOrders();
+                if (myOrders.length > 0) {
+                  setTrackedOrderNo(myOrders[0].no);
+                } else if (orders.length > 0) {
+                  setTrackedOrderNo(orders[0].no);
+                }
+              }
+            }}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap text-slate-300 hover:bg-slate-800"
+            title="Open de OrderRadar live status voor jouw bestelling"
+          >
+            <Radio className="w-4 h-4" />
+            <span>OrderRadar</span>
+            {activeUserOrders.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full font-black text-[10px] bg-blue-600 text-white">
+                #{activeUserOrders[0].no}
+              </span>
+            )}
+          </button>
+
+          {/* 8. Bonnen & Custom Bonnen - vóór Manager & Menu */}
+          {!isCustomer && isLoggedInStaff && !isDedicatedBezorger && (
+            <button
+              onClick={() => handleSelectPosScreen('bonnen')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                posScreen === 'bonnen' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Bonnen herprinten en eigen custom bonnen (zonder eten) afdrukken"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Bonnen &amp; Custom</span>
+            </button>
+          )}
+
+          {/* 9. Voorraad & Inkoop - strictly hidden from customers */}
           {!isCustomer && canAccessInventory && (
             <button
               onClick={() => handleSelectPosScreen('voorraad')}
@@ -773,7 +778,21 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* Manager & Menu - strictly hidden from customers */}
+          {/* 10. TV & Nieuws Beheer */}
+          {!isCustomer && canAccessPickupControl && (
+            <button
+              onClick={() => handleSelectPosScreen('pickup_control')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
+                posScreen === 'pickup_control' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Open het Afhaalscherm & NOS Nieuwsbalk Regiescherm"
+            >
+              <Sliders className="w-4 h-4" />
+              <span>TV &amp; Nieuws Beheer</span>
+            </button>
+          )}
+
+          {/* 11. Manager & Menu - altijd als laatste */}
           {!isCustomer && canAccessManager && (
             <button
               onClick={() => handleSelectPosScreen('manager')}
@@ -783,20 +802,6 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <BarChart3 className="w-4 h-4" />
               <span>Manager &amp; Menu</span>
-            </button>
-          )}
-
-          {/* Bonnen & Custom Bonnen - strictly hidden from customers */}
-          {!isCustomer && isLoggedInStaff && !isDedicatedBezorger && (
-            <button
-              onClick={() => handleSelectPosScreen('bonnen')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'bonnen' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
-              }`}
-              title="Bonnen herprinten en eigen custom bonnen (zonder eten) afdrukken"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Bonnen &amp; Custom</span>
             </button>
           )}
         </div>

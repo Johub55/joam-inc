@@ -399,6 +399,16 @@ interface AppContextType {
     recipient_phone?: string,
     notes?: string
   ) => void;
+  purchaseGiftCard: (params: {
+    code?: string;
+    amount: number;
+    paymentMethod: 'workpay' | 'cash_counter';
+    senderName?: string;
+    recipientName?: string;
+    recipientPhone?: string;
+    message?: string;
+    counterPaymentConfirmed?: boolean;
+  }) => Promise<{ success: boolean; message: string; code?: string; card?: GiftCard }>;
   topUpGiftCard: (id: number, amount: number) => void;
   deleteGiftCard: (id: number) => void;
   createCoupon: (coupon: Omit<Coupon, 'id'>) => void;
@@ -8238,16 +8248,210 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
   };
 
+  const canManageGiftCardsNow = (): boolean => Boolean(
+    currentPosUser &&
+    !currentPosUser.is_terminal_locked &&
+    currentPosUser.username !== 'bestel_kassa' &&
+    currentPosUser.username !== 'klant' &&
+    currentPosUser.username !== 'rpi' &&
+    (currentPosUser.is_admin ||
+      currentPosUser.perms?.includes('manager') ||
+      currentPosUser.perms?.includes('coupons_giftcards'))
+  );
+
+  const purchaseGiftCard = async (params: {
+    code?: string;
+    amount: number;
+    paymentMethod: 'workpay' | 'cash_counter';
+    senderName?: string;
+    recipientName?: string;
+    recipientPhone?: string;
+    message?: string;
+    counterPaymentConfirmed?: boolean;
+  }): Promise<{ success: boolean; message: string; code?: string; card?: GiftCard }> => {
+    const cleanAmount = Math.round(Number(params.amount) * 100) / 100;
+    if (!Number.isFinite(cleanAmount) || cleanAmount < 5 || cleanAmount > 500) {
+      return { success: false, message: 'Kies een geldig cadeaukaartbedrag tussen € 5,00 en € 500,00.' };
+    }
+
+    if (shouldBlockTableWrite('Cadeaukaart aankopen')) {
+      return { success: false, message: 'Acties zijn tijdelijk bevroren door een beheerder.' };
+    }
+
+    const randomPart = (len: number) => {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let out = '';
+      try {
+        const buf = new Uint8Array(len);
+        crypto.getRandomValues(buf);
+        for (let i = 0; i < len; i++) out += chars[buf[i] % chars.length];
+      } catch {
+        for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return out;
+    };
+    const rawCode = (params.code || `GC-${randomPart(4)}-${randomPart(4)}`).trim().toUpperCase();
+    const cleanCode = rawCode.startsWith('GC-') || rawCode.startsWith('PRV-') ? rawCode : `GC-${rawCode}`;
+
+    if (giftCardsRef.current.some(g => g.code.toUpperCase() === cleanCode)) {
+      return { success: false, message: 'Deze cadeaukaartcode bestaat al. Probeer opnieuw.' };
+    }
+
+    if (params.paymentMethod === 'workpay') {
+      if (!currentBankAccount) {
+        return {
+          success: false,
+          message: 'Log eerst in bij WerkPay Bank om deze cadeaukaart te betalen.'
+        };
+      }
+      if (!currentBankAccount.is_admin && currentBankAccount.balance < cleanAmount) {
+        return {
+          success: false,
+          message: `Onvoldoende WerkPay saldo (€ ${currentBankAccount.balance.toFixed(2).replace('.', ',')} beschikbaar).`
+        };
+      }
+
+      if (!currentBankAccount.is_admin) {
+        try {
+          const debitRes = await adjustBankBalanceTransaction(
+            currentBankAccount.username,
+            -cleanAmount,
+            currentBankAccount
+          );
+          if (!debitRes.success) {
+            return {
+              success: false,
+              message: debitRes.error || 'Betaling via WerkPay geweigerd. Controleer je saldo.'
+            };
+          }
+          const updatedAcc = { ...currentBankAccount, balance: debitRes.newBalance };
+          setCurrentBankAccount(updatedAcc);
+          setBankAccounts(prev => prev.map(a => (a.id === updatedAcc.id ? updatedAcc : a)));
+        } catch (err: any) {
+          return {
+            success: false,
+            message: err?.message || 'Kon WerkPay saldo nu niet afschrijven. Probeer opnieuw.'
+          };
+        }
+      }
+
+      const tx: BankTransaction = {
+        id: Date.now(),
+        from_account: currentBankAccount.username,
+        to_account: 'Werkdonalds Gift Cards',
+        amount: cleanAmount,
+        label: `Cadeaukaart ${cleanCode}`,
+        note: params.recipientName?.trim()
+          ? `Voor ${params.recipientName.trim()}`
+          : 'Digitale cadeaukaart aankoop',
+        when: new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }),
+        timestamp: Date.now()
+      };
+      setBankTransactions(prev => [tx, ...prev]);
+      saveBankTransactionToFirestore(tx).catch(() => {
+        enqueueOfflineMutation({ type: 'bank_tx', payload: tx });
+      });
+
+      logAuditAction(
+        'CADEAUKAART_GEKOCHT_WERKPAY',
+        `Cadeaukaart ${cleanCode} (€ ${cleanAmount.toFixed(2)}) betaald via WerkPay door @${currentBankAccount.username}.`
+      );
+    } else {
+      if (!canManageGiftCardsNow()) {
+        return {
+          success: false,
+          message: 'Alleen bevoegde medewerkers mogen een cadeaukaart aan de balie uitgeven.'
+        };
+      }
+      if (!params.counterPaymentConfirmed) {
+        return {
+          success: false,
+          message: 'Bevestig eerst dat de betaling (contant/pin) aan de balie is ontvangen.'
+        };
+      }
+      logAuditAction(
+        'CADEAUKAART_UITGEGEVEN_BALIE',
+        `Cadeaukaart ${cleanCode} (€ ${cleanAmount.toFixed(2)}) uitgegeven na baliebetaling door ${currentPosUser?.name || currentPosUser?.username}.`
+      );
+    }
+
+    const newGc: GiftCard = {
+      id: Date.now(),
+      code: cleanCode,
+      initial_balance: cleanAmount,
+      current_balance: cleanAmount,
+      sender_name: params.senderName?.trim() || currentBankAccount?.account_holder || currentPosUser?.name || undefined,
+      recipient_name: params.recipientName?.trim() || undefined,
+      recipient_phone: params.recipientPhone?.trim() || undefined,
+      message: params.message?.trim() || undefined,
+      is_active: true,
+      is_private: false,
+      notes: params.message?.trim() || undefined,
+      created_at: new Date().toISOString()
+    };
+
+    const nextCards = [...giftCardsRef.current, newGc];
+    const gcSnap = JSON.stringify(nextCards);
+    cloudSnapshotsRef.current.giftCards = gcSnap;
+    setGiftCards(nextCards);
+    try { localStorage.setItem('wd_gift_cards', gcSnap); } catch {}
+
+    try {
+      await saveGiftCardToFirestore(newGc);
+      cloudKnownGiftCardIdsRef.current.add(Number(newGc.id));
+      try {
+        localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(cloudKnownGiftCardIdsRef.current)));
+      } catch {}
+    } catch (err) {
+      console.error('Error saving purchased gift card in Firestore (queued offline):', err);
+      enqueueOfflineMutation({ type: 'gift_card', payload: newGc });
+    }
+
+    if (params.recipientPhone?.trim()) {
+      try {
+        issueVoucherForCustomer(params.recipientPhone.trim(), {
+          title: `🎁 Cadeaukaart € ${cleanAmount.toFixed(2)} (${cleanCode})`,
+          emoji: '💳',
+          discountType: 'fixed_discount',
+          discountVal: cleanAmount,
+          daysValid: 365
+        });
+      } catch (err) {
+        console.warn('Error linking gift card voucher to customer:', err);
+      }
+    }
+
+    return {
+      success: true,
+      message: `Cadeaukaart ${cleanCode} van € ${cleanAmount.toFixed(2).replace('.', ',')} betaald & geactiveerd!`,
+      code: cleanCode,
+      card: newGc
+    };
+  };
+
   const topUpGiftCard = async (id: number, amount: number) => {
+    if (!canManageGiftCardsNow()) {
+      showToast('Alleen bevoegde medewerkers mogen een cadeaukaart opwaarderen.', 'error');
+      return;
+    }
     const card = giftCardsRef.current.find(g => g.id === id);
     if (!card) return;
-    const updatedCard: GiftCard = { ...card, current_balance: Math.round((card.current_balance + amount) * 100) / 100 };
+    const cleanAmt = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(cleanAmt) || cleanAmt <= 0 || cleanAmt > 500) {
+      showToast('Ongeldig opwaardeerbedrag.', 'warning');
+      return;
+    }
+    const updatedCard: GiftCard = { ...card, current_balance: Math.round((card.current_balance + cleanAmt) * 100) / 100 };
     const nextCards = giftCardsRef.current.map(g => (g.id === id ? updatedCard : g));
     const gcSnap = JSON.stringify(nextCards);
     cloudSnapshotsRef.current.giftCards = gcSnap;
     setGiftCards(nextCards);
     try { localStorage.setItem('wd_gift_cards', gcSnap); } catch {}
     if (shouldBlockTableWrite(`Cadeaubon #${id} opwaarderen`)) return;
+    logAuditAction(
+      'CADEAUKAART_OPGEWAARDEERD',
+      `Cadeaukaart ${card.code} opgewaardeerd met € ${cleanAmt.toFixed(2)} door ${currentPosUser?.name || currentPosUser?.username}.`
+    );
     try {
       await saveGiftCardToFirestore(updatedCard);
     } catch (err) {
@@ -8472,6 +8676,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         resetTotalExpenses,
         syncInventory,
         createGiftCard,
+        purchaseGiftCard,
         topUpGiftCard,
         deleteGiftCard,
         createCoupon,

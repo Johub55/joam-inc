@@ -23,19 +23,22 @@ import {
   X,
   Bike,
   MapPin,
-  MessageSquare
+  MessageSquare,
+  Wallet
 } from 'lucide-react';
 
 interface MobileTerminalLoginScreenProps {
   initialTab?: 'order' | 'login';
   isStaffLoggedIn?: boolean;
   onReturnToTerminal?: () => void;
+  onOpenMobileWerkPay?: () => void;
 }
 
 export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps> = ({
   initialTab = 'order',
   isStaffLoggedIn = false,
-  onReturnToTerminal
+  onReturnToTerminal,
+  onOpenMobileWerkPay
 }) => {
   const {
     loginPos,
@@ -188,24 +191,34 @@ export const MobileTerminalLoginScreen: React.FC<MobileTerminalLoginScreenProps>
       {/* Main Content */}
       <main className="flex-1 px-4 py-5 pb-24">
         <div className="max-w-md w-full mx-auto space-y-4">
-          {/* Segmented Mode Switcher: Only Bestelling bekijken & Inloggen */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-900 rounded-2xl border border-slate-800">
+          {/* Segmented Mode Switcher: Bestelling, WerkPay & Inloggen */}
+          <div className={`grid ${onOpenMobileWerkPay ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 p-1 bg-slate-900 rounded-2xl border border-slate-800`}>
             <button
               type="button"
               onClick={() => setActiveTab('order')}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
                 activeTab === 'order'
                   ? 'bg-amber-400 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
               <Search className="w-4 h-4 shrink-0" />
-              <span>Bestelling bekijken</span>
+              <span>{onOpenMobileWerkPay ? 'Bestelling' : 'Bestelling bekijken'}</span>
             </button>
+            {onOpenMobileWerkPay && (
+              <button
+                type="button"
+                onClick={onOpenMobileWerkPay}
+                className="min-h-[44px] px-2 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap text-cyan-300 hover:bg-slate-800 hover:text-white"
+              >
+                <Wallet className="w-4 h-4 shrink-0" />
+                <span>WerkPay</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab('login')}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+              className={`min-h-[44px] px-2 py-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
                 activeTab === 'login'
                   ? 'bg-cyan-500 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white'

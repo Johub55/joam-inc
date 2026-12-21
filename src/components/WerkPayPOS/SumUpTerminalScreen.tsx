@@ -93,6 +93,7 @@ import {
 interface SumUpTerminalScreenProps {
   isCompactMobileShell?: boolean;
   onOpenMobileOrderLookup?: () => void;
+  onOpenMobileWerkPay?: () => void;
   onTogglePorto?: () => void;
   onOpenRemoteMonitors?: () => void;
   portoStatus?: PortoHeaderStatus;
@@ -113,6 +114,7 @@ interface QuickCartEntry {
 export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   isCompactMobileShell = false,
   onOpenMobileOrderLookup,
+  onOpenMobileWerkPay,
   onTogglePorto,
   onOpenRemoteMonitors,
   portoStatus,
@@ -145,7 +147,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     pickupClosed,
     togglePickupClosed,
     giftCards,
-    createGiftCard,
+    purchaseGiftCard,
     topUpGiftCard,
     printGiftCardReceipt,
     brandConfig,
@@ -154,9 +156,20 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   } = useApp();
 
   const isDedicatedBezorger = isDedicatedBezorgerAccount(currentPosUser);
+  const canManageGiftCards = Boolean(
+    currentPosUser &&
+    !currentPosUser.is_terminal_locked &&
+    currentPosUser.username !== 'bestel_kassa' &&
+    currentPosUser.username !== 'klant' &&
+    currentPosUser.username !== 'rpi' &&
+    (currentPosUser.is_admin ||
+      currentPosUser.perms?.includes('manager') ||
+      currentPosUser.perms?.includes('coupons_giftcards'))
+  );
   const [activeTab, setActiveTab] = useState<SumUpTab>(() =>
     isDedicatedBezorgerAccount(currentPosUser) ? 'bezorger' : 'charge'
   );
+  const [giftPaymentConfirmed, setGiftPaymentConfirmed] = useState<boolean>(false);
   const hasCashAuth = Boolean(managerOverride || authorizeCashStaffUser(currentPosUser));
 
   useEffect(() => {
@@ -1203,6 +1216,16 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
               >
                 <Monitor className="w-4 h-4" />
                 <span className="text-[10px] font-mono font-black">{activeSessionsCount}</span>
+              </button>
+            )}
+            {onOpenMobileWerkPay && (
+              <button
+                type="button"
+                onClick={onOpenMobileWerkPay}
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1"
+                title="Open WerkPay Bank (mobiel)"
+              >
+                <Wallet className="w-4 h-4 text-cyan-400" />
               </button>
             )}
             {onOpenMobileOrderLookup && (
@@ -2606,30 +2629,58 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                           <span>USB</span>
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={newGiftAmount}
-                          onChange={e => setNewGiftAmount(e.target.value)}
-                          className="w-16 min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white font-mono text-center"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const amt = Math.max(1, parseFloat(newGiftAmount) || 15);
-                            const code = generateGiftCardCode();
-                            createGiftCard(code, amt);
-                            setGiftSearch(code);
-                            showToast(`Nieuwe cadeaukaart ${code} (${euro(amt)}) aangemaakt!`, 'success');
-                          }}
-                          className="min-h-[42px] px-3 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-black text-xs whitespace-nowrap"
-                        >
-                          + Nieuwe Kaart
-                        </button>
-                      </div>
+                      {canManageGiftCards && (
+                        <div className="flex flex-col gap-2 w-full sm:w-auto">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min="5"
+                              max="500"
+                              step="1"
+                              value={newGiftAmount}
+                              onChange={e => setNewGiftAmount(e.target.value)}
+                              className="w-16 min-h-[42px] bg-slate-950 border border-slate-800 rounded-xl px-2 py-2 text-xs text-white font-mono text-center"
+                            />
+                            <button
+                              type="button"
+                              disabled={!giftPaymentConfirmed}
+                              onClick={async () => {
+                                const amt = Math.min(500, Math.max(5, parseFloat(newGiftAmount) || 15));
+                                const code = generateGiftCardCode();
+                                const res = await purchaseGiftCard({
+                                  code,
+                                  amount: amt,
+                                  paymentMethod: 'cash_counter',
+                                  counterPaymentConfirmed: true
+                                });
+                                if (res.success && res.code) {
+                                  setGiftSearch(res.code);
+                                  setGiftPaymentConfirmed(false);
+                                  showToast(res.message, 'success');
+                                } else {
+                                  showToast(res.message, 'error');
+                                }
+                              }}
+                              className="min-h-[42px] px-3 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black text-xs whitespace-nowrap"
+                            >
+                              + Uitgeven
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
+
+                    {canManageGiftCards && (
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={giftPaymentConfirmed}
+                          onChange={e => setGiftPaymentConfirmed(e.target.checked)}
+                          className="accent-emerald-400"
+                        />
+                        <span>Betaling (contant / pin) aan de balie ontvangen</span>
+                      </label>
+                    )}
 
                     {foundGiftCard && (
                       <div className="bg-slate-950 border border-purple-500/40 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
@@ -2648,16 +2699,20 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                             <Printer className="w-3.5 h-3.5" />
                             <span>Print Cadeaubon</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              topUpGiftCard(foundGiftCard.id, 10);
-                              showToast(`+€ 10,00 bijgeboekt op ${foundGiftCard.code}`, 'success');
-                            }}
-                            className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-black"
-                          >
-                            +€10 Opwaarderen
-                          </button>
+                          {canManageGiftCards && (
+                            <button
+                              type="button"
+                              disabled={!giftPaymentConfirmed}
+                              onClick={() => {
+                                topUpGiftCard(foundGiftCard.id, 10);
+                                setGiftPaymentConfirmed(false);
+                                showToast(`+€ 10,00 bijgeboekt op ${foundGiftCard.code}`, 'success');
+                              }}
+                              className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-black"
+                            >
+                              +€10 Opwaarderen
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}

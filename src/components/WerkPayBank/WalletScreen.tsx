@@ -26,13 +26,23 @@ import {
   Search,
   AlertCircle,
   CheckCircle2,
-  XCircle
+  XCircle,
+  ArrowLeft,
+  Wallet
 } from 'lucide-react';
 import { getStatusMeta, isOrderReady } from '../../services/orderStatus';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
 import { showToast } from '../../services/appToast';
 
-export const WalletScreen: React.FC = () => {
+interface WalletScreenProps {
+  compactMobile?: boolean;
+  onBack?: () => void;
+}
+
+export const WalletScreen: React.FC<WalletScreenProps> = ({
+  compactMobile = false,
+  onBack
+}) => {
   const {
     currentBankAccount,
     bankAccounts,
@@ -55,6 +65,7 @@ export const WalletScreen: React.FC = () => {
   } = useApp();
 
   const [authTab, setAuthTab] = useState<'login' | 'request'>('login');
+  const [mobileTab, setMobileTab] = useState<'card' | 'transfer' | 'history' | 'manage'>('card');
 
   // Login form state - clean and secured, no prefilled credentials
   const [loginUser, setLoginUser] = useState<string>('');
@@ -221,44 +232,118 @@ export const WalletScreen: React.FC = () => {
   // Filter orders belonging to this user or placed in this session
   const userOrders = orders.filter(o => isUserOrder(o));
 
+  const showSection = (tab: 'card' | 'transfer' | 'history' | 'manage') =>
+    !compactMobile || mobileTab === tab;
+
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-6">
+    <div className={`flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 ${compactMobile ? 'pb-16' : 'p-4 sm:p-6 space-y-6'}`}>
       
       {/* Top Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-            <CreditCard className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl font-black text-white flex items-center gap-2">
-              <span>WerkPay Digitale Bankpas &amp; Saldo</span>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 font-mono font-bold">
-                WerkPay Bank
-              </span>
-            </h1>
-            <p className="text-xs text-slate-400">
-              Betaal bij Werkdonalds, waardeer saldo op en beheer je pasnummer &amp; pincode.
-            </p>
-          </div>
-        </div>
+      {compactMobile ? (
+        <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3.5 py-3 shrink-0">
+          <div className="max-w-md w-full mx-auto flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center shrink-0"
+                  title="Terug"
+                  aria-label="Terug"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 text-slate-950 flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/20">
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-sm font-black text-white truncate">WerkPay Bank</h1>
+                <p className="text-[11px] text-slate-400 truncate">
+                  {currentBankAccount
+                    ? `${currentBankAccount.account_holder} · ${currentBankAccount.is_admin ? '€ ∞' : euro(currentBankAccount.balance)}`
+                    : 'Pas, saldo & overboeken'}
+                </p>
+              </div>
+            </div>
 
-        {currentBankAccount && (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={logoutWerkPay}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Uitloggen</span>
-            </button>
+            {currentBankAccount && (
+              <button
+                type="button"
+                onClick={logoutWerkPay}
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center justify-center shrink-0"
+                title="Uitloggen bij WerkPay"
+                aria-label="Uitloggen bij WerkPay"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
           </div>
-        )}
-      </div>
+
+          {currentBankAccount && (
+            <div className="max-w-md w-full mx-auto grid grid-cols-4 gap-1 p-1 mt-3 bg-slate-950 rounded-2xl border border-slate-800">
+              {([
+                { id: 'card', label: 'Pas', icon: CreditCard },
+                { id: 'transfer', label: 'Sturen', icon: Send },
+                { id: 'history', label: 'Historie', icon: Clock },
+                { id: 'manage', label: 'Beheer', icon: Key }
+              ] as const).map(tab => {
+                const Icon = tab.icon;
+                const active = mobileTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setMobileTab(tab.id)}
+                    className={`min-h-[40px] px-1.5 py-1.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition whitespace-nowrap ${
+                      active ? 'bg-cyan-500 text-slate-950 shadow-sm' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </header>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+              <CreditCard className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-black text-white flex items-center gap-2">
+                <span>WerkPay Digitale Bankpas &amp; Saldo</span>
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 font-mono font-bold">
+                  WerkPay Bank
+                </span>
+              </h1>
+              <p className="text-xs text-slate-400">
+                Betaal bij Werkdonalds, waardeer saldo op en beheer je pasnummer &amp; pincode.
+              </p>
+            </div>
+          </div>
+
+          {currentBankAccount && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={logoutWerkPay}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Uitloggen</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* If Not Logged In */}
       {!currentBankAccount ? (
-        <div className="max-w-xl w-full mx-auto my-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl space-y-5">
+        <div className={`max-w-xl w-full mx-auto ${compactMobile ? 'my-4 px-3.5' : 'my-auto'}`}>
+        <div className="p-5 sm:p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl space-y-5">
           {authTab === 'login' ? (
             <>
               <div className="text-center space-y-1">
@@ -543,17 +628,19 @@ export const WalletScreen: React.FC = () => {
             </div>
           )}
         </div>
+        </div>
       ) : (
         /* Logged In Wallet View */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className={compactMobile ? 'max-w-md w-full mx-auto p-3.5 space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-6'}>
           
           {/* LEFT 5 COLS: Digital Bank Card & Transactions */}
-          <div className="lg:col-span-6 space-y-6">
+          <div className={compactMobile ? 'space-y-4' : 'lg:col-span-6 space-y-6'}>
             
             {/* The Holographic Bank Card */}
+            {showSection('card') && (
             <div
               onClick={handleCopyUid}
-              className={`relative rounded-3xl p-6 shadow-2xl cursor-pointer transition-all hover:scale-[1.01] overflow-hidden select-none border ${
+              className={`relative rounded-3xl ${compactMobile ? 'p-5' : 'p-6'} shadow-2xl cursor-pointer transition-all hover:scale-[1.01] overflow-hidden select-none border ${
                 currentBankAccount.is_admin
                   ? 'bg-gradient-to-tr from-slate-950 via-blue-950 to-amber-950/80 border-amber-400/60 shadow-amber-500/10'
                   : 'bg-gradient-to-tr from-slate-950 via-slate-900 to-blue-900/60 border-cyan-500/40 shadow-cyan-500/10'
@@ -646,8 +733,10 @@ export const WalletScreen: React.FC = () => {
                 </div>
               </div>
             </div>
+            )}
 
             {/* Jouw Bestellingen bij Werkdonalds - Direct Live OrderRadar Toegang */}
+            {showSection('card') && (
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-3 relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
@@ -801,8 +890,10 @@ export const WalletScreen: React.FC = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* Live Transaction History (Specially highlighting Werkdonalds order debits!) */}
+            {showSection('history') && (
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-sm text-white flex items-center gap-2">
@@ -889,12 +980,14 @@ export const WalletScreen: React.FC = () => {
                 )}
               </div>
             </div>
+            )}
           </div>
 
           {/* RIGHT 6 COLS: Actions (Opwaarderen, Overmaken, Pincode) */}
-          <div className="lg:col-span-6 space-y-6">
+          <div className={compactMobile ? 'space-y-4' : 'lg:col-span-6 space-y-6'}>
             
             {/* Opwaarderen Panel */}
+            {showSection('manage') && (
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
               <h3 className="font-bold text-sm text-white flex items-center gap-2">
                 <ArrowUpRight className="w-4 h-4 text-emerald-400" />
@@ -961,8 +1054,10 @@ export const WalletScreen: React.FC = () => {
                 </div>
               )}
             </div>
+            )}
 
             {/* Geld Overboeken */}
+            {showSection('transfer') && (
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
               <h3 className="font-bold text-sm text-white flex items-center gap-2">
                 <Send className="w-4 h-4 text-cyan-400" />
@@ -1023,8 +1118,10 @@ export const WalletScreen: React.FC = () => {
                 </button>
               </form>
             </div>
+            )}
 
             {/* Beveiliging: Pincode Wijzigen */}
+            {showSection('manage') && (
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
               <h3 className="font-bold text-sm text-white flex items-center gap-2">
                 <Key className="w-4 h-4 text-amber-400" />
@@ -1056,6 +1153,7 @@ export const WalletScreen: React.FC = () => {
                 )}
               </form>
             </div>
+            )}
 
           </div>
 

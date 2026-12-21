@@ -87,6 +87,7 @@ const MainLayout: React.FC = () => {
     anyoneSpeaking: false
   });
   const [mobileOrderLookupMode, setMobileOrderLookupMode] = useState<boolean>(false);
+  const [mobileWerkPayMode, setMobileWerkPayMode] = useState<boolean>(false);
   const [isSmallScreen, setIsSmallScreen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.innerWidth < 520;
@@ -133,9 +134,16 @@ const MainLayout: React.FC = () => {
     };
   }, []);
 
-  // Phone variant (<520px): restrict to Login + Order Lookup, and WerkPin Terminal when logged in as staff; 7-inch tablets (>=520px) get full POS!
+  React.useEffect(() => {
+    if (!isSmallScreen && mobileWerkPayMode) {
+      setMobileWerkPayMode(false);
+    }
+  }, [isSmallScreen, mobileWerkPayMode]);
+
+  // Phone variant (<520px): restrict to Login + Order Lookup + WerkPay Bank, and WerkPin Terminal when logged in as staff; 7-inch tablets (>=520px) get full POS!
   React.useEffect(() => {
     if (isEmbedMode) return;
+    if (mobileWerkPayMode && isSmallScreen) return;
     if (!isLoggedInStaff) {
       setMobileOrderLookupMode(false);
       if (posScreen === 'sumup_terminal') {
@@ -148,16 +156,24 @@ const MainLayout: React.FC = () => {
       if (appMode !== 'pos') setAppMode('pos');
       if (posScreen !== 'sumup_terminal') setPosScreen('sumup_terminal');
     }
-  }, [isEmbedMode, isLoggedInStaff, isSmallScreen, mobileOrderLookupMode, appMode, posScreen, setAppMode, setPosScreen]);
+  }, [isEmbedMode, isLoggedInStaff, isSmallScreen, mobileOrderLookupMode, mobileWerkPayMode, appMode, posScreen, setAppMode, setPosScreen]);
 
   const isLockedKioskAccount = Boolean(
     currentPosUser?.username === 'rpi' || currentPosUser?.is_terminal_locked
+  );
+
+  const showMobileWerkPayShell = Boolean(
+    !isEmbedMode &&
+    isSmallScreen &&
+    !isLockedKioskAccount &&
+    mobileWerkPayMode
   );
 
   const showMobilePhonePortal = Boolean(
     !isEmbedMode &&
     isSmallScreen &&
     !isLockedKioskAccount &&
+    !mobileWerkPayMode &&
     (!isLoggedInStaff || mobileOrderLookupMode)
   );
 
@@ -166,11 +182,12 @@ const MainLayout: React.FC = () => {
     isSmallScreen &&
     isLoggedInStaff &&
     !mobileOrderLookupMode &&
+    !mobileWerkPayMode &&
     appMode === 'pos' &&
     posScreen === 'sumup_terminal'
   );
 
-  const hideMainHeader = isEmbedMode || showMobilePhonePortal || isCompactSumUpMobileShell;
+  const hideMainHeader = isEmbedMode || showMobilePhonePortal || isCompactSumUpMobileShell || showMobileWerkPayShell;
 
   const [managerSessionUnlocked, setManagerSessionUnlocked] = useState<boolean>(() => {
     if (!currentPosUser) return false;
@@ -372,11 +389,17 @@ const MainLayout: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {showMobilePhonePortal ? (
+          {showMobileWerkPayShell ? (
+            <WalletScreen
+              compactMobile
+              onBack={() => setMobileWerkPayMode(false)}
+            />
+          ) : showMobilePhonePortal ? (
             <MobileTerminalLoginScreen
               initialTab="order"
               isStaffLoggedIn={isLoggedInStaff}
               onReturnToTerminal={() => setMobileOrderLookupMode(false)}
+              onOpenMobileWerkPay={() => setMobileWerkPayMode(true)}
             />
           ) : (
           <>
@@ -464,6 +487,9 @@ const MainLayout: React.FC = () => {
                   isCompactMobileShell={isCompactSumUpMobileShell}
                   onOpenMobileOrderLookup={
                     isCompactSumUpMobileShell ? () => setMobileOrderLookupMode(true) : undefined
+                  }
+                  onOpenMobileWerkPay={
+                    isCompactSumUpMobileShell ? () => setMobileWerkPayMode(true) : undefined
                   }
                   onTogglePorto={() => setShowStaffPorto(prev => !prev)}
                   onOpenRemoteMonitors={() => setShowRemoteMonitors(true)}
