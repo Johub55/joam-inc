@@ -20,7 +20,7 @@ import {
   triggerHardwareTerminalBell,
 } from '../../services/firebase';
 import { useApp } from '../../context/AppContext';
-import { AudioFX } from '../../services/audio';
+import { guardedPlaySpeech } from '../../services/announcementGuard';
 import {
   BellRing,
   Check,
@@ -379,7 +379,7 @@ export const TerminalCustomizationPanel: React.FC<TerminalCustomizationPanelProp
     try {
       if (!isBellStaffAvailable) {
         await replyToHardwareTerminalBell(terminalId, 'Geen medewerker', 'beschikbaar!', 8);
-        AudioFX.playSpeech('Er is momenteel geen medewerker beschikbaar.', 0, terminalId, true);
+        guardedPlaySpeech('Er is momenteel geen medewerker beschikbaar.', 0, terminalId, { fromBroadcast: true });
         showNotice('err', 'Geen medewerker beschikbaar. Melding getoond op dit pinapparaat.');
         return;
       }

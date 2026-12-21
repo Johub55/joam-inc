@@ -5,6 +5,7 @@ import { getStatusMeta, isOrderInProgress, isOrderReady, isOrderFinished } from 
 import { fsGetCollection, fsSetDoc } from '../../services/firebase';
 import { tvPresetDocId } from '../../services/firestoreSync';
 import { showToast } from '../../services/appToast';
+import { guardedSpeakOrder } from '../../services/announcementGuard';
 import { BrandLogo } from '../BrandLogo';
 import { 
   getNewsConfig, 
@@ -835,7 +836,7 @@ export const PickupScreen: React.FC = () => {
   const handleUnlockAndTest = (orderNum: number = 1002, targetName: string = 'Tafel 4') => {
     AudioFX.unlock();
     setIsAudioUnlocked(true);
-    AudioFX.speakOrder(orderNum, targetName, 'dine_in');
+    guardedSpeakOrder(orderNum, targetName, 'dine_in', { notifyOnBlock: true });
   };
 
   // =========================================================================

@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { getAllergenMeta, resolveOrderItemAllergens } from '../../services/allergens';
+import { guardedPlaySpeech, guardedSpeakOrder } from '../../services/announcementGuard';
 
 export const STAGE_CONFIG: Record<OrderItemStage, {
   label: string;
@@ -427,7 +428,7 @@ export const KitchenScreen: React.FC = () => {
   };
 
   const handleTestSound = () => {
-    AudioFX.speakOrder(1001);
+    guardedSpeakOrder(1001, undefined, 'dine_in', { notifyOnBlock: true });
   };
 
   const handleClearAllDone = () => {
@@ -626,7 +627,7 @@ export const KitchenScreen: React.FC = () => {
                 type="button"
                 onClick={() => {
                   AudioFX.unlock();
-                  AudioFX.playSpeech('Bestelling 1002 voor Tafel 4 is gereed om af te halen!');
+                  guardedPlaySpeech('Bestelling 1002 voor Tafel 4 is gereed om af te halen!', 1002, 'Tafel 4', { notifyOnBlock: true });
                 }}
                 className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] flex items-center gap-1 shadow"
               >
@@ -655,7 +656,7 @@ export const KitchenScreen: React.FC = () => {
                 e.preventDefault();
                 if (directText.trim()) {
                   AudioFX.unlock();
-                  AudioFX.playSpeech(directText.trim());
+                  guardedPlaySpeech(directText.trim(), 0, 'Omroep', { notifyOnBlock: true });
                 }
               }}
               className="flex gap-2"
@@ -693,7 +694,7 @@ export const KitchenScreen: React.FC = () => {
                   onClick={() => {
                     setDirectText(text);
                     AudioFX.unlock();
-                    AudioFX.playSpeech(text);
+                    guardedPlaySpeech(text, 0, 'Omroep', { notifyOnBlock: true });
                   }}
                   className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[10px] text-slate-300 transition hover:border-amber-500/30 font-medium"
                 >
@@ -894,7 +895,7 @@ export const KitchenScreen: React.FC = () => {
                   type="button"
                   onClick={() => {
                     AudioFX.unlock();
-                    AudioFX.speakOrder(1005, 'Tafel 7', 'dine_in');
+                    guardedSpeakOrder(1005, 'Tafel 7', 'dine_in', { notifyOnBlock: true });
                   }}
                   className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow transition shrink-0 cursor-pointer animate-pulse"
                   title="Speel de aangepaste omroepzin nu af als test"
@@ -1565,7 +1566,7 @@ export const KitchenScreen: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
-                                AudioFX.speakOrder(order.no, order.identifier, order.orderType);
+                                guardedSpeakOrder(order.no, order.identifier, order.orderType, { notifyOnBlock: true });
                               }}
                               className="flex-1 py-2 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 flex items-center justify-center gap-1.5 transition active:scale-95"
                               title="Speel omroep opnieuw af"

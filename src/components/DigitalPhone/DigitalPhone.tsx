@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro, formatCardUid, isVirtualCardNumber } from '../../services/store';
 import { AudioFX } from '../../services/audio';
+import { guardedPlaySpeech } from '../../services/announcementGuard';
 import { fsSetDoc, fsSubscribeCollection, sanitizeDocId } from '../../services/firebase';
 import { limit, orderBy, where } from 'firebase/firestore';
 import { adjustBankBalanceTransaction, saveBankTransactionToFirestore } from '../../services/firestoreSync';
@@ -1296,7 +1297,7 @@ export const DigitalPhone: React.FC = () => {
       setTimeout(() => setWdCashSuccess(false), 4000);
       if (!isCashStaffAvailable) {
         try { AudioFX.beep(); } catch {}
-        AudioFX.playSpeech('Er is momenteel geen medewerker beschikbaar.', 0, wdEmpUser.name, true);
+        guardedPlaySpeech('Er is momenteel geen medewerker beschikbaar.', 0, wdEmpUser.name, { fromBroadcast: true });
         showToast('Kas-aanvraag ingediend, maar er is geen medewerker beschikbaar.', 'warning');
       } else {
         try { AudioFX.bell(); } catch {}

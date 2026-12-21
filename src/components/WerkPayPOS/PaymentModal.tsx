@@ -5,6 +5,7 @@ import { CashApprovalModal } from './CashApprovalModal';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { terminalManager } from '../../services/terminalService';
 import { AudioFX } from '../../services/audio';
+import { guardedPlaySpeech } from '../../services/announcementGuard';
 import { showToast } from '../../services/appToast';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { TerminalSelector } from './TerminalSelector';
@@ -633,11 +634,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     if (!isCashStaffAvailable && spokenNoCashStaffReqIdRef.current !== waitingCashRequest.id) {
       spokenNoCashStaffReqIdRef.current = waitingCashRequest.id;
       try {
-        AudioFX.playSpeech(
+        guardedPlaySpeech(
           'Er is momenteel geen medewerker beschikbaar.',
           orderNo,
           identifier.trim() || 'kassa',
-          true
+          { fromBroadcast: true }
         );
       } catch {}
     }

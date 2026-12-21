@@ -10,7 +10,7 @@ import {
   buildTerminalSecretsJson,
 } from '../../services/terminalService';
 import { showToast } from '../../services/appToast';
-import { AudioFX } from '../../services/audio';
+import { guardedPlaySpeech } from '../../services/announcementGuard';
 import { useApp } from '../../context/AppContext';
 import {
   findLoyaltyCustomerByPhoneOrName,
@@ -898,11 +898,11 @@ export const DiyTerminalModal: React.FC<DiyTerminalModalProps> = ({ onClose, onS
     }
     if (action === 'beep') {
       if (!isBellStaffAvailable) {
-        AudioFX.playSpeech(
+        guardedPlaySpeech(
           'Er is momenteel geen medewerker beschikbaar.',
           0,
           activeTerminalId || 'pinapparaat',
-          true
+          { fromBroadcast: true }
         );
         showToast('Geen medewerker beschikbaar voor de balie bel.', 'warning');
         if (activeTerminalId) {

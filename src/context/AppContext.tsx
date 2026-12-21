@@ -35,6 +35,11 @@ import type {
 } from '../types';
 import { showToast } from '../services/appToast';
 import {
+  guardedPlaySpeech,
+  guardedSpeakOrder,
+  stampOutgoingAudioPayload
+} from '../services/announcementGuard';
+import {
   INITIAL_BANK_ACCOUNTS,
   INITIAL_INVENTORY,
   INITIAL_COUPONS,
@@ -3678,7 +3683,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     setInitialCloudChecked(true);
 
     AudioFX.setBroadcastSender((event: string, pld: any) => {
-      emitAudioBroadcastEvent(event, pld || {}).catch((e: any) => console.warn('Broadcast send error:', e));
+      const stamped = stampOutgoingAudioPayload(event, pld || {});
+      if (!stamped.allowSend) return;
+      emitAudioBroadcastEvent(event, stamped.payload).catch((e: any) => console.warn('Broadcast send error:', e));
     });
 
     const unsubs: Array<() => void> = [];
@@ -3715,7 +3722,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
         for (const doneOrd of newlyDoneOrders) {
           if (doneOrd.orderType !== 'delivery') {
-            AudioFX.speakOrder(doneOrd.no, doneOrd.identifier, doneOrd.orderType);
+            guardedSpeakOrder(doneOrd.no, doneOrd.identifier, doneOrd.orderType, { fromBroadcast: true });
           }
         }
 
@@ -4120,9 +4127,19 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
           const pld = ev.payload || {};
           if (ev.event === 'speak_order') {
-            AudioFX.speakOrder(pld.orderNo, pld.identifier, pld.orderType, true, true);
+            guardedSpeakOrder(pld.orderNo, pld.identifier, pld.orderType, {
+              fromBroadcast: true,
+              senderId: pld.senderId,
+              deviceId: pld.deviceId,
+              eventId: pld.eventId
+            });
           } else if (ev.event === 'speak_text') {
-            AudioFX.playSpeech(pld.text, pld.orderNo, pld.target, true);
+            guardedPlaySpeech(pld.text, pld.orderNo, pld.target, {
+              fromBroadcast: true,
+              senderId: pld.senderId,
+              deviceId: pld.deviceId,
+              eventId: pld.eventId
+            });
           } else if (ev.event === 'wd_device_blocked' && Array.isArray(pld.blocked_devices)) {
             setBlockedDevices(pld.blocked_devices);
             localStorage.setItem('wd_blocked_devices', JSON.stringify(pld.blocked_devices));
@@ -5444,7 +5461,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     const wasAlreadyDone = currentOrder.status === 'done' || currentOrder.status === 'klaar';
     if ((newStatus === 'done' || newStatus === 'klaar') && !wasAlreadyDone && currentOrder.orderType !== 'delivery') {
-      AudioFX.speakOrder(orderNum, currentOrder.identifier, currentOrder.orderType);
+      guardedSpeakOrder(orderNum, currentOrder.identifier, currentOrder.orderType);
     }
 
     broadcastSync('SYNC_ORDER_STATUS', { orderNo: orderNum, status: newStatus, items: updatedItemsList, updatedAt: now });
@@ -5543,7 +5560,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       broadcastSync('SYNC_ORDER_STATUS', { orderNo: orderNum, status: calculatedNextStatus, updatedAt: now });
 
       if (calculatedNextStatus === 'klaar' && targetOrder.orderType !== 'delivery') {
-        AudioFX.speakOrder(orderNum, targetOrder.identifier, targetOrder.orderType);
+        guardedSpeakOrder(orderNum, targetOrder.identifier, targetOrder.orderType);
       }
     }
 
@@ -5595,7 +5612,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       broadcastSync('SYNC_ORDER_STATUS', { orderNo: orderNum, status: calculatedNextStatus, updatedAt: now });
 
       if (calculatedNextStatus === 'klaar' && targetOrder.orderType !== 'delivery') {
-        AudioFX.speakOrder(orderNum, targetOrder.identifier, targetOrder.orderType);
+        guardedSpeakOrder(orderNum, targetOrder.identifier, targetOrder.orderType);
       }
     }
 
@@ -5667,7 +5684,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       broadcastSync('SYNC_ORDER_STATUS', { orderNo: orderNum, status: nextStatus, updatedAt: now });
 
       if (nextStatus === 'klaar' && targetOrder.orderType !== 'delivery') {
-        AudioFX.speakOrder(orderNum, targetOrder.identifier, targetOrder.orderType);
+        guardedSpeakOrder(orderNum, targetOrder.identifier, targetOrder.orderType);
       }
     }
 
@@ -5749,9 +5766,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
             if (statusChangedToDone) {
               const matched = targetOrder || orders.find(o => o.no === targetNo);
               if (matched) {
-                AudioFX.speakOrder(targetNo, matched.identifier, matched.orderType);
+                guardedSpeakOrder(targetNo, matched.identifier, matched.orderType, { fromBroadcast: true });
               } else {
-                AudioFX.speakOrder(targetNo);
+                guardedSpeakOrder(targetNo, undefined, undefined, { fromBroadcast: true });
               }
             }
           } else if (type === 'SYNC_ORDER_ITEMS') {

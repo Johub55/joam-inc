@@ -30,6 +30,7 @@ import { TerminalSelector } from './TerminalSelector';
 import { generateGiftCardCode } from '../../services/discountService';
 import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 import { AudioFX } from '../../services/audio';
+import { guardedSpeakOrder } from '../../services/announcementGuard';
 import { getProductImagePresentation } from '../../services/productImages';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { Order } from '../../types';
@@ -2310,8 +2311,10 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      AudioFX.speakOrder(ord.no, ord.identifier, ord.orderType, true);
-                                      showToast(`Order #${ord.no} opnieuw afgeroepen.`, 'info');
+                                      const ok = guardedSpeakOrder(ord.no, ord.identifier, ord.orderType, { notifyOnBlock: true });
+                                      if (ok) {
+                                        showToast(`Order #${ord.no} opnieuw afgeroepen.`, 'info');
+                                      }
                                     }}
                                     className="min-h-[44px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-black flex items-center justify-center gap-1.5"
                                     title="Opnieuw afroepen via omroepsysteem"

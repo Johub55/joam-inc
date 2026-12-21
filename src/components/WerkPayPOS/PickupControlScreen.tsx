@@ -51,6 +51,7 @@ import {
   TvReadyHighlightStyle
 } from '../../services/newsService';
 import { AudioFX } from '../../services/audio';
+import { guardedSpeakOrder } from '../../services/announcementGuard';
 import { isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 
 interface WidgetMeta {
@@ -421,7 +422,7 @@ export const PickupControlScreen: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => AudioFX.speakOrder(1099, 'Test Omroep', 'dine_in')}
+            onClick={() => guardedSpeakOrder(1099, 'Test Omroep', 'dine_in', { notifyOnBlock: true })}
             className="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition flex items-center gap-1.5 shadow-lg active:scale-95"
           >
             <Volume2 className="w-4 h-4" />
