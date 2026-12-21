@@ -28,6 +28,9 @@ import { TerminalCustomizationModal } from './TerminalCustomizationPanel';
 import { LinkCardModal } from './LinkCardModal';
 import { TerminalSelector } from './TerminalSelector';
 import { generateGiftCardCode } from '../../services/discountService';
+import { DeliveryScreen } from './DeliveryScreen';
+import { isDedicatedBezorgerAccount } from '../../services/deliveryProximity';
+import type { PortoHeaderStatus } from '../Header';
 import { getStatusMeta, isOrderInProgress, isOrderReady } from '../../services/orderStatus';
 import { AudioFX } from '../../services/audio';
 import { guardedSpeakOrder } from '../../services/announcementGuard';
@@ -83,15 +86,20 @@ import {
   Phone,
   Navigation,
   ExternalLink,
-  MessageSquare
+  MessageSquare,
+  Headphones
 } from 'lucide-react';
 
 interface SumUpTerminalScreenProps {
   isCompactMobileShell?: boolean;
   onOpenMobileOrderLookup?: () => void;
+  onTogglePorto?: () => void;
+  onOpenRemoteMonitors?: () => void;
+  portoStatus?: PortoHeaderStatus;
+  activeSessionsCount?: number;
 }
 
-type SumUpTab = 'charge' | 'history' | 'kassa_tools' | 'tools';
+type SumUpTab = 'charge' | 'history' | 'kassa_tools' | 'tools' | 'bezorger';
 type PayMethodTab = 'pico' | 'card' | 'login' | 'cash';
 type MobileOrderFilter = 'open' | 'wachten' | 'bereiden' | 'inpakken' | 'klaar' | 'bezorgen' | 'afgerond';
 
@@ -104,7 +112,11 @@ interface QuickCartEntry {
 
 export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   isCompactMobileShell = false,
-  onOpenMobileOrderLookup
+  onOpenMobileOrderLookup,
+  onTogglePorto,
+  onOpenRemoteMonitors,
+  portoStatus,
+  activeSessionsCount = 0
 }) => {
   const {
     currentPosUser,
@@ -141,8 +153,17 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
     isOnline
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<SumUpTab>('charge');
+  const isDedicatedBezorger = isDedicatedBezorgerAccount(currentPosUser);
+  const [activeTab, setActiveTab] = useState<SumUpTab>(() =>
+    isDedicatedBezorgerAccount(currentPosUser) ? 'bezorger' : 'charge'
+  );
   const hasCashAuth = Boolean(managerOverride || authorizeCashStaffUser(currentPosUser));
+
+  useEffect(() => {
+    if (isDedicatedBezorger && activeTab !== 'bezorger' && activeTab !== 'kassa_tools') {
+      setActiveTab('bezorger');
+    }
+  }, [isDedicatedBezorger, activeTab]);
 
   // Calculator / Keypad State (supports + chaining like SumUp)
   const [currentInput, setCurrentInput] = useState<string>('0');
@@ -1154,15 +1175,44 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {onTogglePorto && (
+              <button
+                type="button"
+                onClick={onTogglePorto}
+                className={`p-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition ${
+                  portoStatus?.transmitting
+                    ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
+                    : portoStatus?.connected
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                }`}
+                title="Open Porto (live stem voor oortjes)"
+              >
+                <Headphones className="w-4 h-4" />
+                {portoStatus?.anyoneSpeaking && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                )}
+              </button>
+            )}
+            {onOpenRemoteMonitors && !isDedicatedBezorger && (
+              <button
+                type="button"
+                onClick={onOpenRemoteMonitors}
+                className="px-2 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1 transition"
+                title="Monitoren bekijken en besturen"
+              >
+                <Monitor className="w-4 h-4" />
+                <span className="text-[10px] font-mono font-black">{activeSessionsCount}</span>
+              </button>
+            )}
             {onOpenMobileOrderLookup && (
               <button
                 type="button"
                 onClick={onOpenMobileOrderLookup}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1"
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-bold flex items-center gap-1"
                 title="Bestelling bekijken op ordernummer of naam"
               >
-                <Search className="w-3.5 h-3.5 text-amber-400" />
-                <span>Bestelling</span>
+                <Search className="w-4 h-4 text-amber-400" />
               </button>
             )}
             <button
@@ -1177,26 +1227,67 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
         </div>
       )}
 
-      {/* Sub-navigation Bar (4 WerkPin App Tabs) */}
+      {/* Sub-navigation Bar (WerkPin App Tabs) */}
       <div className="px-2.5 sm:px-6 py-2 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
-        <div className="grid grid-cols-4 gap-1 sm:gap-1.5 w-full max-w-2xl mx-auto">
+        {isDedicatedBezorger ? (
+          <div className="grid grid-cols-2 gap-1.5 w-full max-w-md mx-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTab('bezorger')}
+              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition ${
+                activeTab === 'bezorger'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/25'
+                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Bike className="w-4 h-4 shrink-0" />
+              <span>Bezorgingen &amp; Kaart</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('kassa_tools')}
+              className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition ${
+                activeTab === 'kassa_tools'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/25'
+                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <Sliders className="w-4 h-4 shrink-0" />
+              <span>Alle Orders</span>
+            </button>
+          </div>
+        ) : (
+        <div className="grid grid-cols-5 gap-1 sm:gap-1.5 w-full max-w-2xl mx-auto">
           <button
             type="button"
             onClick={() => setActiveTab('charge')}
-            className={`py-2 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
+            className={`py-2 px-1 sm:px-3 rounded-xl text-[10px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
               activeTab === 'charge'
                 ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/20'
                 : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
             }`}
           >
             <CreditCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="truncate">Afrekenen</span>
+            <span className="truncate">Pin</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('bezorger')}
+            className={`py-2 px-1 sm:px-3 rounded-xl text-[10px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
+              activeTab === 'bezorger'
+                ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/20'
+                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Bike className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="truncate">Bezorg</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('history')}
-            className={`py-2 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
+            className={`py-2 px-1 sm:px-3 rounded-xl text-[10px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
               activeTab === 'history'
                 ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/20'
                 : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
@@ -1209,7 +1300,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('kassa_tools')}
-            className={`py-2 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 transition relative ${
+            className={`py-2 px-1 sm:px-3 rounded-xl text-[10px] sm:text-xs font-black flex items-center justify-center gap-1 transition relative ${
               activeTab === 'kassa_tools'
                 ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/20'
                 : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
@@ -1227,7 +1318,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('tools')}
-            className={`py-2 px-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
+            className={`py-2 px-1 sm:px-3 rounded-xl text-[10px] sm:text-xs font-black flex items-center justify-center gap-1 transition ${
               activeTab === 'tools'
                 ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/20'
                 : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
@@ -1237,9 +1328,15 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
             <span className="truncate">Pi &amp; Pas</span>
           </button>
         </div>
+        )}
       </div>
 
       {/* Main Content */}
+      {activeTab === 'bezorger' ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <DeliveryScreen compactMobile />
+        </div>
+      ) : (
       <div className="flex-1 overflow-y-auto p-3 sm:p-6">
         <div className="max-w-2xl mx-auto space-y-4">
 
@@ -2866,6 +2963,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
 
         </div>
       </div>
+      )}
 
       {/* ============================================================== */}
       {/* PAYMENT METHOD SHEET MODAL */}

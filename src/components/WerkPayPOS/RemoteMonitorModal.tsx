@@ -26,7 +26,7 @@ import {
   KeyRound
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { PosSession, RemoteSpecialScreen, SpecialScreenAccent, SpecialScreenPreset } from '../../types';
+import { PosSession, RemoteDeviceLock, RemoteSpecialScreen, SpecialScreenAccent, SpecialScreenPreset } from '../../types';
 import { showToast } from '../../services/appToast';
 import { getNewsConfig } from '../../services/newsService';
 import { isOrderInProgress, isOrderReady } from '../../services/orderStatus';
@@ -112,6 +112,7 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
     deviceId,
     sendRemoteSessionCommand,
     setSessionSpecialScreen,
+    setSessionRemoteLock,
     renameSessionDevice,
     requestSessionPairingCode,
     orders,
@@ -153,6 +154,13 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
   const [spShowClock, setSpShowClock] = useState<boolean>(true);
   const [spShowOrders, setSpShowOrders] = useState<boolean>(true);
   const [isSending, setIsSending] = useState<boolean>(false);
+
+  // Remote Lock State (random 6-digit or custom code)
+  const makeRandomLockCode = () => String(Math.floor(100000 + Math.random() * 900000));
+  const [lockCodeMode, setLockCodeMode] = useState<'random' | 'custom'>('random');
+  const [lockCodeDraft, setLockCodeDraft] = useState<string>(() => makeRandomLockCode());
+  const [lockReasonDraft, setLockReasonDraft] = useState<string>('');
+  const [isLockBusy, setIsLockBusy] = useState<boolean>(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -301,6 +309,76 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
     const res = await setSessionSpecialScreen(selectedSession.device_id, null);
     setIsSending(false);
     showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  const handleActivateRemoteLock = async () => {
+    if (!selectedSession) return;
+    const code = lockCodeDraft.trim().toUpperCase();
+    if (!code || code.length < 3) {
+      showToast('Kies een ontgrendelcode van minimaal 3 tekens.', 'warning');
+      return;
+    }
+    setIsLockBusy(true);
+    const payload: RemoteDeviceLock = {
+      active: true,
+      unlock_code: code,
+      reason: lockReasonDraft.trim() || undefined,
+      locked_by: currentPosUser?.name || currentPosUser?.username || 'Beheerder',
+      locked_by_device_id: deviceId,
+      locked_at: Date.now(),
+      is_random_code: lockCodeMode === 'random',
+    };
+    const res = await setSessionRemoteLock(selectedSession.device_id, payload);
+    setIsLockBusy(false);
+    if (res.success) {
+      showToast(`Scherm geblokkeerd! Eenmalige code: ${code}`, 'success');
+    } else {
+      showToast(res.message, 'error');
+    }
+  };
+
+  const handleLiftRemoteLock = async () => {
+    if (!selectedSession) return;
+    setIsLockBusy(true);
+    const res = await setSessionRemoteLock(selectedSession.device_id, null);
+    setIsLockBusy(false);
+    if (res.success) {
+      setLockReasonDraft('');
+      setLockCodeDraft(makeRandomLockCode());
+      showToast('Blokkade opgeheven!', 'success');
+    } else {
+      showToast(res.message, 'error');
+    }
+  };
+
+  const getSessionActivityBadge = (s: PosSession): { label: string; cls: string; busy: boolean } => {
+    if (s.remote_lock?.active) {
+      return { label: 'Geblokkeerd', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40', busy: true };
+    }
+    if (s.special_screen?.active) {
+      return { label: 'Speciaal Beeld', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40', busy: true };
+    }
+    const cartCount = Number(s.live_summary?.cart_count || 0);
+    if (s.pos_screen === 'kassa' && cartCount > 0) {
+      return { label: `Bezig in kassa (${cartCount})`, cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40', busy: true };
+    }
+    if (s.pos_screen === 'keuken') {
+      return { label: 'Bezig in keuken', cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40', busy: true };
+    }
+    if (s.pos_screen === 'bezorgers') {
+      return { label: 'Bezorging actief', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40', busy: true };
+    }
+    if (s.pos_screen === 'sumup_terminal') {
+      return { label: 'WerkPin actief', cls: 'bg-blue-500/20 text-blue-300 border-blue-500/40', busy: true };
+    }
+    if (s.pos_screen === 'afhaal' || s.tv_mode) {
+      return { label: 'Afhaalscherm', cls: 'bg-slate-800 text-slate-300 border-slate-700', busy: false };
+    }
+    const ageMs = s.last_seen ? Date.now() - new Date(s.last_seen).getTime() : 0;
+    if (ageMs > 120000) {
+      return { label: 'Inactief', cls: 'bg-slate-900 text-slate-500 border-slate-800', busy: false };
+    }
+    return { label: 'Stand-by', cls: 'bg-slate-800 text-slate-300 border-slate-700', busy: false };
   };
 
   const handleSendScreenSwitch = async (
@@ -827,19 +905,18 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {(() => {
+                          const act = getSessionActivityBadge(s);
+                          return (
+                            <span className={`px-1.5 py-0.5 rounded border font-bold inline-flex items-center gap-1 ${act.cls}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${s.remote_lock?.active ? 'bg-rose-400' : act.busy ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                              <span>{act.label}</span>
+                            </span>
+                          );
+                        })()}
                         <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-purple-300 uppercase">
                           {s.app_mode}/{s.pos_screen}
                         </span>
-                        {s.tv_mode && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
-                            TV
-                          </span>
-                        )}
-                        {s.special_screen?.active && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">
-                            ✨ Speciaal Beeld
-                          </span>
-                        )}
                         {isMe ? (
                           <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-bold">
                             Dit scherm
@@ -1044,7 +1121,7 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                       type="button"
                       disabled={isSending}
                       onClick={() =>
-                        handleSendScreenSwitch('Afhaalscherm TV', {
+                        handleSendScreenSwitch('Afhaalscherm', {
                           target_app_mode: 'pos',
                           target_pos_screen: 'afhaal',
                           force_tv_mode: true
@@ -1053,7 +1130,7 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                       className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-black flex items-center gap-1.5 transition"
                     >
                       <Tv className="w-3.5 h-3.5" />
-                      <span>Afhaalscherm TV</span>
+                      <span>Afhaalscherm</span>
                     </button>
 
                     <button
@@ -1281,6 +1358,141 @@ export const RemoteMonitorModal: React.FC<RemoteMonitorModalProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* SCHERM BLOKKEREN (MET EENMALIGE CODE) */}
+                {selectedSession.device_id !== deviceId && (
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-rose-500/35 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
+                        <Lock className="w-4 h-4 text-rose-400" />
+                        <span>Scherm Blokkeren (Met Code)</span>
+                      </span>
+                      {selectedSession.remote_lock?.active && (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-black">
+                          Momenteel geblokkeerd
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedSession.remote_lock?.active ? (
+                      <div className="space-y-3">
+                        <div className="p-3.5 rounded-2xl bg-rose-950/35 border border-rose-500/40 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 block">
+                              Eenmalige ontgrendelcode
+                            </span>
+                            <span className="text-2xl font-mono font-black tracking-[0.2em] text-white">
+                              {selectedSession.remote_lock.unlock_code}
+                            </span>
+                            {selectedSession.remote_lock.reason && (
+                              <p className="text-[11px] text-rose-200 mt-1">
+                                Reden: {selectedSession.remote_lock.reason}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopy(
+                                'lock_code',
+                                selectedSession.remote_lock?.unlock_code || '',
+                                'Ontgrendelcode'
+                              )
+                            }
+                            className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5"
+                          >
+                            {copiedKey === 'lock_code' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>Kopieer code</span>
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isLockBusy}
+                          onClick={handleLiftRemoteLock}
+                          className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition"
+                        >
+                          <Unlock className="w-4 h-4" />
+                          <span>{isLockBusy ? 'Opheffen...' : 'Blokkade opheffen'}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 text-xs">
+                        <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLockCodeMode('random');
+                              setLockCodeDraft(makeRandomLockCode());
+                            }}
+                            className={`py-1.5 px-2.5 rounded-lg font-bold transition ${
+                              lockCodeMode === 'random'
+                                ? 'bg-rose-600 text-white shadow'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Random code
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLockCodeMode('custom');
+                              setLockCodeDraft('');
+                            }}
+                            className={`py-1.5 px-2.5 rounded-lg font-bold transition ${
+                              lockCodeMode === 'custom'
+                                ? 'bg-rose-600 text-white shadow'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Eigen code kiezen
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={lockCodeDraft}
+                              readOnly={lockCodeMode === 'random'}
+                              onChange={(e) => setLockCodeDraft(e.target.value.toUpperCase())}
+                              placeholder={lockCodeMode === 'random' ? '123456' : 'Kies eigen code...'}
+                              className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 font-mono font-black tracking-widest text-white focus:outline-none focus:border-rose-400"
+                            />
+                            {lockCodeMode === 'random' && (
+                              <button
+                                type="button"
+                                onClick={() => setLockCodeDraft(makeRandomLockCode())}
+                                className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                                title="Genereer nieuwe code"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          <input
+                            type="text"
+                            value={lockReasonDraft}
+                            onChange={(e) => setLockReasonDraft(e.target.value)}
+                            placeholder="Reden (optioneel)..."
+                            className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-rose-400"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isLockBusy || lockCodeDraft.trim().length < 3}
+                          onClick={handleActivateRemoteLock}
+                          className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black text-xs flex items-center justify-center gap-2 transition shadow-lg shadow-rose-600/20"
+                        >
+                          <Lock className="w-4 h-4" />
+                          <span>{isLockBusy ? 'Blokkeren...' : 'Blokkeer Scherm Nu'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                   </>
                 )}
               </>

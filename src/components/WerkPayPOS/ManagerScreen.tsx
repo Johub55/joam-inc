@@ -33,6 +33,7 @@ import { AudioFX } from '../../services/audio';
 import { ensureAdminServerSession } from '../../services/firebase';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
 import { ALLERGEN_OPTIONS, normalizeAllergens } from '../../services/allergens';
+import { getUserRoleBadge } from '../../services/deliveryProximity';
 import { 
   getLoyaltyCustomers, 
   saveLoyaltyCustomers, 
@@ -682,7 +683,8 @@ export const ManagerScreen: React.FC = () => {
   const PERMISSION_OPTIONS = [
     { id: 'pos', label: 'Kassa & Bestellen', desc: 'Bestelscherm & kassa bedienen' },
     { id: 'kitchen', label: 'Keukenscherm (KDS)', desc: 'Keukendisplay inzien en bestellingen afronden' },
-    { id: 'pickup', label: 'Afhaalscherm TV', desc: 'Gereed bestellingen bekijken' },
+    { id: 'bezorger', label: 'Bezorger (Bezorgingen & Telefoon)', desc: 'Bestellingen nemen, route & kaart beheren, telefoonversie & Porto' },
+    { id: 'pickup', label: 'Afhaalscherm', desc: 'Gereed bestellingen bekijken' },
     { id: 'voorraad', label: 'Voorraad & Inkoop', desc: 'Voorraad inzien en inkoop beheren' },
     { id: 'manager', label: 'Manager Dashboard', desc: 'Omzet, instellingen en kassa beheer' },
     { id: 'medewerkers', label: 'Medewerkers Aanpassen', desc: 'Gebruikers toevoegen, rechten en accounts beheren' },
@@ -2324,7 +2326,7 @@ export const ManagerScreen: React.FC = () => {
                     </li>
                     <li className="flex gap-3">
                       <div className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-2 shrink-0" />
-                      <span><strong>Afhaalscherm TV:</strong> De TV-interface past zich direct aan aan jouw kleuren en logo.</span>
+                      <span><strong>Afhaalscherm:</strong> De TV-interface past zich direct aan aan jouw kleuren en logo.</span>
                     </li>
                     <li className="flex gap-3">
                       <div className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-2 shrink-0" />
@@ -5511,15 +5513,14 @@ export const ManagerScreen: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                        u.is_admin 
-                          ? 'bg-blue-500/10 text-blue-400 border-blue-500/30' 
-                          : u.username === 'bestel_kassa' || u.username === 'klant'
-                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                          : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                      }`}>
-                        {u.is_admin ? 'Manager' : u.username === 'bestel_kassa' || u.username === 'klant' ? 'Klant' : 'Medewerker'}
-                      </span>
+                      {(() => {
+                        const badge = getUserRoleBadge(u);
+                        return (
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${badge.className}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
 
                       {(u.is_admin || u.username === 'joas' || (u.perms && u.perms.includes('manager'))) && (
                         <div className="flex items-center gap-1">
@@ -5747,6 +5748,53 @@ export const ManagerScreen: React.FC = () => {
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <span className="font-bold text-slate-300 block">Accounttype snel kiezen:</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewUserIsAdmin(false);
+                      setNewUserPerms(['pos', 'kitchen', 'pickup']);
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !newUserIsAdmin && !newUserPerms.includes('bezorger')
+                        ? 'bg-blue-600/20 border-blue-500/50 text-blue-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Medewerker
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewUserIsAdmin(false);
+                      setNewUserPerms(['bezorger', 'pickup']);
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !newUserIsAdmin && newUserPerms.includes('bezorger') && !newUserPerms.includes('pos')
+                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Bezorger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewUserIsAdmin(true);
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      newUserIsAdmin
+                        ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Manager
+                  </button>
+                </div>
+              </div>
+
               <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
@@ -5754,7 +5802,7 @@ export const ManagerScreen: React.FC = () => {
                   onChange={e => setNewUserIsAdmin(e.target.checked)}
                   className="rounded border-slate-700 bg-slate-950 text-blue-500"
                 />
-                <span className="font-bold text-slate-200">👑 Is Manager / Beheerder (alle rechten)</span>
+                <span className="font-bold text-slate-200">Is Manager / Beheerder (alle rechten)</span>
               </label>
 
               {/* Granular Permissions Checkboxes */}
@@ -5891,6 +5939,51 @@ export const ManagerScreen: React.FC = () => {
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <span className="font-bold text-slate-200 block">Accounttype snel kiezen:</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUser({ ...editingUser, is_admin: false, perms: ['pos', 'kitchen', 'pickup'] });
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !editingUser.is_admin && !(editingUser.perms || []).includes('bezorger')
+                        ? 'bg-blue-600/20 border-blue-500/50 text-blue-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Medewerker
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUser({ ...editingUser, is_admin: false, perms: ['bezorger', 'pickup'] });
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !editingUser.is_admin && (editingUser.perms || []).includes('bezorger') && !(editingUser.perms || []).includes('pos')
+                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Bezorger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUser({ ...editingUser, is_admin: true });
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      editingUser.is_admin
+                        ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Manager
+                  </button>
+                </div>
+              </div>
+
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
@@ -5898,7 +5991,7 @@ export const ManagerScreen: React.FC = () => {
                   onChange={e => setEditingUser({ ...editingUser, is_admin: e.target.checked })}
                   className="rounded border-slate-700 bg-slate-900 text-blue-500"
                 />
-                <span className="font-bold text-slate-200">👑 Manager / Beheerder Status (geeft volledige admin rechten)</span>
+                <span className="font-bold text-slate-200">Manager / Beheerder Status (geeft volledige admin rechten)</span>
               </label>
 
               {/* Granular Permissions Selection */}

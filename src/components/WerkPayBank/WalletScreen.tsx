@@ -259,34 +259,6 @@ export const WalletScreen: React.FC = () => {
       {/* If Not Logged In */}
       {!currentBankAccount ? (
         <div className="max-w-xl w-full mx-auto my-auto p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl space-y-5">
-          {/* Tab Switcher: Inloggen vs Account Aanvragen */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 border border-slate-800 rounded-2xl text-xs font-black">
-            <button
-              type="button"
-              onClick={() => setAuthTab('login')}
-              className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 transition ${
-                authTab === 'login'
-                  ? 'bg-cyan-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Inloggen</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthTab('request')}
-              className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 transition ${
-                authTab === 'request'
-                  ? 'bg-amber-400 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>Account Aanvragen &amp; Status</span>
-            </button>
-          </div>
-
           {authTab === 'login' ? (
             <>
               <div className="text-center space-y-1">
@@ -347,9 +319,28 @@ export const WalletScreen: React.FC = () => {
               </div>
 
               <PicoCardLoginPanel mode="werkpay" compact inlineStrip />
+
+              <div className="pt-2 border-t border-slate-800/80 text-center">
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('request')}
+                  className="text-[11px] font-medium text-slate-500 hover:text-slate-300 underline underline-offset-2 transition"
+                >
+                  Nog geen WerkPay account? Aanvragen of status bekijken
+                </button>
+              </div>
             </>
           ) : (
             <div className="space-y-5">
+              <div className="flex items-center justify-start">
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('login')}
+                  className="text-[11px] font-bold text-slate-400 hover:text-white transition"
+                >
+                  ← Terug naar inloggen
+                </button>
+              </div>
               <div className="text-center space-y-1">
                 <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 mx-auto flex items-center justify-center mb-2">
                   <UserPlus className="w-6 h-6" />

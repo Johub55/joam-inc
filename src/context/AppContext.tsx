@@ -28,6 +28,7 @@ import type {
   PosSession,
   RemoteSessionCommand,
   RemoteSpecialScreen,
+  RemoteDeviceLock,
   RemotePairingRequest,
   PortoChannel,
   PortoEmergencyAlert,
@@ -98,6 +99,7 @@ import {
   OfflineMutationItem
 } from '../services/offlineQueue';
 import {
+  fsGetDoc,
   fsGetCollection,
   fsSubscribeCollection,
   fsSubscribeDoc,
@@ -231,6 +233,7 @@ const parsePosSessionRow = (s: any): PosSession => ({
   pairing_request: s.pairing_request && typeof s.pairing_request === 'object' ? (s.pairing_request as RemotePairingRequest) : null,
   remote_command: s.remote_command && typeof s.remote_command === 'object' ? (s.remote_command as RemoteSessionCommand) : null,
   special_screen: s.special_screen && typeof s.special_screen === 'object' ? (s.special_screen as RemoteSpecialScreen) : null,
+  remote_lock: s.remote_lock && typeof s.remote_lock === 'object' ? (s.remote_lock as RemoteDeviceLock) : null,
   live_summary: s.live_summary && typeof s.live_summary === 'object' ? (s.live_summary as Record<string, any>) : null
 });
 
@@ -312,11 +315,16 @@ interface AppContextType {
     patch: {
       deliveryStatus?: 'wachten' | 'klaar' | 'onderweg' | 'bezorgd';
       driverName?: string;
+      driverUsername?: string;
+      claimedAt?: number;
       deliveryEtaMin?: number;
+      etaTargetAt?: number;
       dispatchedAt?: number;
       deliveredAt?: number;
     }
   ) => Promise<void>;
+  claimDeliveryOrder: (orderNo: number) => Promise<{ success: boolean; message: string }>;
+  releaseDeliveryOrder: (orderNo: number) => Promise<{ success: boolean; message: string }>;
   toggleOrderItemDone: (orderNo: number, itemIndex: number) => void;
   updateOrderItemStage: (orderNo: number, itemIndex: number, stage: OrderItemStage) => void;
   toggleOrderPrio: (orderNo: number) => void;
@@ -470,8 +478,10 @@ interface AppContextType {
   myLiveSession: PosSession | null;
   myPairingCode: string;
   currentSessionSpecialScreen: RemoteSpecialScreen | null;
+  currentSessionRemoteLock: RemoteDeviceLock | null;
   sendRemoteSessionCommand: (targetDeviceId: string, cmd: Omit<RemoteSessionCommand, 'command_id' | 'issued_at' | 'issued_by'>) => Promise<{ success: boolean; message: string }>;
   setSessionSpecialScreen: (targetDeviceId: string, screen: RemoteSpecialScreen | null) => Promise<{ success: boolean; message: string }>;
+  setSessionRemoteLock: (targetDeviceId: string, lock: RemoteDeviceLock | null) => Promise<{ success: boolean; message: string }>;
   renameSessionDevice: (targetDeviceId: string, label: string) => Promise<{ success: boolean; message: string }>;
   requestSessionPairingCode: (targetDeviceId: string) => Promise<{ success: boolean; message: string }>;
   dismissMyPairingRequest: () => Promise<void>;
@@ -923,6 +933,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const toggleTablesFrozen = async (freeze?: boolean): Promise<{ success: boolean; message: string }> => {
+    const isManagerCaller = Boolean(
+      currentPosUser &&
+      !currentPosUser.is_terminal_locked &&
+      currentPosUser.username !== 'bestel_kassa' &&
+      currentPosUser.username !== 'klant' &&
+      currentPosUser.username !== 'rpi' &&
+      (currentPosUser.is_admin || currentPosUser.perms?.includes('manager'))
+    );
+    if (!isManagerCaller) {
+      return { success: false, message: 'Alleen managers mogen cloud-tabellen bevriezen of ontgrendelen.' };
+    }
     const nextFreeze = freeze !== undefined ? freeze : !tablesFrozen;
     setTablesFrozenState(nextFreeze);
     localStorage.setItem('wd_tables_frozen', String(nextFreeze));
@@ -1679,18 +1700,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return Array.isArray(user.perms) && user.perms.includes('cash_pay');
   }, []);
 
-  // Periodically prune stale activeSessions (>60s old) even when no Firestore writes occur
+  // Periodically prune stale activeSessions (>180s old matching 90s heartbeat)
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
       setActiveSessions((prev) => {
         const filtered = prev.filter((s) => {
           const t = new Date(s.last_seen).getTime();
-          return Number.isFinite(t) && (now - t) < 60000;
+          return Number.isFinite(t) && (now - t) < 180000;
         });
         return filtered.length === prev.length ? prev : filtered;
       });
-    }, 10000);
+    }, 30000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -1707,7 +1728,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const now = Date.now();
     return activeSessions.some((s) => {
       const t = new Date(s.last_seen).getTime();
-      if (!Number.isFinite(t) || (now - t) >= 60000) return false;
+      if (!Number.isFinite(t) || (now - t) >= 180000) return false;
       if (s.pos_screen === 'afhaal' || s.pos_screen === 'volgscherm' || s.pos_screen === 'loyalty_terminal') {
         return false;
       }
@@ -1733,7 +1754,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const now = Date.now();
     return activeSessions.some((s) => {
       const t = new Date(s.last_seen).getTime();
-      if (!Number.isFinite(t) || (now - t) >= 60000) return false;
+      if (!Number.isFinite(t) || (now - t) >= 180000) return false;
       if (
         s.pos_screen === 'afhaal' ||
         s.pos_screen === 'keuken' ||
@@ -1801,6 +1822,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
 
   const setAutoLockMinutes = useCallback((mins: number) => {
+    const u = currentPosUserRef.current;
+    const isManagerCaller = Boolean(
+      u &&
+      !u.is_terminal_locked &&
+      u.username !== 'bestel_kassa' &&
+      u.username !== 'klant' &&
+      u.username !== 'rpi' &&
+      (u.is_admin || u.perms?.includes('manager'))
+    );
+    if (!isManagerCaller) {
+      showToast('Alleen managers mogen de auto-vergrendeling aanpassen.', 'error');
+      return;
+    }
     const clean = Math.max(0, Math.min(120, Math.floor(mins)));
     setAutoLockMinutesState(clean);
     try {
@@ -3330,13 +3364,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const recent = dbSessions
           .filter((s: any) => {
             const t = new Date(s.last_seen).getTime();
-            return Number.isFinite(t) && (now - t) < 60000;
+            return Number.isFinite(t) && (now - t) < 180000;
           })
           .map(parsePosSessionRow);
         const sessSnap = JSON.stringify(
           recent.map(
             s =>
-              `${s.device_id}:${s.user_name}:${s.pos_screen}:${s.app_mode}:${s.device_label || ''}:${s.special_screen?.updated_at || 0}:${s.pairing_request?.requested_at || 0}:${s.pairing_request?.accepted ? 1 : 0}:${s.pairing_request?.rejected ? 1 : 0}:${JSON.stringify(s.live_summary || null)}`
+              `${s.device_id}:${s.user_name}:${s.pos_screen}:${s.app_mode}:${s.device_label || ''}:${s.special_screen?.updated_at || 0}:${s.remote_lock?.active ? s.remote_lock.locked_at : 0}:${s.pairing_request?.requested_at || 0}:${s.pairing_request?.accepted ? 1 : 0}:${s.pairing_request?.rejected ? 1 : 0}:${JSON.stringify(s.live_summary || null)}`
           )
         );
         if (sessSnap !== cloudSnapshotsRef.current.sessions) {
@@ -3427,12 +3461,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         try {
           sessionStorage.removeItem(`wd_manager_unlocked_${uname}`);
         } catch {}
-        setIsSystemLockedState(true);
-        try {
-          localStorage.setItem('wd_system_locked', 'true');
-        } catch {}
+        // Lock ONLY the manager screen so the user can choose "Terug naar kassa" or re-enter 2FA / Pas + PIN
+        window.dispatchEvent(new CustomEvent('wd_manager_autolock', { detail: { username: uname, minutes: autoLockMinutes } }));
         logAuditAction('SYSTEEM_AUTOLOCK', `Manager scherm automatisch vergrendeld na ${autoLockMinutes} min inactiviteit (@${uname}).`);
-        showToast(`🔒 Manager scherm automatisch vergrendeld na ${autoLockMinutes} min inactiviteit.`, 'info');
+        showToast(`🔒 Manager scherm vergrendeld na ${autoLockMinutes} min. Vul je 2FA/Pas+PIN opnieuw in of ga terug naar kassa.`, 'info');
       }, timeoutMs);
     };
 
@@ -3639,7 +3671,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           liveSummary
         });
         const now = Date.now();
-        if (!force && sig === lastHeartbeatSigRef.current && now - lastHeartbeatAtRef.current < 42000) {
+        if (!force && sig === lastHeartbeatSigRef.current && now - lastHeartbeatAtRef.current < 85000) {
           return;
         }
         lastHeartbeatSigRef.current = sig;
@@ -3665,10 +3697,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     const debouncedTimer = window.setTimeout(() => {
       void sendHeartbeat(false);
-    }, 1500);
+    }, 4000);
     const interval = setInterval(() => {
       void sendHeartbeat(true);
-    }, 45000);
+    }, 90000);
     return () => {
       window.clearTimeout(debouncedTimer);
       clearInterval(interval);
@@ -4080,7 +4112,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }, (err) => console.warn('Loyalty listener error:', err), [limit(150)])
     );
 
-    // 10. POS Sessions Realtime (bounded, 95s grace matching 45s heartbeat)
+    // 10. POS Sessions Realtime (bounded, 180s grace matching 90s heartbeat)
     unsubs.push(
       fsSubscribeCollection('pos_sessions', (rawSessions) => {
         if (!isMounted || !rawSessions) return;
@@ -4088,7 +4120,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         const recent = rawSessions
           .filter((s: any) => {
             const t = new Date(s.last_seen).getTime();
-            return Number.isFinite(t) && (now - t) < 95000;
+            return Number.isFinite(t) && (now - t) < 180000;
           })
           .map(parsePosSessionRow);
         setActiveSessions(recent);
@@ -5479,7 +5511,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     patch: {
       deliveryStatus?: 'wachten' | 'klaar' | 'onderweg' | 'bezorgd';
       driverName?: string;
+      driverUsername?: string;
+      claimedAt?: number;
       deliveryEtaMin?: number;
+      etaTargetAt?: number;
       dispatchedAt?: number;
       deliveredAt?: number;
     }
@@ -5492,7 +5527,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       ...(currentOrder.paymentMeta || {}),
       ...(patch.deliveryStatus !== undefined ? { deliveryStatus: patch.deliveryStatus } : {}),
       ...(patch.driverName !== undefined ? { driverName: patch.driverName.trim().slice(0, 80) } : {}),
+      ...(patch.driverUsername !== undefined ? { driverUsername: patch.driverUsername.trim().toLowerCase().slice(0, 64) } : {}),
+      ...(patch.claimedAt !== undefined ? { claimedAt: patch.claimedAt } : {}),
       ...(patch.deliveryEtaMin !== undefined ? { deliveryEtaMin: patch.deliveryEtaMin } : {}),
+      ...(patch.etaTargetAt !== undefined ? { etaTargetAt: patch.etaTargetAt } : {}),
       ...(patch.dispatchedAt !== undefined ? { dispatchedAt: patch.dispatchedAt } : {}),
       ...(patch.deliveredAt !== undefined ? { deliveredAt: patch.deliveredAt } : {}),
     };
@@ -5519,6 +5557,96 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       console.warn('Firestore delivery meta queued offline:', err);
       enqueueOfflineMutation({ type: 'order', payload: updatedOrder });
     }
+  };
+
+  const claimDeliveryOrder = async (orderNum: number): Promise<{ success: boolean; message: string }> => {
+    const activeUser = currentPosUserRef.current;
+    if (!activeUser || activeUser.username === 'bestel_kassa' || activeUser.username === 'klant') {
+      return { success: false, message: 'Log eerst in als bezorger of medewerker om een bestelling te nemen.' };
+    }
+    const myUsername = activeUser.username.trim().toLowerCase();
+    const myName = activeUser.name.trim() || myUsername;
+
+    const currentOrder = ordersRef.current.find(o => o.no === orderNum);
+    if (!currentOrder || currentOrder.orderType !== 'delivery') {
+      return { success: false, message: 'Bezorgbestelling niet gevonden.' };
+    }
+
+    // Check local cache first
+    const localOwner = String(currentOrder.paymentMeta?.driverUsername || '').trim().toLowerCase();
+    if (localOwner && localOwner !== myUsername) {
+      return { success: false, message: `Deze bestelling is al genomen door ${currentOrder.paymentMeta?.driverName || localOwner}.` };
+    }
+
+    // Verify against latest cloud document so two drivers cannot double-claim
+    try {
+      const remoteDoc = await fsGetDoc<Order>('orders', String(orderNum));
+      if (remoteDoc) {
+        const remoteOwner = String(remoteDoc.paymentMeta?.driverUsername || '').trim().toLowerCase();
+        if (remoteOwner && remoteOwner !== myUsername) {
+          return {
+            success: false,
+            message: `Deze bestelling is net genomen door ${remoteDoc.paymentMeta?.driverName || remoteOwner}.`
+          };
+        }
+      }
+    } catch {
+      // Allow local fallback when offline
+    }
+
+    const now = Date.now();
+    const etaMin = currentOrder.paymentMeta?.deliveryEtaMin || 20;
+    const etaTargetAt = currentOrder.paymentMeta?.etaTargetAt || (now + etaMin * 60 * 1000);
+
+    await updateOrderDeliveryMeta(orderNum, {
+      driverUsername: myUsername,
+      driverName: myName,
+      claimedAt: now,
+      deliveryEtaMin: etaMin,
+      etaTargetAt,
+      deliveryStatus: currentOrder.paymentMeta?.deliveryStatus || (currentOrder.status === 'klaar' || currentOrder.status === 'done' ? 'klaar' : 'wachten')
+    });
+
+    return { success: true, message: `Bestelling #${orderNum} is nu aan jou gekoppeld!` };
+  };
+
+  const releaseDeliveryOrder = async (orderNum: number): Promise<{ success: boolean; message: string }> => {
+    const activeUser = currentPosUserRef.current;
+    const currentOrder = ordersRef.current.find(o => o.no === orderNum);
+    if (!currentOrder) return { success: false, message: 'Bestelling niet gevonden.' };
+    const myUsername = String(activeUser?.username || '').trim().toLowerCase();
+    const owner = String(currentOrder.paymentMeta?.driverUsername || '').trim().toLowerCase();
+    if (owner && owner !== myUsername && !activeUser?.is_admin && !activeUser?.perms?.includes('manager')) {
+      return { success: false, message: `Alleen ${currentOrder.paymentMeta?.driverName || owner} of een manager kan deze bestelling vrijgeven.` };
+    }
+
+    const nextPaymentMeta = { ...(currentOrder.paymentMeta || {}) };
+    delete nextPaymentMeta.driverName;
+    delete nextPaymentMeta.driverUsername;
+    delete nextPaymentMeta.claimedAt;
+    if (nextPaymentMeta.deliveryStatus === 'onderweg') {
+      nextPaymentMeta.deliveryStatus = currentOrder.status === 'klaar' || currentOrder.status === 'done' ? 'klaar' : 'wachten';
+      delete nextPaymentMeta.dispatchedAt;
+    }
+
+    const updatedOrder: Order = {
+      ...currentOrder,
+      paymentMeta: nextPaymentMeta,
+      updatedAt: Date.now()
+    };
+
+    setOrders(prev => {
+      const next = prev.map(o => (o.no === orderNum ? updatedOrder : o));
+      try { localStorage.setItem('wd_orders', JSON.stringify(next)); } catch {}
+      return next;
+    });
+
+    try {
+      await saveOrderToFirestore(updatedOrder);
+    } catch (err) {
+      enqueueOfflineMutation({ type: 'order', payload: updatedOrder });
+    }
+    return { success: true, message: `Bestelling #${orderNum} is weer vrijgegeven voor andere bezorgers.` };
   };
 
   const updateOrderItemStage = async (orderNum: number, itemIndex: number, stage: OrderItemStage) => {
@@ -6327,6 +6455,11 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     return myLiveSession.special_screen;
   }, [myLiveSession]);
 
+  const currentSessionRemoteLock = useMemo(() => {
+    if (!myLiveSession?.remote_lock?.active) return null;
+    return myLiveSession.remote_lock;
+  }, [myLiveSession]);
+
   useEffect(() => {
     const cmd = myLiveSession?.remote_command;
     if (!cmd || !cmd.command_id) return;
@@ -6399,6 +6532,30 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       };
     } catch (err: any) {
       return { success: false, message: err?.message || 'Bijwerken van speciaal beeld mislukt.' };
+    }
+  };
+
+  const setSessionRemoteLock = async (
+    targetDeviceId: string,
+    lock: RemoteDeviceLock | null
+  ): Promise<{ success: boolean; message: string }> => {
+    const target = activeSessions.find(s => s.device_id === targetDeviceId);
+    try {
+      await sendRemoteSessionUpdateToFirestore(targetDeviceId, {
+        remote_lock: lock,
+        fallbackSession: target || undefined
+      });
+      setActiveSessions(prev =>
+        prev.map(s => (s.device_id === targetDeviceId ? { ...s, remote_lock: lock } : s))
+      );
+      return {
+        success: true,
+        message: lock?.active
+          ? `Scherm geblokkeerd op ${target?.device_label || target?.user_name || targetDeviceId}!`
+          : `Blokkade opgeheven op ${target?.device_label || target?.user_name || targetDeviceId}.`
+      };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Bijwerken van schermblokkade mislukt.' };
     }
   };
 
@@ -7752,6 +7909,18 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   };
 
   const resetProductsToDefault = async () => {
+    const isManagerCaller = Boolean(
+      currentPosUser &&
+      !currentPosUser.is_terminal_locked &&
+      currentPosUser.username !== 'bestel_kassa' &&
+      currentPosUser.username !== 'klant' &&
+      currentPosUser.username !== 'rpi' &&
+      (currentPosUser.is_admin || currentPosUser.perms?.includes('manager'))
+    );
+    if (!isManagerCaller) {
+      showToast('Alleen managers mogen het menu resetten.', 'error');
+      return;
+    }
     if (shouldBlockTableWrite('Menulijst resetten')) {
       setProducts(ALL_DEFAULT_PRODUCTS);
       return;
@@ -8267,6 +8436,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         togglePickupClosed,
         updateOrderStatus,
         updateOrderDeliveryMeta,
+        claimDeliveryOrder,
+        releaseDeliveryOrder,
         toggleOrderItemDone,
         updateOrderItemStage,
         toggleOrderPrio,
@@ -8360,8 +8531,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         myLiveSession,
         myPairingCode,
         currentSessionSpecialScreen,
+        currentSessionRemoteLock,
         sendRemoteSessionCommand,
         setSessionSpecialScreen,
+        setSessionRemoteLock,
         renameSessionDevice,
         requestSessionPairingCode,
         dismissMyPairingRequest,

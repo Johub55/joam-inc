@@ -26,6 +26,7 @@ interface CloudSyncModalProps {
 
 export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ onClose }) => {
   const {
+    currentPosUser,
     isOnline,
     isRealtimeActive,
     syncStatus,
@@ -47,10 +48,44 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({ onClose }) => {
     posUsers
   } = useApp();
 
+  const isAuthorizedManager = Boolean(
+    currentPosUser &&
+    !currentPosUser.is_terminal_locked &&
+    currentPosUser.username !== 'bestel_kassa' &&
+    currentPosUser.username !== 'klant' &&
+    currentPosUser.username !== 'rpi' &&
+    (currentPosUser.is_admin || currentPosUser.perms?.includes('manager'))
+  );
+
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [syncingProducts, setSyncingProducts] = useState(false);
   const [productSyncMsg, setProductSyncMsg] = useState<{ success: boolean; text: string } | null>(null);
+
+  if (!isAuthorizedManager) {
+    return (
+      <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="bg-slate-900 border border-rose-500/40 rounded-3xl w-full max-w-md p-6 text-center space-y-4 shadow-2xl">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center mx-auto">
+            <Lock className="w-7 h-7" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-lg font-black text-white">Geen toegang tot Cloud Beheer</h2>
+            <p className="text-xs text-slate-400">
+              Alleen ingelogde managers en beheerders mogen de cloud-instellingen, menu-reset en beveiligingsopties bekijken of wijzigen.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition"
+          >
+            Sluiten
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleTestConnection = async () => {
     setTesting(true);

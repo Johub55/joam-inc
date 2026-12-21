@@ -129,7 +129,10 @@ export interface Order {
     };
     deliveryStatus?: 'wachten' | 'klaar' | 'onderweg' | 'bezorgd';
     driverName?: string;
+    driverUsername?: string;
+    claimedAt?: number;
     deliveryEtaMin?: number;
+    etaTargetAt?: number;
     dispatchedAt?: number;
     deliveredAt?: number;
   };
@@ -485,6 +488,16 @@ export interface RemotePairingRequest {
   accepted_at?: number;
 }
 
+export interface RemoteDeviceLock {
+  active: boolean;
+  unlock_code: string;
+  reason?: string;
+  locked_by?: string;
+  locked_by_device_id?: string;
+  locked_at: number;
+  is_random_code?: boolean;
+}
+
 export interface PosSession {
   device_id: string;
   ip_address: string;
@@ -500,6 +513,7 @@ export interface PosSession {
   pairing_request?: RemotePairingRequest | null;
   remote_command?: RemoteSessionCommand | null;
   special_screen?: RemoteSpecialScreen | null;
+  remote_lock?: RemoteDeviceLock | null;
   live_summary?: Record<string, any> | null;
 }
 

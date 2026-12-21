@@ -759,6 +759,9 @@ export async function sendRemoteSessionUpdateToFirestore(
   if (rest.special_screen !== undefined) {
     baseFields.special_screen = rest.special_screen ? sanitizeForFirestore(rest.special_screen) : null;
   }
+  if (rest.remote_lock !== undefined) {
+    baseFields.remote_lock = rest.remote_lock ? sanitizeForFirestore(rest.remote_lock) : null;
+  }
   await fsSetDoc('pos_sessions', safeId, baseFields, { merge: true });
 }
 

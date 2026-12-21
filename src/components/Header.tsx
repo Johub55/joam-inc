@@ -40,6 +40,7 @@ import {
   Bike
 } from 'lucide-react';
 import { getStatusMeta, isOrderInProgress } from '../services/orderStatus';
+import { getUserRoleBadge, isDedicatedBezorgerAccount } from '../services/deliveryProximity';
 
 export interface PortoHeaderStatus {
   connected: boolean;
@@ -129,13 +130,15 @@ export const Header: React.FC<HeaderProps> = ({
     !currentPosUser.is_terminal_locked
   );
 
+  const isDedicatedBezorger = isDedicatedBezorgerAccount(currentPosUser);
   const isCustomer = !isLoggedInStaff ||
-    (!canAccess('pos') && !canAccess('kitchen') && !canAccess('voorraad') && !canAccess('manager') && !canAccess('cash_pay') && !canAccess('pickup_control') && !currentPosUser?.is_admin);
+    (!canAccess('pos') && !canAccess('kitchen') && !canAccess('voorraad') && !canAccess('manager') && !canAccess('cash_pay') && !canAccess('pickup_control') && !canAccess('bezorger') && !currentPosUser?.is_admin);
 
   const canAccessKitchen = canAccess('kitchen');
   const canAccessInventory = canAccess('voorraad');
   const canAccessManager = canAccess('manager');
   const canAccessPickupControl = canAccess('manager') || canAccess('pickup_control') || currentPosUser?.is_admin || currentPosUser?.username.toLowerCase() === 'joas';
+  const roleBadge = getUserRoleBadge(currentPosUser);
 
   const handleSelectPosScreen = (screen: PosScreenType) => {
     if (screen === 'sumup_terminal' && !isLoggedInStaff) {
@@ -299,7 +302,7 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Utensils className="w-4 h-4" />
             <span>{customBranding?.realRestaurantMode ? `${displayBranding.name} Kassa` : isKoekploeg ? 'De Koekploeg Kassa' : 'Werkdonalds POS'}</span>
-            {activeKitchenCount > 0 && (
+            {isLoggedInStaff && !isDedicatedBezorger && activeKitchenCount > 0 && (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-600 text-white animate-pulse">
                 {activeKitchenCount}
               </span>
@@ -387,46 +390,82 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Live Sync Status & Manual Refresh */}
           <div className="flex items-center gap-1">
-            <button
-              onClick={() => setAppMode('setup')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${
-                isRealtimeActive
-                  ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/50'
-                  : isOnline
-                  ? 'bg-blue-950/60 border-blue-500/40 text-blue-300 hover:bg-blue-900/50'
-                  : 'bg-amber-950/60 border-amber-500/40 text-amber-300 hover:bg-amber-900/50'
-              }`}
-              title={
-                isRealtimeActive
-                  ? `⚡ Live Realtime actief (Laatste sync: ${lastSyncTime ? lastSyncTime.toLocaleTimeString('nl-NL') : 'zojuist'})`
-                  : isOnline
-                  ? `🔄 Live Polling elke 3s (Laatste sync: ${lastSyncTime ? lastSyncTime.toLocaleTimeString('nl-NL') : 'zojuist'})`
-                  : '⚠️ Lokale opslag / offline'
-              }
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
+            {isLoggedInStaff && canAccessManager ? (
+              <button
+                type="button"
+                onClick={() => setAppMode('setup')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${
                   isRealtimeActive
-                    ? 'bg-emerald-400 animate-ping'
+                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/50'
                     : isOnline
-                    ? 'bg-blue-400 animate-pulse'
-                    : 'bg-amber-400'
+                    ? 'bg-blue-950/60 border-blue-500/40 text-blue-300 hover:bg-blue-900/50'
+                    : 'bg-amber-950/60 border-amber-500/40 text-amber-300 hover:bg-amber-900/50'
                 }`}
-              />
-              <span className="text-[11px] font-bold hidden sm:inline">
-                {isRealtimeActive ? 'Live Realtime' : isOnline ? 'Live Sync (3s)' : 'Offline / Demo'}
-              </span>
-            </button>
+                title={
+                  isRealtimeActive
+                    ? `Live Realtime actief (Laatste sync: ${lastSyncTime ? lastSyncTime.toLocaleTimeString('nl-NL') : 'zojuist'}) — klik om Cloud Beheer te openen`
+                    : isOnline
+                    ? `Live Sync actief (Laatste sync: ${lastSyncTime ? lastSyncTime.toLocaleTimeString('nl-NL') : 'zojuist'}) — klik om Cloud Beheer te openen`
+                    : 'Lokale opslag / offline — klik om Cloud Beheer te openen'
+                }
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isRealtimeActive
+                      ? 'bg-emerald-400 animate-ping'
+                      : isOnline
+                      ? 'bg-blue-400 animate-pulse'
+                      : 'bg-amber-400'
+                  }`}
+                />
+                <span className="text-[11px] font-bold hidden sm:inline">
+                  {isRealtimeActive ? 'Live Realtime' : isOnline ? 'Live Sync (3s)' : 'Offline / Demo'}
+                </span>
+              </button>
+            ) : (
+              <div
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border cursor-default ${
+                  isRealtimeActive
+                    ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                    : isOnline
+                    ? 'bg-blue-950/60 border-blue-500/40 text-blue-300'
+                    : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
+                }`}
+                title={
+                  isRealtimeActive
+                    ? 'Verbonden (Live)'
+                    : isOnline
+                    ? 'Verbonden'
+                    : 'Offline'
+                }
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isRealtimeActive
+                      ? 'bg-emerald-400'
+                      : isOnline
+                      ? 'bg-blue-400'
+                      : 'bg-amber-400'
+                  }`}
+                />
+                <span className="text-[11px] font-bold hidden sm:inline">
+                  {isRealtimeActive ? 'Live Realtime' : isOnline ? 'Live Sync (3s)' : 'Offline / Demo'}
+                </span>
+              </div>
+            )}
 
-            <button
-              onClick={() => forceSyncNow()}
-              className="p-1.5 rounded-full bg-slate-800/80 border border-slate-700/60 text-slate-300 hover:text-white hover:bg-slate-700 transition"
-              title="Nu geforceerd synchroniseren met Firebase Cloud"
-            >
-              <RotateCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin text-cyan-400' : ''}`} />
-            </button>
+            {isLoggedInStaff && (
+              <button
+                type="button"
+                onClick={() => forceSyncNow()}
+                className="p-1.5 rounded-full bg-slate-800/80 border border-slate-700/60 text-slate-300 hover:text-white hover:bg-slate-700 transition"
+                title="Nu geforceerd synchroniseren met Firebase Cloud"
+              >
+                <RotateCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin text-cyan-400' : ''}`} />
+              </button>
+            )}
 
-            {offlineQueueCount > 0 && (
+            {isLoggedInStaff && offlineQueueCount > 0 && (
               <button
                 type="button"
                 onClick={async () => {
@@ -491,14 +530,8 @@ export const Header: React.FC<HeaderProps> = ({
             <div className="relative flex items-center gap-1.5 text-xs text-slate-300 bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700">
               <User className="w-3.5 h-3.5 text-amber-400" />
               <span className="font-bold">{currentPosUser.name.split(' ')[0]}</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
-                currentPosUser.is_admin 
-                  ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30' 
-                  : isCustomer 
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' 
-                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-              }`}>
-                {currentPosUser.is_admin ? 'Manager' : isCustomer ? 'Klant' : 'Medewerker'}
+              <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold border ${roleBadge.className}`}>
+                {roleBadge.label}
               </span>
               <button
                 type="button"
@@ -595,9 +628,9 @@ export const Header: React.FC<HeaderProps> = ({
             }`}
           >
             <ShoppingCart className="w-4 h-4" />
-            <span>{isCustomer ? 'Bestellen' : 'Kassa'}</span>
+            <span>{isCustomer || isDedicatedBezorger ? 'Bestellen' : 'Kassa'}</span>
             {cartItemCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full font-black text-[10px] bg-white text-blue-700">
+              <span className={`px-1.5 py-0.2 rounded-full font-black text-[10px] ${posScreen === 'kassa' ? 'bg-white text-blue-700' : 'bg-blue-600 text-white'}`}>
                 {cartItemCount}
               </span>
             )}
@@ -607,9 +640,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={() => handleSelectPosScreen('sumup_terminal')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'sumup_terminal'
-                  ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/25 font-black'
-                  : 'text-cyan-300 hover:bg-cyan-950/50 border border-cyan-500/30'
+                posScreen === 'sumup_terminal' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
               }`}
               title="Open WerkPin Terminal App (snel afrekenen, refunds & NFC pas tools)"
             >
@@ -624,19 +655,19 @@ export const Header: React.FC<HeaderProps> = ({
               posScreen === 'afhaal' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
             }`}
           >
-            <Tv className="w-3.5 h-3.5 opacity-60" />
-            <span>Afhaalscherm TV</span>
+            <Tv className="w-4 h-4" />
+            <span>Afhaalscherm</span>
           </button>
 
-          {isLoggedInStaff && (
+          {isLoggedInStaff && !isDedicatedBezorger && (
             <button
               onClick={() => handleSelectPosScreen('kassa_klanten_scherm')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'kassa_klanten_scherm' ? 'bg-cyan-500 text-slate-950 font-black shadow-md shadow-cyan-500/25' : 'text-slate-300 hover:bg-slate-800'
+                posScreen === 'kassa_klanten_scherm' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
               }`}
               title="Kassa Klanten Volgscherm (voor balie/klantweergave)"
             >
-              <Tv className="w-3.5 h-3.5 text-cyan-400" />
+              <Tv className="w-4 h-4" />
               <span>Kassa Klanten Scherm</span>
             </button>
           )}
@@ -645,12 +676,12 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               onClick={() => handleSelectPosScreen('pickup_control')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'pickup_control' ? 'bg-rose-600 text-white shadow-md shadow-rose-600/30' : 'text-rose-400 hover:bg-rose-950/40 hover:text-rose-300'
+                posScreen === 'pickup_control' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
               }`}
               title="Open het Afhaalscherm & NOS Nieuwsbalk Regiescherm"
             >
-              <Sliders className="w-4 h-4 text-rose-400" />
-              <span>📺 TV &amp; Nieuws Beheer</span>
+              <Sliders className="w-4 h-4" />
+              <span>TV &amp; Nieuws Beheer</span>
             </button>
           )}
 
@@ -669,17 +700,13 @@ export const Header: React.FC<HeaderProps> = ({
                 }
               }
             }}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-              activeUserOrders.length > 0 
-                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 animate-pulse' 
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap text-slate-300 hover:bg-slate-800"
             title="Open de OrderRadar live status voor jouw bestelling"
           >
-            <Radio className="w-4 h-4 text-amber-400" />
-            <span>📡 OrderRadar</span>
+            <Radio className="w-4 h-4" />
+            <span>OrderRadar</span>
             {activeUserOrders.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full font-black text-[10px] bg-amber-400 text-slate-950">
+              <span className="px-1.5 py-0.2 rounded-full font-black text-[10px] bg-blue-600 text-white">
                 #{activeUserOrders[0].no}
               </span>
             )}
@@ -696,14 +723,14 @@ export const Header: React.FC<HeaderProps> = ({
               <ChefHat className="w-4 h-4" />
               <span>Keuken (KDS)</span>
               {activeKitchenCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full font-black text-[10px] bg-rose-600 text-white">
+                <span className={`px-1.5 py-0.2 rounded-full font-black text-[10px] ${posScreen === 'keuken' ? 'bg-white text-blue-700' : 'bg-blue-600 text-white'}`}>
                   {activeKitchenCount}
                 </span>
               )}
             </button>
           )}
 
-          {/* Bezorgers & Route - strictly hidden from customers */}
+          {/* Bezorgers & Route - visible for logged in staff & dedicated bezorgers */}
           {!isCustomer && isLoggedInStaff && (() => {
             const activeDeliveryCount = orders.filter(
               o =>
@@ -718,14 +745,14 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 onClick={() => handleSelectPosScreen('bezorgers')}
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                  posScreen === 'bezorgers' ? 'bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/25' : 'text-slate-300 hover:bg-slate-800'
+                  posScreen === 'bezorgers' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
                 }`}
-                title="Overzicht van actieve bezorgingen, routevolgorde & Google Maps links"
+                title="Overzicht van actieve bezorgingen, routevolgorde & kaart"
               >
                 <Bike className="w-4 h-4" />
                 <span>Bezorgers</span>
                 {activeDeliveryCount > 0 && (
-                  <span className={`px-1.5 py-0.2 rounded-full font-black text-[10px] ${posScreen === 'bezorgers' ? 'bg-slate-950 text-amber-400' : 'bg-amber-500 text-slate-950'}`}>
+                  <span className={`px-1.5 py-0.2 rounded-full font-black text-[10px] ${posScreen === 'bezorgers' ? 'bg-white text-blue-700' : 'bg-blue-600 text-white'}`}>
                     {activeDeliveryCount}
                   </span>
                 )}
@@ -760,11 +787,11 @@ export const Header: React.FC<HeaderProps> = ({
           )}
 
           {/* Bonnen & Custom Bonnen - strictly hidden from customers */}
-          {!isCustomer && isLoggedInStaff && (
+          {!isCustomer && isLoggedInStaff && !isDedicatedBezorger && (
             <button
               onClick={() => handleSelectPosScreen('bonnen')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
-                posScreen === 'bonnen' ? 'bg-cyan-500 text-slate-950 font-black shadow-md shadow-cyan-500/25' : 'text-slate-300 hover:bg-slate-800'
+                posScreen === 'bonnen' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
               }`}
               title="Bonnen herprinten en eigen custom bonnen (zonder eten) afdrukken"
             >

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
-import { ShieldAlert, Bluetooth, X, AlertTriangle, CheckCircle2, Database, RefreshCw } from 'lucide-react';
+import { ShieldAlert, Bluetooth, X, AlertTriangle, CheckCircle2, Database, RefreshCw, Lock } from 'lucide-react';
 import { Header } from './components/Header';
 import { PosScreen } from './components/WerkPayPOS/PosScreen';
 import { ReceiptModal } from './components/WerkPayPOS/ReceiptModal';
@@ -32,6 +32,7 @@ import { CloudSyncModal } from './components/CloudSyncModal';
 import { GitHubExportModal } from './components/GitHubExportModal';
 import { DigitalPhone } from './components/DigitalPhone/DigitalPhone';
 import { RemoteSpecialScreenOverlay } from './components/WerkPayPOS/RemoteSpecialScreenOverlay';
+import { RemoteDeviceLockOverlay } from './components/WerkPayPOS/RemoteDeviceLockOverlay';
 import { RemoteMonitorModal } from './components/WerkPayPOS/RemoteMonitorModal';
 import { StaffPortoDrawer } from './components/WerkPayPOS/StaffPortoDrawer';
 import { CounterCustomerDisplayScreen } from './components/WerkPayPOS/CounterCustomerDisplayScreen';
@@ -65,7 +66,8 @@ const MainLayout: React.FC = () => {
     firestoreQuotaBlocked,
     retryCloudConnection,
     portoEmergencyAlert,
-    clearPortoEmergencyAlert
+    clearPortoEmergencyAlert,
+    activeSessions
   } = useApp();
 
   const [dismissedPairingTs, setDismissedPairingTs] = useState<number>(0);
@@ -94,7 +96,7 @@ const MainLayout: React.FC = () => {
     currentPosUser &&
     (currentPosUser.is_admin ||
       currentPosUser.perms?.some(p =>
-        ['pos', 'kitchen', 'voorraad', 'manager', 'cash_pay', 'pickup_control'].includes(p)
+        ['pos', 'kitchen', 'voorraad', 'manager', 'cash_pay', 'pickup_control', 'bezorger'].includes(p)
       ))
   );
 
@@ -106,6 +108,17 @@ const MainLayout: React.FC = () => {
     !currentPosUser.is_terminal_locked &&
     hasStaffPerms
   );
+
+  const canAccessCloudSetup = Boolean(
+    isLoggedInStaff &&
+    (currentPosUser?.is_admin || currentPosUser?.perms?.includes('manager'))
+  );
+
+  React.useEffect(() => {
+    if (appMode === 'setup' && !canAccessCloudSetup) {
+      setAppMode('pos');
+    }
+  }, [appMode, canAccessCloudSetup, setAppMode]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -176,20 +189,40 @@ const MainLayout: React.FC = () => {
     );
   }, [currentPosUser, posUsers, bankAccounts]);
 
+  const [managerAutoLockNotice, setManagerAutoLockNotice] = useState<string>('');
+
   // Automatically lock manager menu whenever leaving it or switching users/app modes
   React.useEffect(() => {
     if (!currentPosUser) {
       setManagerSessionUnlocked(false);
+      setManagerAutoLockNotice('');
       return;
     }
     const key = `wd_manager_unlocked_${currentPosUser.username.toLowerCase()}`;
     if (appMode !== 'pos' || posScreen !== 'manager') {
       try { sessionStorage.removeItem(key); } catch {}
       setManagerSessionUnlocked(false);
+      setManagerAutoLockNotice('');
     } else {
       setManagerSessionUnlocked(sessionStorage.getItem(key) === 'true');
     }
   }, [appMode, posScreen, currentPosUser]);
+
+  // Scoped Manager auto-lock: locks ONLY the manager screen with choice to go back to Kassa or re-verify
+  React.useEffect(() => {
+    const onManagerAutoLock = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ username?: string; minutes?: number }>).detail;
+      const mins = detail?.minutes;
+      setManagerSessionUnlocked(false);
+      setManagerAutoLockNotice(
+        mins
+          ? `Manager scherm automatisch vergrendeld na ${mins} minuten inactiviteit.`
+          : 'Manager scherm automatisch vergrendeld wegens inactiviteit.'
+      );
+    };
+    window.addEventListener('wd_manager_autolock', onManagerAutoLock);
+    return () => window.removeEventListener('wd_manager_autolock', onManagerAutoLock);
+  }, []);
 
   // Global keyboard shortcut to instantly lock the manager screen & block the system (NumpadEnter only)
   React.useEffect(() => {
@@ -359,23 +392,66 @@ const MainLayout: React.FC = () => {
               {posScreen === 'pickup_control' && <PickupControlScreen />}
               {posScreen === 'voorraad' && <InventoryScreen />}
               {posScreen === 'manager' && (
-                (!manager2FARequired || managerSessionUnlocked) ? (
+                (!manager2FARequired && !managerAutoLockNotice) || managerSessionUnlocked ? (
                   <ManagerScreen />
-                ) : (
+                ) : manager2FARequired ? (
                   <div className="flex-1 flex items-center justify-center bg-slate-950 p-4 sm:p-6">
                     <TwoFactorChallengeModal
                       username={currentPosUser?.username || ''}
                       userTitle="Manager Menu"
+                      noticeText={managerAutoLockNotice || undefined}
+                      cancelLabel="Terug naar kassa"
                       onSuccess={() => {
                         if (currentPosUser) {
                           sessionStorage.setItem(`wd_manager_unlocked_${currentPosUser.username.toLowerCase()}`, 'true');
                         }
+                        setManagerAutoLockNotice('');
                         setManagerSessionUnlocked(true);
                       }}
                       onCancel={() => {
+                        setManagerAutoLockNotice('');
                         setPosScreen('kassa');
                       }}
                     />
+                  </div>
+                ) : (
+                  <div className="flex-1 flex items-center justify-center bg-slate-950 p-4 sm:p-6">
+                    <div className="w-full max-w-md bg-slate-900 border border-amber-500/40 rounded-3xl p-6 text-center space-y-4 shadow-2xl">
+                      <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-300 flex items-center justify-center mx-auto">
+                        <Lock className="w-7 h-7" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-lg font-black text-white">Manager scherm vergrendeld</h3>
+                        <p className="text-xs text-slate-400">
+                          {managerAutoLockNotice || 'Het manager scherm is tijdelijk vergrendeld voor beveiliging.'}
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManagerAutoLockNotice('');
+                            setPosScreen('kassa');
+                          }}
+                          className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition"
+                        >
+                          Terug naar kassa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (currentPosUser) {
+                              sessionStorage.setItem(`wd_manager_unlocked_${currentPosUser.username.toLowerCase()}`, 'true');
+                            }
+                            setManagerAutoLockNotice('');
+                            setManagerSessionUnlocked(true);
+                          }}
+                          className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs transition"
+                        >
+                          Heropen manager
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )
               )}
@@ -389,6 +465,10 @@ const MainLayout: React.FC = () => {
                   onOpenMobileOrderLookup={
                     isCompactSumUpMobileShell ? () => setMobileOrderLookupMode(true) : undefined
                   }
+                  onTogglePorto={() => setShowStaffPorto(prev => !prev)}
+                  onOpenRemoteMonitors={() => setShowRemoteMonitors(true)}
+                  portoStatus={portoStatus}
+                  activeSessionsCount={activeSessions.length}
                 />
               )}
             </>
@@ -442,7 +522,7 @@ const MainLayout: React.FC = () => {
       {showPaymentModal && (
         <PaymentModal onClose={() => setShowPaymentModal(false)} />
       )}
-      {appMode === 'setup' && (
+      {appMode === 'setup' && canAccessCloudSetup && (
         <CloudSyncModal onClose={() => setAppMode('pos')} />
       )}
       {showGithubModal && (
@@ -469,6 +549,7 @@ const MainLayout: React.FC = () => {
       {!isEmbedMode && <SystemLockScreen />}
       {!isEmbedMode && <FirstRunSetupModal />}
       <RemoteSpecialScreenOverlay />
+      <RemoteDeviceLockOverlay />
       {showRemoteMonitors && (
         <RemoteMonitorModal
           isOpen={showRemoteMonitors}

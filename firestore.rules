@@ -439,7 +439,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'device_id', 'ip_address', 'user_name', 'user_agent', 'app_mode', 'pos_screen',
           'last_seen', 'device_label', 'viewport', 'tv_mode',
-          'pairing_code', 'pairing_request', 'remote_command', 'special_screen', 'live_summary'
+          'pairing_code', 'pairing_request', 'remote_command', 'special_screen', 'remote_lock', 'live_summary'
         ])
         && isStrLen(data.device_id, 128)
         && isStrLen(data.user_name, 120)
@@ -455,6 +455,7 @@ service cloud.firestore {
         && (!('pairing_request' in data) || data.pairing_request == null || data.pairing_request is map)
         && (!('remote_command' in data) || data.remote_command == null || data.remote_command is map)
         && (!('special_screen' in data) || data.special_screen == null || data.special_screen is map)
+        && (!('remote_lock' in data) || data.remote_lock == null || data.remote_lock is map)
         && (!('live_summary' in data) || data.live_summary == null || data.live_summary is map);
     }
 

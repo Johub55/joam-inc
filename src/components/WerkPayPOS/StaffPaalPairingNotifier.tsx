@@ -47,8 +47,8 @@ export const StaffPaalPairingNotifier: React.FC = () => {
     };
   }, [currentPosUser]);
 
-  // Don't show if no request or if on bestel account or rpi
-  if (!pairRequest || currentPosUser?.username === 'bestel_kassa' || currentPosUser?.username === 'rpi') {
+  // Don't show if logged out, no request, or if on bestel account / klant / rpi
+  if (!currentPosUser || !pairRequest || currentPosUser.username === 'bestel_kassa' || currentPosUser.username === 'klant' || currentPosUser.username === 'rpi') {
     return null;
   }
 

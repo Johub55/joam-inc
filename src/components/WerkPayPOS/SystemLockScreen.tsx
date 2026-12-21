@@ -206,34 +206,16 @@ export const SystemLockScreen: React.FC = () => {
           />
         </div>
 
-        {/* Auto-lock timeout setting + Switch User */}
+        {/* Read-only auto-lock timeout indicator + Switch User */}
         <div className="pt-3 border-t border-slate-800 space-y-3">
           <div className="flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-xl px-3 py-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-slate-300 font-semibold">
               <Clock className="w-3.5 h-3.5 text-purple-400" />
               <span>Auto-vergrendeling:</span>
             </div>
-            <select
-              value={autoLockMinutes}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setAutoLockMinutes(v);
-                showToast(
-                  v === 0
-                    ? 'Automatische vergrendeling uitgeschakeld.'
-                    : `Auto-vergrendeling ingesteld op ${v} minuten.`,
-                  'info'
-                );
-              }}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-bold focus:outline-none focus:border-purple-400"
-            >
-              <option value={0}>Uit</option>
-              <option value={1}>1 min</option>
-              <option value={2}>2 min</option>
-              <option value={5}>5 min</option>
-              <option value={10}>10 min</option>
-              <option value={15}>15 min</option>
-            </select>
+            <span className="text-slate-300 font-bold">
+              {autoLockMinutes === 0 ? 'Uit' : `${autoLockMinutes} min`}
+            </span>
           </div>
 
           <button
