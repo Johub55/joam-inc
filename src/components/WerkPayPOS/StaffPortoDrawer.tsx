@@ -263,6 +263,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const txDcPrevOutRef = useRef<number>(0);
   const rxAudioCtxRef = useRef<AudioContext | null>(null);
   const rxGainRef = useRef<GainNode | null>(null);
+  const rxIdleSuspendTimerRef = useRef<number | null>(null);
   const rxNextPlayTimeMapRef = useRef<Map<string, number>>(new Map());
   const rxLowPassStateRef = useRef<Map<string, number>>(new Map());
   const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -333,6 +334,15 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       if (rxGainRef.current) {
         rxGainRef.current.gain.value = speakerMutedRef.current ? 0 : 1.15;
       }
+      if (rxIdleSuspendTimerRef.current !== null) {
+        window.clearTimeout(rxIdleSuspendTimerRef.current);
+      }
+      rxIdleSuspendTimerRef.current = window.setTimeout(() => {
+        rxIdleSuspendTimerRef.current = null;
+        if (rxAudioCtxRef.current && rxAudioCtxRef.current.state === 'running') {
+          rxAudioCtxRef.current.suspend().catch(() => {});
+        }
+      }, 2500);
       return rxAudioCtxRef.current;
     } catch {
       return null;
@@ -345,17 +355,16 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     audioElsRef.current.forEach(el => {
       el.volume = 1;
       el.muted = speakerMuted;
-      el.play()
-        .then(() => setAudioBlocked(false))
-        .catch(() => setAudioBlocked(true));
+      if (!speakerMuted && el.srcObject) {
+        el.play()
+          .then(() => setAudioBlocked(false))
+          .catch(() => setAudioBlocked(true));
+      }
     });
-    if (audioAnalyserCtxRef.current && audioAnalyserCtxRef.current.state === 'suspended') {
+    if (isTransmittingRef.current && audioAnalyserCtxRef.current && audioAnalyserCtxRef.current.state === 'suspended') {
       audioAnalyserCtxRef.current.resume().catch(() => {});
     }
-    if (keepAliveAudioRef.current && connected) {
-      keepAliveAudioRef.current.play().catch(() => {});
-    }
-  }, [speakerMuted, connected, ensureRxAudioEngine]);
+  }, [speakerMuted, ensureRxAudioEngine]);
 
   // Enumerate microphones and earphones
   const refreshAudioDevices = useCallback(async () => {
@@ -491,6 +500,13 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       txSamplesRef.current = [];
       rxNextPlayTimeMapRef.current.clear();
       rxLowPassStateRef.current.clear();
+      if (rxIdleSuspendTimerRef.current !== null) {
+        window.clearTimeout(rxIdleSuspendTimerRef.current);
+        rxIdleSuspendTimerRef.current = null;
+      }
+      if (rxAudioCtxRef.current && rxAudioCtxRef.current.state === 'running') {
+        rxAudioCtxRef.current.suspend().catch(() => {});
+      }
       if (audioAnalyserCtxRef.current) {
         audioAnalyserCtxRef.current.close().catch(() => {});
         audioAnalyserCtxRef.current = null;
@@ -548,19 +564,16 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       });
       localStreamRef.current = stream;
 
-      // Unlock silent keepalive audio so Bluetooth/wired earphone Play/Pause button targets this app
-      if (keepAliveAudioRef.current) {
-        keepAliveAudioRef.current.volume = 0.01;
-        keepAliveAudioRef.current.play().catch(() => {});
-      }
-
-      // Setup live mic VU analyser + 8kHz G.711 mu-law voice chunk capture relay fallback
+      // Setup live mic VU analyser + 12kHz G.711 mu-law voice chunk capture relay fallback
+      // Keep context suspended while idle so OS / Bluetooth multipoint earphones are not held open
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const ctx = new AudioCtx();
-          if (ctx.state === 'suspended') {
+          if (autoStartHandsfree && ctx.state === 'suspended') {
             ctx.resume().catch(() => {});
+          } else if (!autoStartHandsfree && ctx.state === 'running') {
+            ctx.suspend().catch(() => {});
           }
           audioAnalyserCtxRef.current = ctx;
           const src = ctx.createMediaStreamSource(stream);
@@ -1231,23 +1244,37 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     };
     window.addEventListener('keydown', onMediaKey);
 
+    const anyRemoteSpeaking = (Object.values(peers) as PortoPeer[]).some(
+      p => p.channel === channel && p.transmitting
+    );
+    const hasActiveAudio = connected && (isTransmitting || anyRemoteSpeaking);
+
     const nav = navigator as any;
-    if (connected && nav.mediaSession) {
+    if (nav.mediaSession) {
       try {
-        if (typeof window !== 'undefined' && 'MediaMetadata' in window) {
-          nav.mediaSession.metadata = new (window as any).MediaMetadata({
-            title: 'Medewerker Porto',
-            artist: currentChanMeta.label,
-            album: 'WerkPay Kassa'
+        if (hasActiveAudio) {
+          if (typeof window !== 'undefined' && 'MediaMetadata' in window) {
+            nav.mediaSession.metadata = new (window as any).MediaMetadata({
+              title: 'Medewerker Porto',
+              artist: currentChanMeta.label,
+              album: 'WerkPay Kassa'
+            });
+          }
+          nav.mediaSession.playbackState = 'playing';
+          nav.mediaSession.setActionHandler('play', handleHeadsetPlayPauseToggle);
+          nav.mediaSession.setActionHandler('pause', handleHeadsetPlayPauseToggle);
+          nav.mediaSession.setActionHandler('stop', () => {
+            setPttHeld(false);
+            setHandsfreeOpenMic(false);
           });
+        } else {
+          // Idle: release OS media controls so multipoint Bluetooth earphones stay free
+          nav.mediaSession.metadata = null;
+          nav.mediaSession.playbackState = 'none';
+          nav.mediaSession.setActionHandler('play', null);
+          nav.mediaSession.setActionHandler('pause', null);
+          nav.mediaSession.setActionHandler('stop', null);
         }
-        nav.mediaSession.playbackState = isTransmitting ? 'playing' : 'paused';
-        nav.mediaSession.setActionHandler('play', handleHeadsetPlayPauseToggle);
-        nav.mediaSession.setActionHandler('pause', handleHeadsetPlayPauseToggle);
-        nav.mediaSession.setActionHandler('stop', () => {
-          setPttHeld(false);
-          setHandsfreeOpenMic(false);
-        });
       } catch {}
     }
 
@@ -1255,13 +1282,28 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       window.removeEventListener('keydown', onMediaKey);
       if (nav.mediaSession) {
         try {
+          nav.mediaSession.metadata = null;
+          nav.mediaSession.playbackState = 'none';
           nav.mediaSession.setActionHandler('play', null);
           nav.mediaSession.setActionHandler('pause', null);
           nav.mediaSession.setActionHandler('stop', null);
         } catch {}
       }
     };
-  }, [isStaff, connected, isTransmitting, currentChanMeta.label, handleHeadsetPlayPauseToggle]);
+  }, [isStaff, connected, isTransmitting, peers, channel, currentChanMeta.label, handleHeadsetPlayPauseToggle]);
+
+  // Resume/suspend mic TX AudioContext strictly with transmitting state so idle tabs never hold audio output
+  useEffect(() => {
+    const ctx = audioAnalyserCtxRef.current;
+    if (!ctx || ctx.state === 'closed') return;
+    if (isTransmitting) {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+    } else if (ctx.state === 'running') {
+      ctx.suspend().catch(() => {});
+    }
+  }, [isTransmitting]);
 
   // Global Spacebar Push-To-Talk shortcut while connected (ignored when typing in inputs/textareas/selects)
   useEffect(() => {
@@ -1341,7 +1383,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         <audio
           ref={keepAliveAudioRef}
           src={SILENT_MEDIA_WAV_URI}
-          loop
+          muted
           playsInline
         />
         {remoteStreamIds.map(pid => (
