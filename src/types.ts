@@ -61,6 +61,13 @@ export interface CartItem {
   qty: number;
   itemNote?: string;
   allergens?: string[];
+  giftCardMeta?: {
+    code: string;
+    senderName?: string;
+    recipientName?: string;
+    recipientPhone?: string;
+    message?: string;
+  };
 }
 
 export type OrderStatus =

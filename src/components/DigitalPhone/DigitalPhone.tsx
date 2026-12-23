@@ -183,8 +183,9 @@ export const DigitalPhone: React.FC = () => {
     } catch {}
   };
 
-  // Status Bar Time
+  // Status Bar Time (only ticks while phone is open to save CPU on older laptops)
   useEffect(() => {
+    if (!isOpen) return;
     const updateTime = () => {
       const d = new Date();
       const hrs = d.getHours().toString().padStart(2, '0');
@@ -194,7 +195,7 @@ export const DigitalPhone: React.FC = () => {
     updateTime();
     const timer = setInterval(updateTime, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isOpen]);
 
   // ==========================================
   // WERKPAY MOBILE APP STATE (SAFE LOGIN)

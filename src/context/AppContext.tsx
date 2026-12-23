@@ -4281,8 +4281,14 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
   const addToCart = (item: Omit<CartItem, 'id'>) => {
     AudioFX.beep();
     setCart(prev => {
+      // Cadeaukaarten hebben een unieke code en mogen nooit worden samengevoegd
+      if (item.giftCardMeta) {
+        return [...prev, { ...item, id: `${Date.now()}-${Math.random()}` }];
+      }
       // Check if identical item (same name, price, notes) exists
-      const existingIdx = prev.findIndex(x => x.name === item.name && x.price === item.price && (x.itemNote || '') === (item.itemNote || ''));
+      const existingIdx = prev.findIndex(
+        x => !x.giftCardMeta && x.name === item.name && x.price === item.price && (x.itemNote || '') === (item.itemNote || '')
+      );
       if (existingIdx !== -1) {
         const updated = [...prev];
         updated[existingIdx].qty += item.qty;
@@ -4538,6 +4544,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     };
 
     orderItems.forEach(item => {
+      if (item.giftCardMeta) return;
       const qty = Math.max(1, Number(item.qty || 1));
       const matchedProduct =
         productsRef.current.find(p => Number(p.id) === Number(item.productId)) ||
@@ -4928,7 +4935,46 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }
     }
 
+    const giftCardCartItems = cart.filter(x => x.giftCardMeta);
     emptyCart();
+
+    // Activate any gift cards purchased in this paid cart order
+    if (giftCardCartItems.length > 0) {
+      const activatedCodes: string[] = [];
+      for (const gcItem of giftCardCartItems) {
+        const meta = gcItem.giftCardMeta!;
+        const count = Math.max(1, Math.min(20, Number(gcItem.qty || 1)));
+        for (let i = 0; i < count; i++) {
+          const baseCode = (meta.code || '').trim().toUpperCase();
+          const finalCode = i === 0 && baseCode && !giftCardsRef.current.some(g => g.code.toUpperCase() === baseCode)
+            ? baseCode
+            : `GC-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+          try {
+            await createGiftCard(
+              finalCode,
+              Math.round(Number(gcItem.price) * 100) / 100,
+              meta.senderName || currentBankAccount?.account_holder || currentPosUser?.name || 'Werkdonalds',
+              meta.recipientName || undefined,
+              meta.recipientPhone || undefined,
+              meta.message || `Gekocht bij bestelling #${newOrder.no}`
+            );
+            activatedCodes.push(finalCode);
+            logAuditAction(
+              'CADEAUKAART_UIT_WINKELMAND_GEACTIVEERD',
+              `Cadeaukaart ${finalCode} (€ ${Number(gcItem.price).toFixed(2)}) geactiveerd via betaalde bestelling #${newOrder.no}.`
+            );
+          } catch (err) {
+            console.error('Error activating gift card from cart order:', err);
+          }
+        }
+      }
+      if (activatedCodes.length > 0) {
+        showToast(
+          `🎁 Cadeaukaart${activatedCodes.length > 1 ? 'en' : ''} geactiveerd: ${activatedCodes.join(', ')}`,
+          'success'
+        );
+      }
+    }
 
     // 5. Audio chime & print receipt (volgt account-regels & auto apparaat-detectie)
     AudioFX.bell();

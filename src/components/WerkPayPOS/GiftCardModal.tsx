@@ -38,13 +38,12 @@ interface GiftCardModalProps {
 export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, initialSearchCode }) => {
   const {
     giftCards,
-    purchaseGiftCard,
+    addToCart,
     topUpGiftCard,
     printGiftCardReceipt,
     currentBankAccount,
     currentPosUser,
-    user,
-    setAppMode
+    user
   } = useApp();
 
   const canManageGiftCards = Boolean(
@@ -129,16 +128,10 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, i
   if (!isOpen) return null;
 
   const finalOrderAmount = customAmount ? parseFloat(customAmount) || 0 : selectedAmount;
-  const hasEnoughWerkPay = Boolean(
-    currentBankAccount && (currentBankAccount.is_admin || currentBankAccount.balance >= finalOrderAmount)
-  );
   const canSubmitOrder =
     finalOrderAmount >= 5 &&
     finalOrderAmount <= 500 &&
-    !isSubmitting &&
-    (paymentMethod === 'workpay'
-      ? hasEnoughWerkPay
-      : canManageGiftCards && counterPaymentConfirmed);
+    !isSubmitting;
 
   const handleOrderGiftCard = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,41 +142,39 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, i
     }
 
     const newCode = generateGiftCardCode();
+    const cleanRecipient = recipientName.trim() || 'Klant';
+    const cleanSender = senderName.trim() || 'Werkdonalds Fan';
+    const cleanMessage = message.trim();
+    const cleanAmount = Math.round(finalOrderAmount * 100) / 100;
+
     setIsSubmitting(true);
     try {
-      const res = await purchaseGiftCard({
-        code: newCode,
-        amount: finalOrderAmount,
-        paymentMethod,
-        senderName: senderName.trim() || 'Werkdonalds Fan',
-        recipientName: recipientName.trim() || 'Lover of Burgers',
-        recipientPhone: recipientPhone.trim() || undefined,
-        message: message.trim(),
-        counterPaymentConfirmed
+      addToCart({
+        productId: -900000 - Math.floor(Math.random() * 99999),
+        name: `🎁 Cadeaukaart ${euro(cleanAmount)}`,
+        price: cleanAmount,
+        qty: 1,
+        itemNote: `Code: ${newCode} · Voor: ${cleanRecipient}${cleanSender ? ` · Van: ${cleanSender}` : ''}`,
+        giftCardMeta: {
+          code: newCode,
+          recipientName: cleanRecipient,
+          recipientPhone: recipientPhone.trim() || undefined,
+          senderName: cleanSender,
+          message: cleanMessage || undefined
+        }
       });
-
-      if (!res.success || !res.code) {
-        setOrderError(res.message || 'Cadeaukaart kon niet worden afgerekend.');
-        AudioFX.beep();
-        showToast(res.message || 'Betaling mislukt.', 'error');
-        return;
-      }
 
       setCreatedCard({
-        code: res.code,
-        amount: finalOrderAmount,
-        recipient: recipientName.trim() || 'Lover of Burgers',
-        sender: senderName.trim() || 'Werkdonalds Fan',
-        message: message.trim(),
-        paymentLabel:
-          paymentMethod === 'workpay'
-            ? `Betaald via WerkPay (@${currentBankAccount?.username || ''})`
-            : 'Contant / Pin ontvangen aan balie'
+        code: newCode,
+        amount: cleanAmount,
+        recipient: cleanRecipient,
+        sender: cleanSender,
+        message: cleanMessage,
+        paymentLabel: 'Toegevoegd aan winkelmand — wordt geactiveerd na betaling'
       });
-      setCounterPaymentConfirmed(false);
 
       AudioFX.success();
-      showToast(res.message, 'success');
+      showToast(`🎁 Cadeaukaart (${euro(cleanAmount)}) toegevoegd aan je winkelmand!`, 'success');
     } finally {
       setIsSubmitting(false);
     }
@@ -369,106 +360,20 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, i
               </div>
             </div>
 
-            {/* Payment Method (Required!) */}
-            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+            {/* Info: gaat via winkelmand */}
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-black text-white flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Betaling vereist vóór activatie</span>
+                <span className="font-black text-white flex items-center gap-1.5">
+                  <ShoppingBag className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Wordt in je winkelmand geplaatst</span>
                 </span>
-                <span className="text-xs font-mono font-black text-amber-300">
+                <span className="font-mono font-black text-amber-300">
                   {euro(finalOrderAmount)}
                 </span>
               </div>
-
-              {canManageGiftCards && (
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentMethod('workpay');
-                      setOrderError('');
-                    }}
-                    className={`py-2 px-3 rounded-xl font-bold border flex items-center justify-center gap-1.5 transition ${
-                      paymentMethod === 'workpay'
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Wallet className="w-3.5 h-3.5" />
-                    <span>WerkPay Saldo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentMethod('cash_counter');
-                      setOrderError('');
-                    }}
-                    className={`py-2 px-3 rounded-xl font-bold border flex items-center justify-center gap-1.5 transition ${
-                      paymentMethod === 'cash_counter'
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <Banknote className="w-3.5 h-3.5" />
-                    <span>Balie (Contant/Pin)</span>
-                  </button>
-                </div>
-              )}
-
-              {paymentMethod === 'workpay' ? (
-                currentBankAccount ? (
-                  <div className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
-                    hasEnoughWerkPay
-                      ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
-                      : 'bg-rose-950/30 border-rose-500/40 text-rose-200'
-                  }`}>
-                    <div>
-                      <div className="font-bold text-white">
-                        {currentBankAccount.account_holder} (@{currentBankAccount.username})
-                      </div>
-                      <div className="text-[11px] opacity-80">
-                        {hasEnoughWerkPay
-                          ? 'Bedrag wordt direct van je WerkPay saldo afgeschreven.'
-                          : 'Onvoldoende saldo om deze cadeaukaart te betalen.'}
-                      </div>
-                    </div>
-                    <span className="font-mono font-black text-sm">
-                      {currentBankAccount.is_admin ? '€ ∞' : euro(currentBankAccount.balance)}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-500/40 text-xs flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-start gap-2 text-amber-200">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                      <span>Log eerst in bij WerkPay Bank om een cadeaukaart af te rekenen.</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        setAppMode('werkpay');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] whitespace-nowrap"
-                    >
-                      Naar WerkPay
-                    </button>
-                  </div>
-                )
-              ) : (
-                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-900 border border-emerald-500/30 text-xs text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={counterPaymentConfirmed}
-                    onChange={e => setCounterPaymentConfirmed(e.target.checked)}
-                    className="mt-0.5 accent-emerald-400"
-                  />
-                  <span>
-                    Ik bevestig dat de klant <strong className="text-emerald-300">{euro(finalOrderAmount)}</strong> contant of via pin aan de balie heeft betaald.
-                  </span>
-                </label>
-              )}
-
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Je betaalt de cadeaukaart gewoon mee bij het afrekenen van je bestelling (WerkPay, Pin of Contant). Zodra de betaling binnen is, wordt de kaart automatisch geactiveerd.
+              </p>
               {orderError && (
                 <p className="text-xs font-bold text-rose-300 bg-rose-500/15 border border-rose-500/30 p-2.5 rounded-xl">
                   {orderError}
@@ -482,12 +387,8 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, i
               disabled={!canSubmitOrder}
               className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 disabled:opacity-45 disabled:cursor-not-allowed text-slate-950 font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl shadow-amber-400/20 active:scale-95 transition"
             >
-              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              <span>
-                {paymentMethod === 'workpay'
-                  ? `Betaal met WerkPay & Activeer (${euro(finalOrderAmount)})`
-                  : `Bevestig Baliebetaling & Activeer (${euro(finalOrderAmount)})`}
-              </span>
+              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShoppingBag className="w-4 h-4" />}
+              <span>In winkelmand zetten ({euro(finalOrderAmount)})</span>
             </button>
           </form>
         )}
@@ -499,24 +400,24 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, i
               <span className="text-4xl">🎉</span>
               <div>
                 <h3 className="text-xl font-black uppercase tracking-tight">
-                  Cadeaukaart Klaar voor Gebruik!
+                  Toegevoegd aan winkelmand!
                 </h3>
                 <p className="text-xs font-semibold text-slate-900 mt-0.5">
                   Waarde: <strong className="text-lg">{euro(createdCard.amount)}</strong>
                 </p>
-                <p className="text-[11px] font-bold text-emerald-950 mt-1">
-                  ✓ {createdCard.paymentLabel}
+                <p className="text-[11px] font-bold text-amber-950 mt-1">
+                  ⏳ {createdCard.paymentLabel}
                 </p>
               </div>
 
-              <div className="p-3.5 bg-slate-950 text-white rounded-2xl border-2 border-slate-900 font-mono text-center space-y-2">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Jouw Cadeaukaart Code &amp; Barcode</span>
+              <div className="p-3.5 bg-slate-950 text-white rounded-2xl border-2 border-slate-900 font-mono text-center space-y-1.5">
+                <span className="text-[10px] text-slate-400 uppercase font-bold block">Gereserveerde Cadeaukaart Code</span>
                 <span className="text-xl font-black text-amber-300 tracking-wider block">
                   {createdCard.code}
                 </span>
-                <div className="rounded-xl overflow-hidden bg-white p-1.5">
-                  <BarcodeGraphic code={createdCard.code} compact showText={false} />
-                </div>
+                <p className="text-[10px] text-slate-400">
+                  Wordt pas geldig zodra je bestelling is afgerekend.
+                </p>
               </div>
 
               <p className="text-xs text-slate-900 italic">
@@ -527,35 +428,18 @@ export const GiftCardModal: React.FC<GiftCardModalProps> = ({ isOpen, onClose, i
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  printGiftCardReceipt({
-                    code: createdCard.code,
-                    current_balance: createdCard.amount,
-                    initial_balance: createdCard.amount,
-                    recipient_name: createdCard.recipient,
-                    sender_name: createdCard.sender,
-                    message: createdCard.message,
-                  })
-                }
-                className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition shadow-lg shadow-cyan-500/20"
+                onClick={onClose}
+                className="flex-1 min-w-[160px] py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition shadow-lg shadow-emerald-500/20"
               >
-                <Printer className="w-4 h-4" />
-                <span>Print Cadeaubon</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCopy(createdCard.code)}
-                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 border border-slate-700 transition"
-              >
-                {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? 'Gekopieerd!' : 'Kopieer'}</span>
+                <Check className="w-4 h-4" />
+                <span>Verder naar kassa</span>
               </button>
               <button
                 type="button"
                 onClick={() => { setCreatedCard(null); setRecipientName(''); }}
                 className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs transition"
               >
-                Nog een bestellen
+                Nog een toevoegen
               </button>
             </div>
           </div>
