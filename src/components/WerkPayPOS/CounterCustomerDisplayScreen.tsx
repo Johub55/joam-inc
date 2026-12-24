@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
 import { resolveOrderTrackingUrl } from '../../services/receiptPrinter';
+import { getNewsConfig, DEFAULT_TV_DEALS, type TvDealItem } from '../../services/newsService';
 import { QrCodeGraphic } from './QrCodeGraphic';
 import {
   ShoppingBag,
@@ -15,7 +16,9 @@ import {
   QrCode,
   Copy,
   Tag,
-  Clock
+  Clock,
+  Star,
+  Sparkles
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import type { CartItem } from '../../types';
@@ -79,8 +82,106 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
   const [remoteSnapshot, setRemoteSnapshot] = useState<DisplaySnapshot | null>(null);
   const [thankYouOrder, setThankYouOrder] = useState<{ no: number; total: number; ts: number } | null>(null);
 
+  // Touchscreen detection: 1–5 star rating only renders on real touch devices
+  const [isTouchscreen, setIsTouchscreen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return (
+        navigator.maxTouchPoints > 0 ||
+        Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        'ontouchstart' in window
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [selectedRating, setSelectedRating] = useState<number>(0);
+
+  // Idle welcome promo carousel (reuses live TV Beheer deals + loyalty promo slide)
+  const [newsDeals, setNewsDeals] = useState<TvDealItem[]>(() => {
+    const cfg = getNewsConfig();
+    const list = cfg.personalization?.dealsList;
+    return Array.isArray(list) && list.length > 0 ? list : DEFAULT_TV_DEALS;
+  });
+  const [rotateSeconds, setRotateSeconds] = useState<number>(() => {
+    const cfg = getNewsConfig();
+    const secs = Number(cfg.personalization?.dealsRotateSeconds || 6);
+    return secs >= 3 && secs <= 30 ? secs : 6;
+  });
+  const [slideIndex, setSlideIndex] = useState<number>(0);
+
   const brandName = customBranding?.storeName || brandConfig.name;
   const brandEmoji = customBranding?.logoEmoji || brandConfig.logoEmoji;
+
+  // Keep touchscreen flag reactive (e.g. detachable keyboard/tablet mode)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(pointer: coarse)');
+    const syncTouch = () => {
+      setIsTouchscreen(
+        navigator.maxTouchPoints > 0 || mq.matches || 'ontouchstart' in window
+      );
+    };
+    mq.addEventListener?.('change', syncTouch);
+    return () => mq.removeEventListener?.('change', syncTouch);
+  }, []);
+
+  // Sync promo carousel deals live from TV Beheer
+  useEffect(() => {
+    const refreshDeals = () => {
+      const cfg = getNewsConfig();
+      const list = cfg.personalization?.dealsList;
+      setNewsDeals(Array.isArray(list) && list.length > 0 ? list : DEFAULT_TV_DEALS);
+      const secs = Number(cfg.personalization?.dealsRotateSeconds || 6);
+      setRotateSeconds(secs >= 3 && secs <= 30 ? secs : 6);
+    };
+    window.addEventListener('wd_news_config_updated', refreshDeals);
+    window.addEventListener('storage', refreshDeals);
+    return () => {
+      window.removeEventListener('wd_news_config_updated', refreshDeals);
+      window.removeEventListener('storage', refreshDeals);
+    };
+  }, []);
+
+  const carouselSlides = useMemo(() => {
+    const activeDeals = newsDeals.filter(d => d && d.active !== false).map(d => ({
+      id: d.id,
+      emoji: d.emoji || '🔥',
+      badge: d.badge || 'ACTIE',
+      title: d.title,
+      price: d.price,
+      oldPrice: d.oldPrice,
+      accent: d.accent || 'amber',
+      subtitle: ''
+    }));
+    activeDeals.push({
+      id: 'promo_loyalty_coins',
+      emoji: '🪙',
+      badge: 'SPAARPUNTEN',
+      title: `Spaar automatisch bij elke bestelling bij ${brandName}`,
+      price: 'GRATIS',
+      oldPrice: '',
+      accent: 'cyan' as const,
+      subtitle: 'Koppel je account of NFC-pas bij het afrekenen en wissel in voor korting.'
+    });
+    return activeDeals;
+  }, [newsDeals, brandName]);
+
+  // Auto-advance carousel slides on idle welcome screen
+  useEffect(() => {
+    if (carouselSlides.length <= 1) return;
+    const t = window.setInterval(() => {
+      setSlideIndex(prev => (prev + 1) % carouselSlides.length);
+    }, rotateSeconds * 1000);
+    return () => window.clearInterval(t);
+  }, [carouselSlides.length, rotateSeconds]);
+
+  const currentSlide = carouselSlides[slideIndex % Math.max(1, carouselSlides.length)];
+
+  // Reset selected star rating when a new order completes
+  useEffect(() => {
+    setSelectedRating(0);
+  }, [thankYouOrder?.no, thankYouOrder?.ts]);
 
   // Live clock for idle welcome screen
   useEffect(() => {
@@ -163,17 +264,45 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     };
   }, [linkedTerminalId]);
 
-  // Auto-dismiss thank-you screen after 8 seconds
+  // Auto-dismiss thank-you screen (10s on touchscreen so customer can rate, 8s otherwise)
   useEffect(() => {
     if (!thankYouOrder) return;
-    const remaining = Math.max(0, 8000 - (Date.now() - thankYouOrder.ts));
+    const duration = isTouchscreen ? 10000 : 8000;
+    const remaining = Math.max(0, duration - (Date.now() - thankYouOrder.ts));
     if (remaining <= 0) {
       setThankYouOrder(null);
       return;
     }
     const t = window.setTimeout(() => setThankYouOrder(null), remaining);
     return () => window.clearTimeout(t);
-  }, [thankYouOrder]);
+  }, [thankYouOrder, isTouchscreen]);
+
+  const handleSubmitRating = (stars: number) => {
+    if (!thankYouOrder || selectedRating > 0) return;
+    setSelectedRating(stars);
+    const entry = {
+      orderNo: thankYouOrder.no,
+      stars,
+      terminalId: linkedTerminalId,
+      ts: Date.now()
+    };
+    try {
+      const raw = localStorage.getItem('wd_customer_ratings');
+      const prev = raw ? JSON.parse(raw) : [];
+      const next = [entry, ...(Array.isArray(prev) ? prev : [])].slice(0, 200);
+      localStorage.setItem('wd_customer_ratings', JSON.stringify(next));
+      if ('BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('wd_customer_display_sync');
+        ch.postMessage({ type: 'CUSTOMER_RATING', rating: entry });
+        ch.close();
+      }
+    } catch {}
+    showToast(`Bedankt voor je ${stars}-sterren beoordeling!`, 'success');
+    // Close thank-you screen smoothly ~2.5s after rating so it's ready for the next customer
+    window.setTimeout(() => {
+      setThankYouOrder(curr => (curr?.no === thankYouOrder.no && curr?.ts === thankYouOrder.ts ? null : curr));
+    }, 2500);
+  };
 
   const isPairedToSelf =
     linkedTerminalId === deviceId ||
@@ -545,7 +674,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Thank You Screen after Checkout (8 seconds with OrderRadar QR) */}
+        {/* Thank You Screen after Checkout (with OrderRadar QR + touchscreen-only 1-5 star rating) */}
         {thankYouOrder ? (
           <div className="max-w-3xl mx-auto w-full bg-slate-900 border-2 border-emerald-500/50 rounded-3xl p-8 sm:p-12 shadow-2xl text-center space-y-6">
             <div className="w-20 h-20 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center mx-auto text-emerald-400">
@@ -563,9 +692,45 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
               </p>
             </div>
 
+            {isTouchscreen && (
+              <div className="max-w-md mx-auto p-5 rounded-3xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="text-sm font-black text-white">
+                  {selectedRating > 0
+                    ? 'Bedankt voor je beoordeling!'
+                    : 'Hoe vond je je bezoek?'}
+                </div>
+                <div className="flex items-center justify-center gap-2">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const active = star <= selectedRating;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        disabled={selectedRating > 0}
+                        onClick={() => handleSubmitRating(star)}
+                        aria-label={`${star} ster${star > 1 ? 'ren' : ''}`}
+                        className={`p-2 rounded-2xl border transition active:scale-95 ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-400 scale-105'
+                            : 'bg-slate-900 border-slate-700 text-slate-500 hover:text-amber-300 hover:border-amber-400/60'
+                        }`}
+                      >
+                        <Star className={`w-8 h-8 sm:w-9 sm:h-9 ${active ? 'fill-amber-400' : ''}`} />
+                      </button>
+                    );
+                  })}
+                </div>
+                {selectedRating > 0 && (
+                  <p className="text-xs font-bold text-emerald-400">
+                    Je gaf ons {selectedRating} van 5 sterren. Tot snel!
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="inline-flex flex-col items-center gap-3 p-5 rounded-3xl bg-slate-950 border border-slate-800">
               <div className="p-2.5 bg-white rounded-2xl">
-                <QrCodeGraphic data={resolveOrderTrackingUrl(thankYouOrder.no)} size={148} align="center" />
+                <QrCodeGraphic data={resolveOrderTrackingUrl(thankYouOrder.no)} size={140} align="center" />
               </div>
               <span className="text-xs font-bold text-slate-300">
                 Scan om je bestelling live te volgen
@@ -573,30 +738,105 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
             </div>
           </div>
         ) : displayCart.length === 0 ? (
-          /* Idle Welcome & Clock Screen */
-          <div className="max-w-4xl mx-auto w-full bg-slate-900 border border-slate-800 rounded-3xl p-10 sm:p-16 shadow-2xl text-center space-y-6">
-            <div className="w-24 h-24 rounded-3xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center mx-auto text-5xl shadow-inner">
-              {brandEmoji}
-            </div>
-            <div className="space-y-2">
-              <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
-                Welkom bij {brandName}
-              </h2>
-              <p className="text-sm sm:text-base text-slate-400">
-                Je artikelen en het totaalbedrag verschijnen hier live zodra ze worden aangeslagen.
-              </p>
-            </div>
-            <div className="pt-4 inline-flex flex-col items-center gap-1 px-8 py-4 rounded-2xl bg-slate-950 border border-slate-800">
-              <div className="flex items-center gap-2 text-3xl sm:text-5xl font-black font-mono text-cyan-300 tabular-nums">
-                <Clock className="w-7 h-7 sm:w-9 sm:h-9 text-cyan-400/80" />
-                <span>
-                  {now.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}
+          /* Idle Welcome Screen with Live Clock + Auto-Rotating Deals & Loyalty Carousel */
+          <div className="max-w-4xl mx-auto w-full space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 sm:p-12 shadow-2xl text-center space-y-5">
+              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center mx-auto text-4xl sm:text-5xl shadow-inner">
+                {brandEmoji}
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
+                  Welkom bij {brandName}
+                </h2>
+                <p className="text-sm sm:text-base text-slate-400">
+                  Je artikelen en het totaalbedrag verschijnen hier live zodra ze worden aangeslagen.
+                </p>
+              </div>
+              <div className="pt-2 inline-flex flex-col items-center gap-1 px-8 py-4 rounded-2xl bg-slate-950 border border-slate-800">
+                <div className="flex items-center gap-2 text-3xl sm:text-5xl font-black font-mono text-cyan-300 tabular-nums">
+                  <Clock className="w-7 h-7 sm:w-9 sm:h-9 text-cyan-400/80" />
+                  <span>
+                    {now.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
+                <span className="text-xs sm:text-sm font-bold text-slate-400 capitalize">
+                  {now.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' })}
                 </span>
               </div>
-              <span className="text-xs sm:text-sm font-bold text-slate-400 capitalize">
-                {now.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' })}
-              </span>
             </div>
+
+            {currentSlide && (() => {
+              const accentMap: Record<string, string> = {
+                amber: 'border-amber-500/50 bg-gradient-to-r from-amber-500/15 via-slate-900 to-slate-900 text-amber-300',
+                rose: 'border-rose-500/50 bg-gradient-to-r from-rose-500/15 via-slate-900 to-slate-900 text-rose-300',
+                emerald: 'border-emerald-500/50 bg-gradient-to-r from-emerald-500/15 via-slate-900 to-slate-900 text-emerald-300',
+                cyan: 'border-cyan-500/50 bg-gradient-to-r from-cyan-500/15 via-slate-900 to-slate-900 text-cyan-300',
+                purple: 'border-purple-500/50 bg-gradient-to-r from-purple-500/15 via-slate-900 to-slate-900 text-purple-300'
+              };
+              const badgeMap: Record<string, string> = {
+                amber: 'bg-amber-500 text-slate-950',
+                rose: 'bg-rose-500 text-white',
+                emerald: 'bg-emerald-500 text-slate-950',
+                cyan: 'bg-cyan-500 text-slate-950',
+                purple: 'bg-purple-500 text-white'
+              };
+              const cardCls = accentMap[currentSlide.accent] || accentMap.amber;
+              const badgeCls = badgeMap[currentSlide.accent] || badgeMap.amber;
+              return (
+                <div className={`rounded-3xl border-2 p-6 sm:p-8 shadow-2xl transition-all duration-500 ${cardCls}`}>
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-5">
+                    <div className="flex items-center gap-5 min-w-0 text-center sm:text-left">
+                      <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-slate-950/70 border border-white/10 flex items-center justify-center text-4xl sm:text-5xl shrink-0">
+                        {currentSlide.emoji}
+                      </div>
+                      <div className="space-y-1.5 min-w-0">
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${badgeCls}`}>
+                          <Sparkles className="w-3 h-3" />
+                          <span>{currentSlide.badge}</span>
+                        </span>
+                        <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
+                          {currentSlide.title}
+                        </h3>
+                        {currentSlide.subtitle && (
+                          <p className="text-xs sm:text-sm text-slate-300 font-medium">
+                            {currentSlide.subtitle}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-center sm:text-right shrink-0">
+                      {currentSlide.oldPrice && (
+                        <div className="text-sm font-bold text-slate-400 line-through tabular-nums">
+                          {currentSlide.oldPrice}
+                        </div>
+                      )}
+                      <div className="text-3xl sm:text-4xl font-black tabular-nums">
+                        {currentSlide.price}
+                      </div>
+                    </div>
+                  </div>
+
+                  {carouselSlides.length > 1 && (
+                    <div className="flex items-center justify-center gap-2 mt-5 pt-4 border-t border-white/10">
+                      {carouselSlides.map((s, idx) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setSlideIndex(idx)}
+                          aria-label={`Toon aanbieding ${idx + 1}`}
+                          className={`h-2 rounded-full transition-all ${
+                            idx === slideIndex % carouselSlides.length
+                              ? 'w-7 bg-white'
+                              : 'w-2 bg-white/30 hover:bg-white/50'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         ) : (
           /* Live Cart Overview */
