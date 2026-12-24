@@ -204,6 +204,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
+  const [micActive, setMicActive] = useState<boolean>(false);
 
   // Channel Password Unlock State
   const [unlockedPasswords, setUnlockedPasswords] = useState<Record<string, string>>(() => {
@@ -268,6 +269,10 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const rxLowPassStateRef = useRef<Map<string, number>>(new Map());
   const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastMediaToggleRef = useRef<number>(0);
+  const micReleaseTimerRef = useRef<number | null>(null);
+  const micAcquiringRef = useRef<boolean>(false);
+  const connectedRef = useRef<boolean>(false);
+  connectedRef.current = connected;
 
   const isTransmitting = connected && (pttHeld || handsfreeOpenMic);
   const isTransmittingRef = useRef<boolean>(false);
@@ -481,6 +486,253 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     }
   }, []);
 
+  const releaseIdleMic = useCallback(() => {
+    if (micReleaseTimerRef.current !== null) {
+      window.clearTimeout(micReleaseTimerRef.current);
+      micReleaseTimerRef.current = null;
+    }
+    if (analyserRafRef.current) {
+      cancelAnimationFrame(analyserRafRef.current);
+      analyserRafRef.current = null;
+    }
+    if (txProcessorRef.current) {
+      try { txProcessorRef.current.disconnect(); } catch {}
+      txProcessorRef.current.onaudioprocess = null;
+      txProcessorRef.current = null;
+    }
+    txSamplesRef.current = [];
+    if (audioAnalyserCtxRef.current) {
+      audioAnalyserCtxRef.current.close().catch(() => {});
+      audioAnalyserCtxRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach(t => {
+        try { t.stop(); } catch {}
+      });
+      localStreamRef.current = null;
+    }
+    pcsRef.current.forEach(pc => {
+      try {
+        pc.getSenders().forEach(sender => {
+          if (sender.track && sender.track.kind === 'audio') {
+            sender.replaceTrack(null).catch(() => {});
+          }
+        });
+      } catch {}
+    });
+    setMicLevel(0);
+    setMicActive(false);
+  }, []);
+
+  const attachLocalStreamToPipeline = useCallback((stream: MediaStream) => {
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) {
+      audioTrack.enabled = true;
+      pcsRef.current.forEach(pc => {
+        try {
+          const audioSender = pc.getSenders().find(s => !s.track || s.track.kind === 'audio');
+          if (audioSender) {
+            audioSender.replaceTrack(audioTrack).catch(() => {});
+          } else {
+            pc.addTrack(audioTrack, stream);
+          }
+        } catch {}
+      });
+    }
+
+    // Tear down any previous analyser/encoder before creating fresh ones
+    if (analyserRafRef.current) {
+      cancelAnimationFrame(analyserRafRef.current);
+      analyserRafRef.current = null;
+    }
+    if (txProcessorRef.current) {
+      try { txProcessorRef.current.disconnect(); } catch {}
+      txProcessorRef.current.onaudioprocess = null;
+      txProcessorRef.current = null;
+    }
+    if (audioAnalyserCtxRef.current) {
+      audioAnalyserCtxRef.current.close().catch(() => {});
+      audioAnalyserCtxRef.current = null;
+    }
+
+    // Setup live mic VU analyser + 12kHz G.711 mu-law voice chunk capture relay fallback
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        audioAnalyserCtxRef.current = ctx;
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 64;
+        src.connect(analyser);
+
+        // Low-latency clean voice encoder (12kHz anti-aliased boxcar downsampling + DC block, 65ms chunks)
+        const processor = ctx.createScriptProcessor(1024, 1, 1);
+        const muteGain = ctx.createGain();
+        muteGain.gain.value = 0;
+        src.connect(processor);
+        processor.connect(muteGain);
+        muteGain.connect(ctx.destination);
+        txProcessorRef.current = processor;
+        txSamplesRef.current = [];
+        txDcPrevInRef.current = 0;
+        txDcPrevOutRef.current = 0;
+
+        const TARGET_SR = 12000;
+        const CHUNK_SAMPLES = 780; // 65ms @ 12kHz (~1040 chars base64)
+        const ratio = Math.max(1, ctx.sampleRate / TARGET_SR);
+
+        processor.onaudioprocess = (ev) => {
+          if (!isTransmittingRef.current) {
+            txSamplesRef.current = [];
+            return;
+          }
+          const input = ev.inputBuffer.getChannelData(0);
+          const buf = txSamplesRef.current;
+
+          // Anti-aliasing boxcar average downsampler + DC-blocking high-pass filter
+          let prevIn = txDcPrevInRef.current;
+          let prevOut = txDcPrevOutRef.current;
+          const outCount = Math.floor(input.length / ratio);
+          for (let k = 0; k < outCount; k++) {
+            const start = Math.floor(k * ratio);
+            const end = Math.min(input.length, Math.max(start + 1, Math.floor((k + 1) * ratio)));
+            let sum = 0;
+            for (let idx = start; idx < end; idx++) {
+              sum += input[idx];
+            }
+            const avg = sum / (end - start);
+            const hp = avg - prevIn + 0.992 * prevOut;
+            prevIn = avg;
+            prevOut = hp;
+            buf.push(Math.tanh(hp * 1.15));
+          }
+          txDcPrevInRef.current = prevIn;
+          txDcPrevOutRef.current = prevOut;
+
+          if (buf.length >= CHUNK_SAMPLES) {
+            if (buf.length > CHUNK_SAMPLES * 2) {
+              buf.splice(0, buf.length - CHUNK_SAMPLES);
+            }
+            const chunk = buf.splice(0, CHUNK_SAMPLES);
+            let sumSq = 0;
+            for (let j = 0; j < chunk.length; j++) {
+              sumSq += chunk[j] * chunk[j];
+            }
+            const rms = Math.sqrt(sumSq / chunk.length);
+            if (rms > 0.0035) {
+              const activeChan = channelRef.current;
+              const peersOnChannel = (Object.values(peersRef.current) as PortoPeer[]).filter(
+                p => p.channel === activeChan
+              );
+              const anyPeerNeedsRelay = peersOnChannel.some(p => {
+                const pc = pcsRef.current.get(p.id);
+                return !pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed');
+              });
+              const mulaw = new Uint8Array(chunk.length);
+              for (let k = 0; k < chunk.length; k++) {
+                mulaw[k] = linearToMulawSample(chunk[k]);
+              }
+              const seq = ++txSeqRef.current;
+              const payloadText = `${seq}|${uint8ToBase64(mulaw)}`;
+              if (anyPeerNeedsRelay) {
+                sendPortoSignalRef.current({
+                  type: 'PORTO_AUDIO',
+                  targetId: activeChan,
+                  text: payloadText
+                }).catch(() => {});
+              } else {
+                try {
+                  broadcastChanRef.current?.postMessage({
+                    type: 'PORTO_AUDIO',
+                    fromId: myPeerId,
+                    targetId: activeChan,
+                    text: payloadText,
+                    ts: Date.now()
+                  });
+                } catch {}
+              }
+            }
+          }
+        };
+
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          if (!audioAnalyserCtxRef.current || !localStreamRef.current) {
+            analyserRafRef.current = null;
+            setMicLevel(0);
+            return;
+          }
+          analyser.getByteFrequencyData(data);
+          const avg = data.reduce((a, b) => a + b, 0) / data.length;
+          setMicLevel(Math.min(100, Math.round((avg / 140) * 100)));
+          analyserRafRef.current = requestAnimationFrame(tick);
+        };
+        analyserRafRef.current = requestAnimationFrame(tick);
+      }
+    } catch {}
+  }, [myPeerId]);
+
+  const acquireLiveMic = useCallback(async (micIdOverride?: string, forceKeep = false): Promise<MediaStream | null> => {
+    if (micReleaseTimerRef.current !== null) {
+      window.clearTimeout(micReleaseTimerRef.current);
+      micReleaseTimerRef.current = null;
+    }
+    const existing = localStreamRef.current;
+    const hasLiveTrack = Boolean(existing && existing.getAudioTracks().some(t => t.readyState === 'live'));
+    if (existing && hasLiveTrack) {
+      existing.getAudioTracks().forEach(t => {
+        t.enabled = true;
+      });
+      if (audioAnalyserCtxRef.current && audioAnalyserCtxRef.current.state === 'suspended') {
+        audioAnalyserCtxRef.current.resume().catch(() => {});
+      }
+      setMicActive(true);
+      return existing;
+    }
+    if (micAcquiringRef.current) return null;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null;
+
+    micAcquiringRef.current = true;
+    const micIdToUse = micIdOverride !== undefined ? micIdOverride : selectedMicId;
+    try {
+      const audioConstraint: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(micIdToUse ? { deviceId: { exact: micIdToUse } } : {})
+      };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (!forceKeep && !connectedRef.current) {
+        stream.getTracks().forEach(t => t.stop());
+        return null;
+      }
+      if (!forceKeep && !isTransmittingRef.current) {
+        // User already released PTT before mic finished waking up
+        stream.getTracks().forEach(t => t.stop());
+        return null;
+      }
+      localStreamRef.current = stream;
+      attachLocalStreamToPipeline(stream);
+      setMicActive(true);
+      setErrorMsg('');
+      return stream;
+    } catch (err: any) {
+      setErrorMsg(
+        err?.name === 'NotAllowedError'
+          ? 'Geef browsertoestemming voor je microfoon om live te praten via de porto.'
+          : err?.message || 'Kon microfoon niet openen.'
+      );
+      setMicActive(false);
+      return null;
+    } finally {
+      micAcquiringRef.current = false;
+    }
+  }, [selectedMicId, attachLocalStreamToPipeline]);
+
   const stopPorto = useCallback(
     (notifyPeers = true) => {
       if (notifyPeers && connected) {
@@ -488,16 +740,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       }
       fsDeleteDoc('phone_signals', `porto_peer_${myPeerId}`).catch(() => {});
       fsDeleteDoc('phone_signals', `porto_tx_${myPeerId}`).catch(() => {});
-      if (analyserRafRef.current) {
-        cancelAnimationFrame(analyserRafRef.current);
-        analyserRafRef.current = null;
-      }
-      if (txProcessorRef.current) {
-        try { txProcessorRef.current.disconnect(); } catch {}
-        txProcessorRef.current.onaudioprocess = null;
-        txProcessorRef.current = null;
-      }
-      txSamplesRef.current = [];
+      releaseIdleMic();
       rxNextPlayTimeMapRef.current.clear();
       rxLowPassStateRef.current.clear();
       if (rxIdleSuspendTimerRef.current !== null) {
@@ -506,10 +749,6 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       }
       if (rxAudioCtxRef.current && rxAudioCtxRef.current.state === 'running') {
         rxAudioCtxRef.current.suspend().catch(() => {});
-      }
-      if (audioAnalyserCtxRef.current) {
-        audioAnalyserCtxRef.current.close().catch(() => {});
-        audioAnalyserCtxRef.current = null;
       }
       if (keepAliveAudioRef.current) {
         try { keepAliveAudioRef.current.pause(); } catch {}
@@ -527,17 +766,13 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       });
       audioElsRef.current.clear();
       setRemoteStreamIds([]);
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach(t => t.stop());
-        localStreamRef.current = null;
-      }
-      setMicLevel(0);
       setPttHeld(false);
       setHandsfreeOpenMic(false);
       setAudioBlocked(false);
+      connectedRef.current = false;
       setConnected(false);
     },
-    [connected, sendPortoSignal, channel, myPeerId]
+    [connected, sendPortoSignal, channel, myPeerId, releaseIdleMic]
   );
 
   const startPorto = async (overrideMicId?: string, autoStartHandsfree = false) => {
@@ -558,140 +793,34 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         autoGainControl: true,
         ...(micIdToUse ? { deviceId: { exact: micIdToUse } } : {})
       };
+      // Verify mic permission once on connect and enumerate devices
       const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
-      stream.getAudioTracks().forEach(t => {
-        t.enabled = autoStartHandsfree;
-      });
-      localStreamRef.current = stream;
-
-      // Setup live mic VU analyser + 12kHz G.711 mu-law voice chunk capture relay fallback
-      // Keep context suspended while idle so OS / Bluetooth multipoint earphones are not held open
-      try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          if (autoStartHandsfree && ctx.state === 'suspended') {
-            ctx.resume().catch(() => {});
-          } else if (!autoStartHandsfree && ctx.state === 'running') {
-            ctx.suspend().catch(() => {});
-          }
-          audioAnalyserCtxRef.current = ctx;
-          const src = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 64;
-          src.connect(analyser);
-
-          // Low-latency clean voice encoder (12kHz anti-aliased boxcar downsampling + DC block, 65ms chunks)
-          const processor = ctx.createScriptProcessor(1024, 1, 1);
-          const muteGain = ctx.createGain();
-          muteGain.gain.value = 0;
-          src.connect(processor);
-          processor.connect(muteGain);
-          muteGain.connect(ctx.destination);
-          txProcessorRef.current = processor;
-          txSamplesRef.current = [];
-          txDcPrevInRef.current = 0;
-          txDcPrevOutRef.current = 0;
-
-          const TARGET_SR = 12000;
-          const CHUNK_SAMPLES = 780; // 65ms @ 12kHz (~1040 chars base64)
-          const ratio = Math.max(1, ctx.sampleRate / TARGET_SR);
-
-          processor.onaudioprocess = (ev) => {
-            if (!isTransmittingRef.current) {
-              txSamplesRef.current = [];
-              return;
-            }
-            const input = ev.inputBuffer.getChannelData(0);
-            const buf = txSamplesRef.current;
-
-            // Anti-aliasing boxcar average downsampler + DC-blocking high-pass filter
-            let prevIn = txDcPrevInRef.current;
-            let prevOut = txDcPrevOutRef.current;
-            const outCount = Math.floor(input.length / ratio);
-            for (let k = 0; k < outCount; k++) {
-              const start = Math.floor(k * ratio);
-              const end = Math.min(input.length, Math.max(start + 1, Math.floor((k + 1) * ratio)));
-              let sum = 0;
-              for (let idx = start; idx < end; idx++) {
-                sum += input[idx];
-              }
-              const avg = sum / (end - start);
-              // 1st-order DC block (~20Hz @ 12kHz) eliminates mic thump/boink
-              const hp = avg - prevIn + 0.992 * prevOut;
-              prevIn = avg;
-              prevOut = hp;
-              // Gentle soft limiter prevents harsh digital clipping
-              buf.push(Math.tanh(hp * 1.15));
-            }
-            txDcPrevInRef.current = prevIn;
-            txDcPrevOutRef.current = prevOut;
-
-            if (buf.length >= CHUNK_SAMPLES) {
-              // Keep buffer tight so latency never snowballs
-              if (buf.length > CHUNK_SAMPLES * 2) {
-                buf.splice(0, buf.length - CHUNK_SAMPLES);
-              }
-              const chunk = buf.splice(0, CHUNK_SAMPLES);
-              let sumSq = 0;
-              for (let j = 0; j < chunk.length; j++) {
-                sumSq += chunk[j] * chunk[j];
-              }
-              const rms = Math.sqrt(sumSq / chunk.length);
-              if (rms > 0.0035) {
-                const activeChan = channelRef.current;
-                const peersOnChannel = (Object.values(peersRef.current) as PortoPeer[]).filter(
-                  p => p.channel === activeChan
-                );
-                const anyPeerNeedsRelay = peersOnChannel.some(p => {
-                  const pc = pcsRef.current.get(p.id);
-                  return !pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed');
-                });
-                const mulaw = new Uint8Array(chunk.length);
-                for (let k = 0; k < chunk.length; k++) {
-                  mulaw[k] = linearToMulawSample(chunk[k]);
-                }
-                const seq = ++txSeqRef.current;
-                const payloadText = `${seq}|${uint8ToBase64(mulaw)}`;
-                if (anyPeerNeedsRelay) {
-                  sendPortoSignalRef.current({
-                    type: 'PORTO_AUDIO',
-                    targetId: activeChan,
-                    text: payloadText
-                  }).catch(() => {});
-                } else {
-                  try {
-                    broadcastChanRef.current?.postMessage({
-                      type: 'PORTO_AUDIO',
-                      fromId: myPeerId,
-                      targetId: activeChan,
-                      text: payloadText,
-                      ts: Date.now()
-                    });
-                  } catch {}
-                }
-              }
-            }
-          };
-
-          const data = new Uint8Array(analyser.frequencyBinCount);
-          const tick = () => {
-            analyser.getByteFrequencyData(data);
-            const avg = data.reduce((a, b) => a + b, 0) / data.length;
-            setMicLevel(Math.min(100, Math.round((avg / 140) * 100)));
-            analyserRafRef.current = requestAnimationFrame(tick);
-          };
-          analyserRafRef.current = requestAnimationFrame(tick);
-        }
-      } catch {}
-
       await refreshAudioDevices();
+
+      connectedRef.current = true;
       setConnected(true);
+
       if (autoStartHandsfree) {
+        localStreamRef.current = stream;
+        attachLocalStreamToPipeline(stream);
+        setMicActive(true);
         setHandsfreeOpenMic(true);
+      } else {
+        // Release microphone immediately so OS mic indicator and Bluetooth HFP stay asleep until PTT is pressed
+        stream.getTracks().forEach(t => {
+          try { t.stop(); } catch {}
+        });
+        setMicActive(false);
+        setMicLevel(0);
       }
+
       if (rogerBeepEnabled) playPortoTone('tx_start');
-      showToast('Medewerker Porto verbonden voor live spraak!', 'success');
+      showToast(
+        autoStartHandsfree
+          ? 'Medewerker Porto verbonden (handsfree microfoon actief)!'
+          : 'Medewerker Porto verbonden — microfoon slaapt tot je spreekt!',
+        'success'
+      );
     } catch (err: any) {
       setErrorMsg(
         err?.name === 'NotAllowedError'
@@ -701,16 +830,16 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     }
   };
 
-  // Switch selected mic live when already connected
+  // Switch selected mic cleanly (if currently transmitting, reopen immediately with new mic)
   const handleSelectMic = async (micId: string) => {
     setSelectedMicId(micId);
     try {
       localStorage.setItem('wd_porto_mic_id', micId);
     } catch {}
-    if (connected) {
-      stopPorto(false);
+    if (connected && isTransmittingRef.current) {
+      releaseIdleMic();
       setTimeout(() => {
-        startPorto(micId);
+        acquireLiveMic(micId, handsfreeOpenMic);
       }, 120);
     }
   };
@@ -1292,18 +1421,43 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
     };
   }, [isStaff, connected, isTransmitting, peers, channel, currentChanMeta.label, handleHeadsetPlayPauseToggle]);
 
-  // Resume/suspend mic TX AudioContext strictly with transmitting state so idle tabs never hold audio output
+  // Open mic tracks strictly on demand while transmitting and release them after a short idle cooldown
   useEffect(() => {
-    const ctx = audioAnalyserCtxRef.current;
-    if (!ctx || ctx.state === 'closed') return;
-    if (isTransmitting) {
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+    if (!connected) {
+      if (micReleaseTimerRef.current !== null) {
+        window.clearTimeout(micReleaseTimerRef.current);
+        micReleaseTimerRef.current = null;
       }
-    } else if (ctx.state === 'running') {
-      ctx.suspend().catch(() => {});
+      return;
     }
-  }, [isTransmitting]);
+
+    if (isTransmitting) {
+      if (micReleaseTimerRef.current !== null) {
+        window.clearTimeout(micReleaseTimerRef.current);
+        micReleaseTimerRef.current = null;
+      }
+      acquireLiveMic();
+      return;
+    }
+
+    // Brief cooldown (1.2s) avoids thrashing on quick taps while releasing mic & Bluetooth HFP when idle
+    if (micReleaseTimerRef.current !== null) {
+      window.clearTimeout(micReleaseTimerRef.current);
+    }
+    micReleaseTimerRef.current = window.setTimeout(() => {
+      micReleaseTimerRef.current = null;
+      if (!isTransmittingRef.current) {
+        releaseIdleMic();
+      }
+    }, 1200);
+
+    return () => {
+      if (micReleaseTimerRef.current !== null) {
+        window.clearTimeout(micReleaseTimerRef.current);
+        micReleaseTimerRef.current = null;
+      }
+    };
+  }, [connected, isTransmitting, acquireLiveMic, releaseIdleMic]);
 
   // Global Spacebar Push-To-Talk shortcut while connected (ignored when typing in inputs/textareas/selects)
   useEffect(() => {
@@ -1486,16 +1640,25 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                 <Radio className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+                <h3 className="text-sm font-black text-white flex items-center gap-1.5 flex-wrap">
                   <span>Medewerker Porto</span>
                   {connected && (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-black uppercase">
-                      Live Stem
+                    <span className={`px-1.5 py-0.5 rounded border text-[9px] font-black uppercase flex items-center gap-1 ${
+                      micActive && isTransmitting
+                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 animate-pulse'
+                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                    }`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${micActive && isTransmitting ? 'bg-rose-400' : 'bg-slate-400'}`} />
+                      {micActive && isTransmitting ? 'Mic live' : 'Mic slaapt'}
                     </span>
                   )}
                 </h3>
                 <p className="text-[10px] text-slate-400">
-                  Directe spraak, kanalen &amp; noodmeldingen
+                  {connected
+                    ? micActive && isTransmitting
+                      ? 'Microfoon actief tijdens spreken'
+                      : 'Mic slaapt (opent bij praten)'
+                    : 'Directe spraak, kanalen & noodmeldingen'}
                 </p>
               </div>
             </div>
@@ -1927,14 +2090,23 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                   </span>
                 </button>
 
-                {/* Live VU Bar */}
-                <div className="space-y-1">
+                {/* Live VU Bar & On-demand Mic Status */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-bold">
+                    <span className={micActive && isTransmitting ? 'text-rose-300 flex items-center gap-1' : 'text-slate-400 flex items-center gap-1'}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${micActive && isTransmitting ? 'bg-rose-400 animate-pulse' : 'bg-emerald-500/70'}`} />
+                      {micActive && isTransmitting ? 'Mic live' : 'Mic slaapt (opent bij praten)'}
+                    </span>
+                    <span className="text-slate-500 font-mono tabular-nums">
+                      {micActive && isTransmitting ? `${micLevel}%` : '0%'}
+                    </span>
+                  </div>
                   <div className="h-2 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
                     <div
                       className={`h-full transition-all duration-75 ${
                         isTransmitting ? 'bg-gradient-to-r from-emerald-400 to-rose-500' : 'bg-slate-700'
                       }`}
-                      style={{ width: `${isTransmitting ? Math.max(8, micLevel) : 0}%` }}
+                      style={{ width: `${micActive && isTransmitting ? Math.max(8, micLevel) : 0}%` }}
                     />
                   </div>
                 </div>

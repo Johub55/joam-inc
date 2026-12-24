@@ -466,8 +466,9 @@ interface AppContextType {
       sender_name?: string;
       message?: string;
       notes?: string;
-    }
-  ) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'none'; message: string; targetLabel?: string }>;
+    },
+    options?: { openPreviewOnFallback?: boolean }
+  ) => Promise<{ success: boolean; mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none'; message: string; targetLabel?: string }>;
 
   // Order Tracking & User Orders
   myOrderNumbers: number[];
@@ -608,6 +609,18 @@ const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean; 
       posScreen = 'keuken';
     } else if (screenParam === 'bezorgers' || screenParam === 'delivery') {
       posScreen = 'bezorgers';
+    } else if (
+      screenParam === 'customer_display' ||
+      screenParam === 'kassa_klanten_scherm' ||
+      screenParam === 'klantenscherm'
+    ) {
+      posScreen = 'kassa_klanten_scherm';
+      const kassaParam = (params.get('kassa') || params.get('terminal') || '').trim();
+      if (kassaParam) {
+        try {
+          localStorage.setItem('wd_customer_display_terminal', kassaParam);
+        } catch {}
+      }
     }
 
     return { posScreen, isEmbedMode, trackedOrderNo };
@@ -2392,13 +2405,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       sender_name?: string;
       message?: string;
       notes?: string;
-    }
+    },
+    options?: { openPreviewOnFallback?: boolean }
   ): Promise<{
     success: boolean;
     mode: 'local' | 'remote' | 'browser' | 'blocked' | 'awaiting_approval' | 'none';
     message: string;
     targetLabel?: string;
   }> => {
+    const openPreview = options?.openPreviewOnFallback !== false;
     const cfg = receiptPrinterConfigRef.current;
     const payload = buildGiftCardReceiptPayload(card, cfg.receiptSize || '80mm');
     try {
@@ -2407,8 +2422,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         showToast(`🎁 Cadeaubon ${card.code} geprint (${res.targetLabel || 'bonprinter'})`, 'success');
         return res;
       }
+      if (!openPreview) {
+        return res;
+      }
     } catch (err: any) {
-      showToast(err?.message || 'Direct printen mislukt — bonvoorbeeld geopend.', 'warning');
+      if (openPreview) {
+        showToast(err?.message || 'Direct printen mislukt — bonvoorbeeld geopend.', 'warning');
+      } else {
+        return {
+          success: false,
+          mode: 'none',
+          message: err?.message || `Cadeaubon ${card.code} printen mislukt.`
+        };
+      }
     }
     setActiveReceiptOrder(null);
     setActiveCustomReceipt(payload);
@@ -2506,6 +2532,38 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     val: 0,
     label: 'Geen'
   });
+
+  // Broadcast live cart state for paired Kassa Klanten Scherm (zero Firestore reads)
+  const publishCustomerDisplaySnapshot = useCallback((lastPaidOrder?: { no: number; total: number; ts: number } | null) => {
+    if (typeof window === 'undefined') return;
+    if (posScreen === 'kassa_klanten_scherm') return;
+    const activeTermId = deviceId;
+    const pairCode = myPairingCode.slice(-4);
+    const snapshot = {
+      terminalId: activeTermId,
+      deviceId,
+      terminalName: currentPosUserRef.current?.name || currentPosUserRef.current?.username || 'Kassa',
+      pairCode,
+      cart,
+      orderNo,
+      appliedDiscount,
+      ...(lastPaidOrder ? { lastPaidOrder } : {}),
+      ts: Date.now()
+    };
+    try {
+      localStorage.setItem(`wd_cdisplay_state_${activeTermId}`, JSON.stringify(snapshot));
+      localStorage.setItem('wd_cdisplay_latest', JSON.stringify(snapshot));
+      if ('BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('wd_customer_display_sync');
+        ch.postMessage(snapshot);
+        ch.close();
+      }
+    } catch {}
+  }, [cart, orderNo, appliedDiscount, deviceId, myPairingCode, posScreen]);
+
+  useEffect(() => {
+    publishCustomerDisplaySnapshot();
+  }, [publishCustomerDisplaySnapshot]);
 
   // Cash Payment Requests State (Cross-terminal sync)
   const [cashRequests, setCashRequests] = useState<CashPaymentRequest[]>(() => {
@@ -4939,11 +4997,22 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     emptyCart();
 
     // Activate any gift cards purchased in this paid cart order
+    const activatedGiftCards: Array<{
+      code: string;
+      current_balance: number;
+      initial_balance: number;
+      sender_name: string;
+      recipient_name?: string;
+      message?: string;
+    }> = [];
     if (giftCardCartItems.length > 0) {
       const activatedCodes: string[] = [];
       for (const gcItem of giftCardCartItems) {
         const meta = gcItem.giftCardMeta!;
         const count = Math.max(1, Math.min(20, Number(gcItem.qty || 1)));
+        const amount = Math.round(Number(gcItem.price) * 100) / 100;
+        const sender = meta.senderName || currentBankAccount?.account_holder || currentPosUser?.name || 'Werkdonalds';
+        const message = meta.message || `Gekocht bij bestelling #${newOrder.no}`;
         for (let i = 0; i < count; i++) {
           const baseCode = (meta.code || '').trim().toUpperCase();
           const finalCode = i === 0 && baseCode && !giftCardsRef.current.some(g => g.code.toUpperCase() === baseCode)
@@ -4952,13 +5021,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           try {
             await createGiftCard(
               finalCode,
-              Math.round(Number(gcItem.price) * 100) / 100,
-              meta.senderName || currentBankAccount?.account_holder || currentPosUser?.name || 'Werkdonalds',
+              amount,
+              sender,
               meta.recipientName || undefined,
               meta.recipientPhone || undefined,
-              meta.message || `Gekocht bij bestelling #${newOrder.no}`
+              message
             );
             activatedCodes.push(finalCode);
+            activatedGiftCards.push({
+              code: finalCode,
+              current_balance: amount,
+              initial_balance: amount,
+              sender_name: sender,
+              recipient_name: meta.recipientName || undefined,
+              message
+            });
             logAuditAction(
               'CADEAUKAART_UIT_WINKELMAND_GEACTIVEERD',
               `Cadeaukaart ${finalCode} (€ ${Number(gcItem.price).toFixed(2)}) geactiveerd via betaalde bestelling #${newOrder.no}.`
@@ -4976,6 +5053,13 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }
     }
 
+    // Broadcast thank-you confirmation to paired Kassa Klanten Scherm
+    publishCustomerDisplaySnapshot({
+      no: newOrder.no,
+      total: finalTotal,
+      ts: Date.now()
+    });
+
     // 5. Audio chime & print receipt (volgt account-regels & auto apparaat-detectie)
     AudioFX.bell();
     const allowedToPrint = canAccountPrintWithConfig(currentPosUserRef.current, method, receiptPrinterConfig);
@@ -4987,7 +5071,17 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       setActiveReceiptOrder(newOrder);
     } else {
       if (receiptPrinterConfig.autoPrintOnOrder && allowedToPrint) {
-        printOrderSmart(newOrder).catch(() => {});
+        printOrderSmart(newOrder)
+          .then((res) => {
+            if (activatedGiftCards.length > 0 && res.success) {
+              activatedGiftCards.forEach((gc, idx) => {
+                window.setTimeout(() => {
+                  printGiftCardReceipt(gc, { openPreviewOnFallback: false }).catch(() => {});
+                }, 1400 * (idx + 1));
+              });
+            }
+          })
+          .catch(() => {});
       }
       setTrackedOrderNo(newOrder.no);
     }

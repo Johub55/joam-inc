@@ -1403,11 +1403,11 @@ export const ManagerScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* TV & Nieuws Beheer */}
+            {/* TV Beheer */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-3">
               <h3 className="font-bold text-white text-sm flex items-center gap-2">
                 <Tv className="w-4 h-4 text-cyan-400" />
-                <span>TV & Nieuws Beheer</span>
+                <span>TV Beheer</span>
               </h3>
               <p className="text-xs text-slate-400">
                 Beheer live de TV-indeling, actieve widgets en nieuwscategorie voor het afhaalscherm.

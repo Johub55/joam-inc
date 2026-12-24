@@ -130,6 +130,34 @@ export interface TvWidgetsConfig {
   stats: boolean;
 }
 
+export interface TvWidgetSlot {
+  key: TvWidgetKey;
+  enabled: boolean;
+  span: 1 | 2;
+}
+
+export interface TvDeviceOverride {
+  category?: 'general' | 'binnenland' | 'sport' | 'tech';
+  speedSeconds?: number;
+  customAlertText?: string;
+  isCustomAlertActive?: boolean;
+  paused?: boolean;
+  layout?: 'split_50' | 'menu_focus' | 'pickup_focus';
+  tvView?: TvViewMode;
+  clockStyle?: TvClockStyle;
+  autoRotate?: boolean;
+  widgets?: TvWidgetsConfig;
+  widgetOrder?: TvWidgetSlot[];
+  personalization?: Partial<TvPersonalizationConfig>;
+}
+
+export interface TvDeviceProfile {
+  name: string;
+  useGlobal: boolean;
+  override: TvDeviceOverride;
+  updatedAt?: number;
+}
+
 export interface NewsTickerConfig {
   category: 'general' | 'binnenland' | 'sport' | 'tech';
   speedSeconds: number;
@@ -142,7 +170,9 @@ export interface NewsTickerConfig {
   clockStyle?: TvClockStyle;
   autoRotate?: boolean;
   widgets: TvWidgetsConfig;
+  widgetOrder?: TvWidgetSlot[];
   personalization?: TvPersonalizationConfig;
+  tvProfiles?: Record<string, TvDeviceProfile>;
 }
 
 const CONFIG_KEY = 'wd_pickup_news_config_v2';
@@ -158,6 +188,26 @@ export const DEFAULT_TV_WIDGETS: TvWidgetsConfig = {
   stats: true
 };
 
+export const ALL_TV_WIDGET_KEYS: TvWidgetKey[] = [
+  'prep',
+  'ready',
+  'menu',
+  'deal',
+  'waitTime',
+  'stats',
+  'ticker'
+];
+
+export const DEFAULT_WIDGET_ORDER: TvWidgetSlot[] = [
+  { key: 'prep', enabled: true, span: 2 },
+  { key: 'ready', enabled: true, span: 2 },
+  { key: 'menu', enabled: true, span: 2 },
+  { key: 'deal', enabled: true, span: 1 },
+  { key: 'waitTime', enabled: true, span: 1 },
+  { key: 'stats', enabled: true, span: 1 },
+  { key: 'ticker', enabled: true, span: 2 }
+];
+
 export const DEFAULT_NEWS_CONFIG: NewsTickerConfig = {
   category: 'general',
   speedSeconds: 22,
@@ -170,7 +220,9 @@ export const DEFAULT_NEWS_CONFIG: NewsTickerConfig = {
   clockStyle: 'pixel',
   autoRotate: false,
   widgets: { ...DEFAULT_TV_WIDGETS },
-  personalization: { ...DEFAULT_TV_PERSONALIZATION }
+  widgetOrder: DEFAULT_WIDGET_ORDER.map(s => ({ ...s })),
+  personalization: { ...DEFAULT_TV_PERSONALIZATION },
+  tvProfiles: {}
 };
 
 function normalizeDealsList(rawPers: Partial<TvPersonalizationConfig>): TvDealItem[] {
@@ -213,12 +265,99 @@ function normalizeDealsList(rawPers: Partial<TvPersonalizationConfig>): TvDealIt
   return DEFAULT_TV_DEALS.map((d) => ({ ...d }));
 }
 
+export function normalizeWidgetOrder(
+  rawOrder: any,
+  widgets: TvWidgetsConfig
+): TvWidgetSlot[] {
+  const result: TvWidgetSlot[] = [];
+  const seen = new Set<TvWidgetKey>();
+  if (Array.isArray(rawOrder)) {
+    for (const slot of rawOrder) {
+      const k = slot?.key as TvWidgetKey;
+      if (!ALL_TV_WIDGET_KEYS.includes(k) || seen.has(k)) continue;
+      seen.add(k);
+      result.push({
+        key: k,
+        enabled: typeof widgets[k] === 'boolean' ? widgets[k] : Boolean(slot?.enabled ?? true),
+        span: slot?.span === 2 ? 2 : 1
+      });
+    }
+  }
+  for (const def of DEFAULT_WIDGET_ORDER) {
+    if (seen.has(def.key)) continue;
+    seen.add(def.key);
+    result.push({
+      key: def.key,
+      enabled: typeof widgets[def.key] === 'boolean' ? widgets[def.key] : def.enabled,
+      span: def.span
+    });
+  }
+  return result;
+}
+
+export function normalizeTvProfiles(raw: any): Record<string, TvDeviceProfile> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, TvDeviceProfile> = {};
+  for (const [id, prof] of Object.entries(raw)) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId || !prof || typeof prof !== 'object') continue;
+    const p = prof as Partial<TvDeviceProfile>;
+    out[cleanId] = {
+      name: String(p.name || cleanId).slice(0, 60),
+      useGlobal: typeof p.useGlobal === 'boolean' ? p.useGlobal : true,
+      override: p.override && typeof p.override === 'object' ? { ...p.override } : {},
+      updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now()
+    };
+  }
+  return out;
+}
+
+export function getEffectiveTvConfig(
+  base: NewsTickerConfig,
+  tvId?: string | null
+): NewsTickerConfig {
+  const cleanId = String(tvId || '').trim();
+  if (!cleanId) return base;
+  const profile = base.tvProfiles?.[cleanId];
+  if (!profile || profile.useGlobal || !profile.override) return base;
+  const ov = profile.override;
+  const mergedWidgets: TvWidgetsConfig = {
+    ...DEFAULT_TV_WIDGETS,
+    ...base.widgets,
+    ...(ov.widgets || {})
+  };
+  const mergedPers: TvPersonalizationConfig = {
+    ...DEFAULT_TV_PERSONALIZATION,
+    ...(base.personalization || {}),
+    ...(ov.personalization || {})
+  };
+  return {
+    ...base,
+    category: ov.category || base.category,
+    speedSeconds: typeof ov.speedSeconds === 'number' ? ov.speedSeconds : base.speedSeconds,
+    customAlertText: typeof ov.customAlertText === 'string' ? ov.customAlertText : base.customAlertText,
+    isCustomAlertActive: typeof ov.isCustomAlertActive === 'boolean' ? ov.isCustomAlertActive : base.isCustomAlertActive,
+    paused: typeof ov.paused === 'boolean' ? ov.paused : base.paused,
+    layout: ov.layout || base.layout,
+    tvView: ov.tvView || base.tvView,
+    clockStyle: ov.clockStyle || base.clockStyle,
+    autoRotate: typeof ov.autoRotate === 'boolean' ? ov.autoRotate : base.autoRotate,
+    widgets: mergedWidgets,
+    widgetOrder: normalizeWidgetOrder(ov.widgetOrder || base.widgetOrder, mergedWidgets),
+    personalization: mergedPers
+  };
+}
+
 export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): NewsTickerConfig {
   const parsed: Record<string, any> = raw && typeof raw === 'object' ? raw : {};
   const rawPers: Record<string, any> =
     parsed.personalization && typeof parsed.personalization === 'object' ? parsed.personalization : {};
   const mergedDeals = normalizeDealsList(rawPers);
   const firstActive = mergedDeals.find((d) => d.active) || mergedDeals[0];
+  const mergedWidgets: TvWidgetsConfig = {
+    ...DEFAULT_TV_WIDGETS,
+    ...(parsed.widgets && typeof parsed.widgets === 'object' ? parsed.widgets : {})
+  };
 
   return {
     ...DEFAULT_NEWS_CONFIG,
@@ -230,10 +369,9 @@ export function normalizeNewsConfig(raw?: Partial<NewsTickerConfig> | null): New
       ? parsed.clockStyle
       : DEFAULT_NEWS_CONFIG.clockStyle,
     autoRotate: typeof parsed.autoRotate === 'boolean' ? parsed.autoRotate : DEFAULT_NEWS_CONFIG.autoRotate,
-    widgets: {
-      ...DEFAULT_TV_WIDGETS,
-      ...(parsed.widgets && typeof parsed.widgets === 'object' ? parsed.widgets : {})
-    },
+    widgets: mergedWidgets,
+    widgetOrder: normalizeWidgetOrder(parsed.widgetOrder, mergedWidgets),
+    tvProfiles: normalizeTvProfiles(parsed.tvProfiles),
     personalization: {
       ...DEFAULT_TV_PERSONALIZATION,
       ...rawPers,
@@ -389,7 +527,7 @@ export const REAL_NOS_FALLBACK_HEADLINES: Record<string, NewsItem[]> = {
   ]
 };
 
-const nosFeedCache: Record<string, { ts: number; items: NewsItem[]; isLive: boolean }> = {};
+const nosFeedCache: Record<string, { ts: number; items: NewsItem[]; isLive: boolean; sourceLabel: string }> = {};
 let weatherCache: { ts: number; label: string } | null = null;
 
 function formatRelativeNl(rawDate: string): string {
@@ -442,11 +580,12 @@ function parseNosRssXml(xmlText: string, categoryLabel: string): NewsItem[] {
 }
 
 export async function fetchLiveNosFeed(
-  category: 'general' | 'binnenland' | 'sport' | 'tech'
-): Promise<{ items: NewsItem[]; isLive: boolean }> {
+  category: 'general' | 'binnenland' | 'sport' | 'tech',
+  forceRefresh = false
+): Promise<{ items: NewsItem[]; isLive: boolean; sourceLabel: string; fetchedAt: number }> {
   const cached = nosFeedCache[category];
-  if (cached && Date.now() - cached.ts < 120_000) {
-    return { items: cached.items, isLive: cached.isLive };
+  if (!forceRefresh && cached && Date.now() - cached.ts < 120_000) {
+    return { items: cached.items, isLive: cached.isLive, sourceLabel: cached.sourceLabel, fetchedAt: cached.ts };
   }
 
   const catLabels: Record<typeof category, string> = {
@@ -457,22 +596,69 @@ export async function fetchLiveNosFeed(
   };
   const feedUrl = NOS_RSS_FEEDS[category] || NOS_RSS_FEEDS.general;
 
-  const proxyAttempts = [
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(feedUrl)}`,
-    `https://corsproxy.io/?url=${encodeURIComponent(feedUrl)}`
+  // 1. Primary: rss2json.com (CORS JSON API, reliable on static hosts like GitHub Pages)
+  {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const resp = await fetch(
+        `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feedUrl)}`,
+        { signal: ctrl.signal, cache: 'no-store' }
+      );
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json?.status === 'ok' && Array.isArray(json.items) && json.items.length > 0) {
+          const parsed: NewsItem[] = json.items.slice(0, 12).map((it: any, idx: number) => {
+            const title = stripHtmlTags(it?.title || '');
+            return {
+              id: `nos_r2j_${idx}_${title.slice(0, 14).replace(/[^a-zA-Z0-9]/g, '')}`,
+              title,
+              category: catLabels[category],
+              pubDate: formatRelativeNl(String(it?.pubDate || '')),
+              link: String(it?.link || 'https://nos.nl').trim(),
+              description: stripHtmlTags(it?.description || ''),
+              source: 'NOS Live Direct' as const
+            };
+          }).filter((it: NewsItem) => Boolean(it.title));
+          if (parsed.length > 0) {
+            const ts = Date.now();
+            nosFeedCache[category] = { ts, items: parsed, isLive: true, sourceLabel: 'NOS Live (rss2json)' };
+            return { items: parsed, isLive: true, sourceLabel: 'NOS Live (rss2json)', fetchedAt: ts };
+          }
+        }
+      }
+    } catch {
+      // fall through to proxy list
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. XML CORS proxy fallbacks
+  const proxyAttempts: Array<{ url: string; label: string; isJsonWrap?: boolean }> = [
+    { url: `https://api.allorigins.win/get?url=${encodeURIComponent(feedUrl)}`, label: 'NOS Live (AllOrigins)', isJsonWrap: true },
+    { url: `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(feedUrl)}`, label: 'NOS Live (CodeTabs)' },
+    { url: `https://corsproxy.io/?url=${encodeURIComponent(feedUrl)}`, label: 'NOS Live (CorsProxy)' }
   ];
 
-  for (const url of proxyAttempts) {
+  for (const attempt of proxyAttempts) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 4500);
     try {
-      const resp = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      const resp = await fetch(attempt.url, { signal: ctrl.signal, cache: 'no-store' });
       if (!resp.ok) continue;
-      const xml = await resp.text();
+      let xml = '';
+      if (attempt.isJsonWrap) {
+        const json = await resp.json();
+        xml = typeof json?.contents === 'string' ? json.contents : '';
+      } else {
+        xml = await resp.text();
+      }
       const parsed = parseNosRssXml(xml, catLabels[category]);
       if (parsed.length > 0) {
-        nosFeedCache[category] = { ts: Date.now(), items: parsed, isLive: true };
-        return { items: parsed, isLive: true };
+        const ts = Date.now();
+        nosFeedCache[category] = { ts, items: parsed, isLive: true, sourceLabel: attempt.label };
+        return { items: parsed, isLive: true, sourceLabel: attempt.label, fetchedAt: ts };
       }
     } catch {
       // try next proxy
@@ -482,8 +668,9 @@ export async function fetchLiveNosFeed(
   }
 
   const fallback = REAL_NOS_FALLBACK_HEADLINES[category] || REAL_NOS_FALLBACK_HEADLINES.general;
-  nosFeedCache[category] = { ts: Date.now(), items: fallback, isLive: false };
-  return { items: fallback, isLive: false };
+  const ts = Date.now();
+  nosFeedCache[category] = { ts, items: fallback, isLive: false, sourceLabel: 'Standaard reservefeed' };
+  return { items: fallback, isLive: false, sourceLabel: 'Standaard reservefeed', fetchedAt: ts };
 }
 
 export async function fetchNlWeatherSummary(): Promise<string> {

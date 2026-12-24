@@ -20,9 +20,17 @@ import {
   RotateCcw,
   Palette,
   Monitor,
-  Type
+  Type,
+  RefreshCw,
+  GripVertical,
+  ArrowLeft,
+  ArrowRight,
+  Copy,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { showToast } from '../../services/appToast';
 import {
   getNewsConfig,
   saveNewsConfig,
@@ -30,12 +38,17 @@ import {
   saveCustomNewsItems,
   DEFAULT_TV_WIDGETS,
   DEFAULT_TV_PERSONALIZATION,
+  DEFAULT_WIDGET_ORDER,
+  normalizeWidgetOrder,
+  getEffectiveTvConfig,
   NewsTickerConfig,
   NewsItem,
   fetchLiveNosFeed,
   DEFAULT_TV_DEALS,
   REAL_NOS_FALLBACK_HEADLINES,
   TvWidgetKey,
+  TvWidgetSlot,
+  TvDeviceProfile,
   TvViewMode,
   TvClockStyle,
   TvPersonalizationConfig,
@@ -123,19 +136,41 @@ const TV_WIDGET_ITEMS: WidgetMeta[] = [
 ];
 
 export const PickupControlScreen: React.FC = () => {
-  const { orders, currentPosUser, canAccess, loginPos } = useApp();
+  const { orders, currentPosUser, canAccess, loginPos, activeSessions } = useApp();
 
   const [newsConfig, setNewsConfig] = useState<NewsTickerConfig>(getNewsConfig());
   const [customItems, setCustomItems] = useState<NewsItem[]>(getCustomNewsItems());
   const [activeTab, setActiveTab] = useState<'ticker' | 'widgets' | 'personalization'>('ticker');
 
-  const [customAlertInput, setCustomAlertInput] = useState<string>(newsConfig.customAlertText);
+  // Multi-TV target selector ('global' or specific TV device ID)
+  const [selectedTvId, setSelectedTvId] = useState<string>('global');
+  const [showAddTv, setShowAddTv] = useState<boolean>(false);
+  const [newTvName, setNewTvName] = useState<string>('');
+  const [editingTvName, setEditingTvName] = useState<string>('');
+  const [isRenamingTv, setIsRenamingTv] = useState<boolean>(false);
+  const [confirmDeleteTvId, setConfirmDeleteTvId] = useState<string | null>(null);
+
+  // Drag & drop state for phone-homescreen widget grid
+  const [dragWidgetKey, setDragWidgetKey] = useState<TvWidgetKey | null>(null);
+  const [dragOverWidgetKey, setDragOverWidgetKey] = useState<TvWidgetKey | null>(null);
+
+  const effectiveConfig = selectedTvId === 'global'
+    ? newsConfig
+    : getEffectiveTvConfig(newsConfig, selectedTvId);
+
+  const selectedProfile = selectedTvId !== 'global' ? newsConfig.tvProfiles?.[selectedTvId] : undefined;
+  const isEditingOverride = Boolean(selectedTvId !== 'global' && selectedProfile && !selectedProfile.useGlobal);
+
+  const [customAlertInput, setCustomAlertInput] = useState<string>(effectiveConfig.customAlertText);
   const [newHeadlineTitle, setNewHeadlineTitle] = useState<string>('');
   const [newHeadlineCategory, setNewHeadlineCategory] = useState<string>('NOS Binnenland');
   const [liveNosHeadlines, setLiveNosHeadlines] = useState<NewsItem[]>(
-    () => REAL_NOS_FALLBACK_HEADLINES[newsConfig.category] || REAL_NOS_FALLBACK_HEADLINES.general
+    () => REAL_NOS_FALLBACK_HEADLINES[effectiveConfig.category] || REAL_NOS_FALLBACK_HEADLINES.general
   );
   const [nosIsLive, setNosIsLive] = useState<boolean>(false);
+  const [nosSourceLabel, setNosSourceLabel] = useState<string>('Laden...');
+  const [nosFetchedAt, setNosFetchedAt] = useState<number>(0);
+  const [nosRefreshing, setNosRefreshing] = useState<boolean>(false);
 
   // New deal draft inputs
   const [newDealEmoji, setNewDealEmoji] = useState<string>('🔥');
@@ -154,6 +189,19 @@ export const PickupControlScreen: React.FC = () => {
     currentPosUser?.is_admin ||
     currentPosUser?.username.toLowerCase() === 'joas';
 
+  // Auto-detect live TVs from activeSessions
+  const liveTvSessions = React.useMemo(() => {
+    return (activeSessions || []).filter((s: any) => s?.posScreen === 'afhaal');
+  }, [activeSessions]);
+
+  // Sync alert draft when switching selected TV
+  useEffect(() => {
+    setCustomAlertInput(effectiveConfig.customAlertText || '');
+    setIsRenamingTv(false);
+    setConfirmDeleteTvId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTvId]);
+
   // Sync state when local or remote events fire
   useEffect(() => {
     const handleUpdate = () => {
@@ -165,18 +213,39 @@ export const PickupControlScreen: React.FC = () => {
     return () => window.removeEventListener('wd_news_config_updated', handleUpdate);
   }, []);
 
+  const loadNosFeed = React.useCallback(async (cat: 'general' | 'binnenland' | 'sport' | 'tech', force = false) => {
+    setNosRefreshing(true);
+    try {
+      const res = await fetchLiveNosFeed(cat, force);
+      setLiveNosHeadlines(res.items);
+      setNosIsLive(res.isLive);
+      setNosSourceLabel(res.sourceLabel);
+      setNosFetchedAt(res.fetchedAt);
+      if (force) {
+        showToast(
+          res.isLive ? `Nieuws ververst (${res.sourceLabel})` : 'Live nieuws tijdelijk niet bereikbaar — reservefeed actief.',
+          res.isLive ? 'success' : 'warning'
+        );
+      }
+    } finally {
+      setNosRefreshing(false);
+    }
+  }, []);
+
   // Load live NOS RSS headlines for simulator & list
   useEffect(() => {
     let active = true;
-    fetchLiveNosFeed(newsConfig.category).then(({ items, isLive }) => {
+    fetchLiveNosFeed(effectiveConfig.category).then(({ items, isLive, sourceLabel, fetchedAt }) => {
       if (!active) return;
       setLiveNosHeadlines(items);
       setNosIsLive(isLive);
+      setNosSourceLabel(sourceLabel);
+      setNosFetchedAt(fetchedAt);
     });
     return () => {
       active = false;
     };
-  }, [newsConfig.category]);
+  }, [effectiveConfig.category]);
 
   const persSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -196,7 +265,7 @@ export const PickupControlScreen: React.FC = () => {
           🔒 Manager / Regie Toegang Vereist
         </h2>
         <p className="text-xs text-slate-400 mt-2">
-          De TV &amp; Nieuwsbalk Regie Hub is afgeschermd voor bevoegd personeel. Voer je beheerder PIN in.
+          TV Beheer is afgeschermd voor bevoegd personeel. Voer je beheerder PIN in.
         </p>
         <form
           onSubmit={async (e) => {
@@ -234,13 +303,148 @@ export const PickupControlScreen: React.FC = () => {
     );
   }
 
+  const handleAddTvProfile = (e?: React.FormEvent, presetId?: string, presetName?: string) => {
+    if (e) e.preventDefault();
+    const rawName = (presetName ?? newTvName).trim();
+    if (!rawName) return;
+    const id = (presetId || rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `tv-${Date.now()}`).slice(0, 32);
+    const profiles = { ...(newsConfig.tvProfiles || {}) };
+    if (!profiles[id]) {
+      profiles[id] = {
+        name: rawName,
+        useGlobal: false,
+        override: {
+          tvView: newsConfig.tvView,
+          layout: newsConfig.layout,
+          clockStyle: newsConfig.clockStyle,
+          autoRotate: newsConfig.autoRotate,
+          category: newsConfig.category,
+          speedSeconds: newsConfig.speedSeconds,
+          widgets: { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets },
+          widgetOrder: normalizeWidgetOrder(newsConfig.widgetOrder, newsConfig.widgets)
+        },
+        updatedAt: Date.now()
+      };
+      const updated: NewsTickerConfig = { ...newsConfig, tvProfiles: profiles, lastUpdated: Date.now() };
+      setNewsConfig(updated);
+      saveNewsConfig(updated);
+      showToast(`TV "${rawName}" toegevoegd!`, 'success');
+    }
+    setSelectedTvId(id);
+    setNewTvName('');
+    setShowAddTv(false);
+  };
+
+  const handleToggleTvUseGlobal = (tvId: string, useGlobal: boolean) => {
+    const profiles = { ...(newsConfig.tvProfiles || {}) };
+    const existing = profiles[tvId] || { name: tvId, useGlobal: true, override: {} };
+    profiles[tvId] = {
+      ...existing,
+      useGlobal,
+      override: !useGlobal && Object.keys(existing.override || {}).length === 0
+        ? {
+            tvView: newsConfig.tvView,
+            layout: newsConfig.layout,
+            clockStyle: newsConfig.clockStyle,
+            autoRotate: newsConfig.autoRotate,
+            category: newsConfig.category,
+            speedSeconds: newsConfig.speedSeconds,
+            widgets: { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets },
+            widgetOrder: normalizeWidgetOrder(newsConfig.widgetOrder, newsConfig.widgets)
+          }
+        : existing.override,
+      updatedAt: Date.now()
+    };
+    const updated: NewsTickerConfig = { ...newsConfig, tvProfiles: profiles, lastUpdated: Date.now() };
+    setNewsConfig(updated);
+    saveNewsConfig(updated);
+    showToast(useGlobal ? 'TV volgt nu Alle TV\'s (standaard).' : 'Eigen instellingen actief voor deze TV.', 'info');
+  };
+
+  const handleRenameTv = (tvId: string) => {
+    const clean = editingTvName.trim();
+    if (!clean) return;
+    const profiles = { ...(newsConfig.tvProfiles || {}) };
+    if (!profiles[tvId]) return;
+    profiles[tvId] = { ...profiles[tvId], name: clean, updatedAt: Date.now() };
+    const updated: NewsTickerConfig = { ...newsConfig, tvProfiles: profiles, lastUpdated: Date.now() };
+    setNewsConfig(updated);
+    saveNewsConfig(updated);
+    setIsRenamingTv(false);
+    showToast(`TV hernoemd naar "${clean}".`, 'success');
+  };
+
+  const handleDeleteTv = (tvId: string) => {
+    const profiles = { ...(newsConfig.tvProfiles || {}) };
+    delete profiles[tvId];
+    const updated: NewsTickerConfig = { ...newsConfig, tvProfiles: profiles, lastUpdated: Date.now() };
+    setNewsConfig(updated);
+    saveNewsConfig(updated);
+    setSelectedTvId('global');
+    setConfirmDeleteTvId(null);
+    showToast('TV-profiel verwijderd.', 'info');
+  };
+
+  const handleCopyTvLink = async (tvId: string) => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('screen', 'afhaal');
+      url.searchParams.set('tv', tvId);
+      await navigator.clipboard.writeText(url.toString());
+      showToast(`Directe link gekopieerd voor ${tvId}!`, 'success');
+    } catch {
+      showToast(`Open deze URL: ?screen=afhaal&tv=${tvId}`, 'info');
+    }
+  };
+
   const handleUpdateConfig = (updates: Partial<NewsTickerConfig>) => {
+    if (isEditingOverride && selectedTvId !== 'global') {
+      const profiles = { ...(newsConfig.tvProfiles || {}) };
+      const existing = profiles[selectedTvId];
+      const nextWidgets = updates.widgets
+        ? { ...DEFAULT_TV_WIDGETS, ...effectiveConfig.widgets, ...updates.widgets }
+        : { ...DEFAULT_TV_WIDGETS, ...effectiveConfig.widgets };
+      const nextOrder = updates.widgetOrder
+        ? normalizeWidgetOrder(updates.widgetOrder, nextWidgets)
+        : normalizeWidgetOrder(effectiveConfig.widgetOrder, nextWidgets);
+      profiles[selectedTvId] = {
+        ...existing,
+        useGlobal: false,
+        override: {
+          ...(existing.override || {}),
+          ...(updates.category !== undefined ? { category: updates.category } : {}),
+          ...(updates.speedSeconds !== undefined ? { speedSeconds: updates.speedSeconds } : {}),
+          ...(updates.customAlertText !== undefined ? { customAlertText: updates.customAlertText } : {}),
+          ...(updates.isCustomAlertActive !== undefined ? { isCustomAlertActive: updates.isCustomAlertActive } : {}),
+          ...(updates.paused !== undefined ? { paused: updates.paused } : {}),
+          ...(updates.layout !== undefined ? { layout: updates.layout } : {}),
+          ...(updates.tvView !== undefined ? { tvView: updates.tvView } : {}),
+          ...(updates.clockStyle !== undefined ? { clockStyle: updates.clockStyle } : {}),
+          ...(updates.autoRotate !== undefined ? { autoRotate: updates.autoRotate } : {}),
+          widgets: nextWidgets,
+          widgetOrder: nextOrder,
+          ...(updates.personalization
+            ? { personalization: { ...(existing.override?.personalization || {}), ...updates.personalization } }
+            : {})
+        },
+        updatedAt: Date.now()
+      };
+      const updated: NewsTickerConfig = { ...newsConfig, tvProfiles: profiles, lastUpdated: Date.now() };
+      setNewsConfig(updated);
+      saveNewsConfig(updated);
+      return;
+    }
+
+    const nextWidgets = updates.widgets
+      ? { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets, ...updates.widgets }
+      : { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets };
     const updated: NewsTickerConfig = {
       ...newsConfig,
       ...updates,
-      widgets: updates.widgets
-        ? { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets, ...updates.widgets }
-        : { ...DEFAULT_TV_WIDGETS, ...newsConfig.widgets },
+      widgets: nextWidgets,
+      widgetOrder: updates.widgetOrder
+        ? normalizeWidgetOrder(updates.widgetOrder, nextWidgets)
+        : normalizeWidgetOrder(newsConfig.widgetOrder, nextWidgets),
       personalization: updates.personalization
         ? { ...DEFAULT_TV_PERSONALIZATION, ...(newsConfig.personalization || {}), ...updates.personalization }
         : { ...DEFAULT_TV_PERSONALIZATION, ...(newsConfig.personalization || {}) },
@@ -252,7 +456,7 @@ export const PickupControlScreen: React.FC = () => {
 
   const currentPersonalization: TvPersonalizationConfig = {
     ...DEFAULT_TV_PERSONALIZATION,
-    ...(newsConfig.personalization || {})
+    ...(effectiveConfig.personalization || {})
   };
 
   const handleUpdatePersonalization = (patch: Partial<TvPersonalizationConfig>, debounceMs = 0) => {
@@ -262,11 +466,20 @@ export const PickupControlScreen: React.FC = () => {
       nextPers.dealTitle = firstActive.title;
       nextPers.dealPrice = firstActive.price;
     }
-    const nextConfig: NewsTickerConfig = {
-      ...newsConfig,
-      personalization: nextPers,
-      lastUpdated: Date.now()
-    };
+    let nextConfig: NewsTickerConfig;
+    if (isEditingOverride && selectedTvId !== 'global') {
+      const profiles = { ...(newsConfig.tvProfiles || {}) };
+      const existing = profiles[selectedTvId];
+      profiles[selectedTvId] = {
+        ...existing,
+        useGlobal: false,
+        override: { ...(existing.override || {}), personalization: nextPers },
+        updatedAt: Date.now()
+      };
+      nextConfig = { ...newsConfig, tvProfiles: profiles, lastUpdated: Date.now() };
+    } else {
+      nextConfig = { ...newsConfig, personalization: nextPers, lastUpdated: Date.now() };
+    }
     setNewsConfig(nextConfig);
     if (persSaveTimerRef.current) {
       clearTimeout(persSaveTimerRef.current);
@@ -281,13 +494,48 @@ export const PickupControlScreen: React.FC = () => {
     }
   };
 
+  const currentWidgetOrder: TvWidgetSlot[] = normalizeWidgetOrder(
+    effectiveConfig.widgetOrder || DEFAULT_WIDGET_ORDER,
+    effectiveConfig.widgets || DEFAULT_TV_WIDGETS
+  );
+
   const handleToggleWidget = (key: TvWidgetKey) => {
+    const nextEnabled = !effectiveConfig.widgets[key];
     const nextWidgets = {
       ...DEFAULT_TV_WIDGETS,
-      ...newsConfig.widgets,
-      [key]: !newsConfig.widgets[key]
+      ...effectiveConfig.widgets,
+      [key]: nextEnabled
     };
-    handleUpdateConfig({ widgets: nextWidgets });
+    const nextOrder = currentWidgetOrder.map(s => s.key === key ? { ...s, enabled: nextEnabled } : s);
+    handleUpdateConfig({ widgets: nextWidgets, widgetOrder: nextOrder });
+  };
+
+  const handleToggleWidgetSpan = (key: TvWidgetKey) => {
+    const nextOrder: TvWidgetSlot[] = currentWidgetOrder.map(s =>
+      s.key === key ? { ...s, span: s.span === 2 ? 1 : 2 } : s
+    );
+    handleUpdateConfig({ widgetOrder: nextOrder });
+  };
+
+  const handleMoveWidget = (fromKey: TvWidgetKey, toKey: TvWidgetKey) => {
+    if (fromKey === toKey) return;
+    const list = [...currentWidgetOrder];
+    const fromIdx = list.findIndex(s => s.key === fromKey);
+    const toIdx = list.findIndex(s => s.key === toKey);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    handleUpdateConfig({ widgetOrder: list });
+  };
+
+  const handleShiftWidget = (key: TvWidgetKey, delta: -1 | 1) => {
+    const list = [...currentWidgetOrder];
+    const idx = list.findIndex(s => s.key === key);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= list.length) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(target, 0, moved);
+    handleUpdateConfig({ widgetOrder: list });
   };
 
   const handleApplyTvPreset = (
@@ -299,7 +547,8 @@ export const PickupControlScreen: React.FC = () => {
       widgets: Record<TvWidgetKey, boolean>;
     }
   ) => {
-    handleUpdateConfig(patch);
+    const nextOrder = currentWidgetOrder.map(s => ({ ...s, enabled: Boolean(patch.widgets[s.key]) }));
+    handleUpdateConfig({ ...patch, widgetOrder: nextOrder });
   };
 
   const handleAddCustomItem = (e: React.FormEvent) => {
@@ -383,10 +632,11 @@ export const PickupControlScreen: React.FC = () => {
   const readyOrders = orders.filter((o) => isOrderReady(o.status) && o.orderType !== 'delivery');
   const prepOrders = orders.filter((o) => isOrderInProgress(o.status) && o.orderType !== 'delivery');
 
-  const currentTvView: TvViewMode = newsConfig.tvView || 'split';
-  const currentClockStyle: TvClockStyle = newsConfig.clockStyle || 'pixel';
-  const currentWidgets = { ...DEFAULT_TV_WIDGETS, ...(newsConfig.widgets || {}) };
+  const currentTvView: TvViewMode = effectiveConfig.tvView || 'split';
+  const currentClockStyle: TvClockStyle = effectiveConfig.clockStyle || 'pixel';
+  const currentWidgets = { ...DEFAULT_TV_WIDGETS, ...(effectiveConfig.widgets || {}) };
   const activeWidgetCount = Object.values(currentWidgets).filter(Boolean).length;
+  const tvProfileEntries = Object.entries(newsConfig.tvProfiles || {}) as Array<[string, TvDeviceProfile]>;
 
   return (
     <div className="flex-1 min-h-0 bg-slate-950 text-slate-100 p-3 sm:p-6 overflow-y-auto custom-scroll space-y-5">
@@ -398,13 +648,13 @@ export const PickupControlScreen: React.FC = () => {
           </div>
           <div>
             <h1 className="text-xl font-black text-white flex flex-wrap items-center gap-2">
-              <span>TV &amp; Nieuws Beheer</span>
+              <span>TV Beheer</span>
               <span className="text-[10px] px-2.5 py-0.5 rounded bg-rose-600/25 text-rose-300 font-bold border border-rose-500/40 uppercase tracking-wider">
                 Live TV Regie
               </span>
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Beheer de NOS-nieuwsbalk, spoedmeldingen en alle widgets voor het fullscreen afhaalscherm.
+              Beheer één of meerdere afhaalschermen, versleep widgets en stuur live nieuws of spoedberichten aan.
             </p>
           </div>
         </div>
@@ -429,6 +679,178 @@ export const PickupControlScreen: React.FC = () => {
             <span>Test Omroep op TV</span>
           </button>
         </div>
+      </div>
+
+      {/* Multi-TV Selector Bar */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 mr-1 flex items-center gap-1.5">
+            <Monitor className="w-3.5 h-3.5 text-cyan-400" />
+            TV kiezen:
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setSelectedTvId('global')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black border transition ${
+              selectedTvId === 'global'
+                ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
+                : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+            }`}
+          >
+            Alle TV&apos;s (standaard)
+          </button>
+
+          {tvProfileEntries.map(([id, prof]) => {
+            const isOnline = liveTvSessions.some((s: any) => s.deviceId === id || String(s.tvId || '') === id);
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSelectedTvId(id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
+                  selectedTvId === id
+                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow font-black'
+                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-400' : prof.useGlobal ? 'bg-slate-500' : 'bg-amber-400'}`} />
+                <span>{prof.name}</span>
+              </button>
+            );
+          })}
+
+          {liveTvSessions
+            .filter((s: any) => s?.deviceId && !newsConfig.tvProfiles?.[s.deviceId])
+            .map((s: any) => (
+              <button
+                key={`live_${s.deviceId}`}
+                type="button"
+                onClick={() => handleAddTvProfile(undefined, s.deviceId, `TV ${s.deviceName || String(s.deviceId).slice(-4)}`)}
+                className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 flex items-center gap-1"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span>+ Detectie: {s.deviceName || String(s.deviceId).slice(-5)}</span>
+              </button>
+            ))}
+
+          <button
+            type="button"
+            onClick={() => setShowAddTv(v => !v)}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold border border-dashed border-slate-700 hover:border-cyan-400 text-cyan-300 flex items-center gap-1 transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>TV toevoegen</span>
+          </button>
+        </div>
+
+        {showAddTv && (
+          <form onSubmit={(e) => handleAddTvProfile(e)} className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
+            <input
+              type="text"
+              value={newTvName}
+              onChange={(e) => setNewTvName(e.target.value)}
+              placeholder="Naam bijv. TV-Balie, TV-Zithoek of TV-Bar"
+              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:border-cyan-400 outline-none"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs"
+            >
+              Toevoegen
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowAddTv(false); setNewTvName(''); }}
+              className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs"
+            >
+              Annuleren
+            </button>
+          </form>
+        )}
+
+        {selectedTvId !== 'global' && selectedProfile && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {isRenamingTv ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={editingTvName}
+                    onChange={(e) => setEditingTvName(e.target.value)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-white text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRenameTv(selectedTvId)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px]"
+                  >
+                    Opslaan
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => { setEditingTvName(selectedProfile.name); setIsRenamingTv(true); }}
+                  className="font-bold text-white hover:text-cyan-300"
+                >
+                  {selectedProfile.name} <span className="text-[10px] text-slate-500 font-mono">({selectedTvId})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handleToggleTvUseGlobal(selectedTvId, !selectedProfile.useGlobal)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black border transition ${
+                  selectedProfile.useGlobal
+                    ? 'bg-slate-800 text-slate-300 border-slate-700'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                }`}
+              >
+                {selectedProfile.useGlobal ? "Volgt Alle TV's" : 'Eigen instellingen actief'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleCopyTvLink(selectedTvId)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[11px] flex items-center gap-1"
+              >
+                <Copy className="w-3 h-3" />
+                <span>Kopieer TV-link</span>
+              </button>
+
+              {confirmDeleteTvId === selectedTvId ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTv(selectedTvId)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black text-[11px]"
+                  >
+                    Bevestig
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteTvId(null)}
+                    className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px]"
+                  >
+                    Nee
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteTvId(selectedTvId)}
+                  className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300"
+                  title="TV verwijderen"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Tab Navigation Bar */}
@@ -510,26 +932,40 @@ export const PickupControlScreen: React.FC = () => {
                 <span className="text-xs font-black uppercase font-mono tracking-wider text-rose-400">
                   Live TV Simulator (Onderste Nieuwsbalk)
                 </span>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${nosIsLive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-300'}`}>
-                  {nosIsLive ? 'NOS RSS Live' : 'NOS Standaard Feed'}
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${nosIsLive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
+                  {nosIsLive ? nosSourceLabel : 'Reservefeed (geen live RSS)'}
                 </span>
+                {nosFetchedAt > 0 && (
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {new Date(nosFetchedAt).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={nosRefreshing}
+                  onClick={() => loadNosFeed(effectiveConfig.category, true)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-[10px] flex items-center gap-1 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${nosRefreshing ? 'animate-spin' : ''}`} />
+                  <span>Nu verversen</span>
+                </button>
                 {!currentWidgets.ticker && (
                   <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-[10px]">
                     Ticker widget staat uit op TV
                   </span>
                 )}
                 <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px] tabular-nums">
-                  Snelheid: {newsConfig.speedSeconds}s loop
+                  Snelheid: {effectiveConfig.speedSeconds}s loop
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                    newsConfig.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'
+                    effectiveConfig.paused ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/20 text-emerald-300'
                   }`}
                 >
-                  {newsConfig.paused ? '⏸️ Gepauzeerd' : '▶️ Actief'}
+                  {effectiveConfig.paused ? '⏸️ Gepauzeerd' : '▶️ Actief'}
                 </span>
               </div>
             </div>
@@ -538,7 +974,7 @@ export const PickupControlScreen: React.FC = () => {
               <div className="flex items-center gap-2 px-3 py-1 bg-[#E3000F] text-white rounded-xl font-black shrink-0 shadow-lg">
                 <span className="text-xs font-black tracking-widest font-sans">NOS</span>
                 <span className="text-[10px] bg-black/30 px-1.5 py-0.5 rounded text-rose-100 uppercase tracking-wider font-mono">
-                  {newsConfig.category}
+                  {effectiveConfig.category}
                 </span>
               </div>
 
@@ -1178,65 +1614,147 @@ export const PickupControlScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Bottom Row: 7 Individual Interactive Widget Cards */}
+          {/* Bottom Row: Phone-Homescreen Draggable Widget Grid */}
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <div>
                 <h2 className="text-sm font-black text-white uppercase tracking-wider">
-                  2. Widgets In- en Uitschakelen op het Fullscreen Scherm
+                  2. Homescreen Widget-Indeling (Sleep &amp; Schaal)
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Elke widget die je hier aan- of uitzet past het fullscreen afhaalscherm direct aan — ook in Menukaart Focus en Afhaalbalie Focus.
+                  Sleep widgets naar het gewenste vak (of gebruik ← / →), zet ze aan/uit en kies compact (1×1) of breed (2×1).
                 </p>
               </div>
-              <span className="text-xs font-mono font-black text-amber-400 tabular-nums">
-                {activeWidgetCount} van 7 actief
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-mono font-black text-amber-400 tabular-nums">
+                  {activeWidgetCount} van {currentWidgetOrder.length} actief
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateConfig({ widgetOrder: DEFAULT_WIDGET_ORDER.map(s => ({ ...s, enabled: Boolean(currentWidgets[s.key]) })) })}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset volgorde</span>
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-              {TV_WIDGET_ITEMS.map((item) => {
-                const enabled = Boolean(currentWidgets[item.key]);
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => handleToggleWidget(item.key)}
-                    className={`p-4 rounded-2xl border-2 text-left transition flex flex-col justify-between gap-3 ${
-                      enabled
-                        ? `${item.accentClass} shadow-md`
-                        : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-2xl">{item.emoji}</span>
-                        <div>
-                          <div className="text-xs font-black text-white">{item.label}</div>
-                          <span className="text-[10px] font-mono uppercase tracking-wider opacity-75">
-                            {item.badgeText}
-                          </span>
+            {/* Phone-homescreen canvas */}
+            <div className="bg-slate-950/80 border-2 border-slate-800 rounded-[2rem] p-4 sm:p-5 shadow-inner">
+              <div className="w-16 h-1.5 bg-slate-800 rounded-full mx-auto mb-4" />
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 auto-rows-fr">
+                {currentWidgetOrder.map((slot, index) => {
+                  const meta = TV_WIDGET_ITEMS.find(m => m.key === slot.key);
+                  if (!meta) return null;
+                  const enabled = Boolean(currentWidgets[slot.key]);
+                  const isDragging = dragWidgetKey === slot.key;
+                  const isDragOver = dragOverWidgetKey === slot.key && dragWidgetKey !== slot.key;
+                  return (
+                    <div
+                      key={slot.key}
+                      draggable
+                      onDragStart={(e) => {
+                        setDragWidgetKey(slot.key);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', slot.key);
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (dragOverWidgetKey !== slot.key) setDragOverWidgetKey(slot.key);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverWidgetKey === slot.key) setDragOverWidgetKey(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const fromKey = (e.dataTransfer.getData('text/plain') as TvWidgetKey) || dragWidgetKey;
+                        if (fromKey) handleMoveWidget(fromKey, slot.key);
+                        setDragWidgetKey(null);
+                        setDragOverWidgetKey(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragWidgetKey(null);
+                        setDragOverWidgetKey(null);
+                      }}
+                      className={`${
+                        slot.span === 2 ? 'col-span-2' : 'col-span-1'
+                      } p-4 rounded-3xl border-2 text-left transition flex flex-col justify-between gap-3 cursor-grab active:cursor-grabbing select-none ${
+                        isDragging ? 'opacity-50 scale-[0.98]' : ''
+                      } ${
+                        isDragOver
+                          ? 'ring-2 ring-cyan-400 border-cyan-400 scale-[1.01]'
+                          : enabled
+                          ? `${meta.accentClass} shadow-md`
+                          : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <GripVertical className="w-4 h-4 opacity-50 shrink-0" />
+                          <span className="text-2xl shrink-0">{meta.emoji}</span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-black text-white truncate">{meta.label}</div>
+                            <span className="text-[10px] font-mono uppercase tracking-wider opacity-75">
+                              {meta.badgeText} · {slot.span === 2 ? '2×1' : '1×1'}
+                            </span>
+                          </div>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWidget(slot.key)}
+                          title={enabled ? 'Widget uitschakelen' : 'Widget inschakelen'}
+                          className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${
+                            enabled ? 'bg-emerald-500' : 'bg-slate-700'
+                          }`}
+                        >
+                          <div
+                            className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
+                              enabled ? 'translate-x-4' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
                       </div>
 
-                      {/* Crisp Tailwind Toggle Track */}
-                      <div
-                        className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${
-                          enabled ? 'bg-emerald-500' : 'bg-slate-700'
-                        }`}
-                      >
-                        <div
-                          className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${
-                            enabled ? 'translate-x-4' : 'translate-x-0'
-                          }`}
-                        />
+                      <p className="text-[11px] leading-snug opacity-85 line-clamp-2">{meta.desc}</p>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={index === 0}
+                            onClick={() => handleShiftWidget(slot.key, -1)}
+                            className="p-1.5 rounded-lg bg-black/25 hover:bg-black/40 disabled:opacity-30 text-white"
+                            title="Eerder plaatsen"
+                          >
+                            <ArrowLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={index === currentWidgetOrder.length - 1}
+                            onClick={() => handleShiftWidget(slot.key, 1)}
+                            className="p-1.5 rounded-lg bg-black/25 hover:bg-black/40 disabled:opacity-30 text-white"
+                            title="Later plaatsen"
+                          >
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWidgetSpan(slot.key)}
+                          className="px-2 py-1 rounded-lg bg-black/25 hover:bg-black/40 text-white text-[10px] font-bold flex items-center gap-1"
+                          title="Wissel tussen 1×1 en 2×1 formaat"
+                        >
+                          {slot.span === 2 ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                          <span>{slot.span === 2 ? 'Breed (2×1)' : 'Compact (1×1)'}</span>
+                        </button>
                       </div>
                     </div>
-
-                    <p className="text-[11px] leading-snug opacity-85">{item.desc}</p>
-                  </button>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

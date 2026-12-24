@@ -10,6 +10,7 @@ import { BrandLogo } from '../BrandLogo';
 import { 
   getNewsConfig, 
   saveNewsConfig,
+  getEffectiveTvConfig,
   getCustomNewsItems, 
   fetchLiveNosFeed,
   fetchNlWeatherSummary,
@@ -289,7 +290,22 @@ export const PickupScreen: React.FC = () => {
     window.addEventListener('wd_remote_tv_mode', handleRemoteTvMode);
     return () => window.removeEventListener('wd_remote_tv_mode', handleRemoteTvMode);
   }, []);
-  const initialNewsCfg = React.useMemo(() => getNewsConfig(), []);
+  const [tvDeviceId, setTvDeviceId] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlTv = (params.get('tv') || '').trim();
+      if (urlTv && urlTv !== '1' && urlTv.toLowerCase() !== 'true' && urlTv.toLowerCase() !== 'tv') {
+        localStorage.setItem('wd_tv_device_id', urlTv);
+        return urlTv;
+      }
+      return localStorage.getItem('wd_tv_device_id') || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const initialNewsCfg = React.useMemo(() => getEffectiveTvConfig(getNewsConfig(), tvDeviceId), [tvDeviceId]);
   const [tvView, setTvView] = useState<TvViewMode>(() =>
     embedOptions.hasExplicitViewParam ? embedOptions.initialView : (initialNewsCfg.tvView || 'split')
   );
@@ -298,7 +314,7 @@ export const PickupScreen: React.FC = () => {
   const [dateStr, setDateStr] = useState<string>('');
   const [clockStyle, setClockStyle] = useState<TvClockStyle>(() => initialNewsCfg.clockStyle || 'pixel');
 
-  // Active Widgets Toggles (synced with TV & Nieuws Beheer + Setup Modal)
+  // Active Widgets Toggles (synced with TV Beheer + Setup Modal)
   const [activeWidgets, setActiveWidgets] = useState<TvWidgetsConfig>(() => ({
     ...DEFAULT_TV_WIDGETS,
     ...(initialNewsCfg.widgets || {})
@@ -315,7 +331,7 @@ export const PickupScreen: React.FC = () => {
   // Sync with NewsConfig (TV Layout/Widgets/View/ClockStyle)
   useEffect(() => {
     const handleSync = () => {
-      const cfg = getNewsConfig();
+      const cfg = getEffectiveTvConfig(getNewsConfig(), tvDeviceId);
       if (cfg.widgets) setActiveWidgets({ ...DEFAULT_TV_WIDGETS, ...cfg.widgets });
       if (cfg.layout) setLayoutRatio(cfg.layout);
       if (cfg.clockStyle) setClockStyle(cfg.clockStyle);
@@ -327,7 +343,7 @@ export const PickupScreen: React.FC = () => {
     handleSync();
     window.addEventListener('wd_news_config_updated', handleSync);
     return () => window.removeEventListener('wd_news_config_updated', handleSync);
-  }, [embedOptions.hasExplicitViewParam]);
+  }, [embedOptions.hasExplicitViewParam, tvDeviceId]);
   const [showNewsModal, setShowNewsModal] = useState<boolean>(false);
   const [newsArticles, setNewsArticles] = useState<Array<{ title: string; link: string; pubDate?: string; description?: string }>>([
     { title: 'Kabinet presenteert nieuwe plannen voor verduurzaming van de horeca', link: 'https://nos.nl' },
@@ -335,12 +351,12 @@ export const PickupScreen: React.FC = () => {
     { title: 'Nederlandse atleten behalen goud op de Europese kampioenschappen', link: 'https://nos.nl' },
     { title: 'Nieuwe technologische doorbraak in AI en automatisering aangekondigd', link: 'https://nos.nl' }
   ]);
-  const [newsConfigState, setNewsConfigState] = useState<NewsTickerConfig>(getNewsConfig());
+  const [newsConfigState, setNewsConfigState] = useState<NewsTickerConfig>(() => getEffectiveTvConfig(getNewsConfig(), tvDeviceId));
   const [customNewsItems, setCustomNewsItems] = useState<NewsItem[]>(getCustomNewsItems());
 
   useEffect(() => {
     const handleSync = () => {
-      const cfg = getNewsConfig();
+      const cfg = getEffectiveTvConfig(getNewsConfig(), tvDeviceId);
       setNewsConfigState(cfg);
       setCustomNewsItems(getCustomNewsItems());
       setNosCategory(cfg.category);
@@ -368,7 +384,7 @@ export const PickupScreen: React.FC = () => {
       window.removeEventListener('storage', handleSync);
       if (ch) ch.close();
     };
-  }, []);
+  }, [tvDeviceId]);
 
   const [nosIsLive, setNosIsLive] = useState<boolean>(false);
   const [weatherLabel, setWeatherLabel] = useState<string>('🌤️ WEERBERICHT NL: 18°C · Licht bewolkt & droog · Wind 3 Bft');
@@ -1776,7 +1792,7 @@ export const PickupScreen: React.FC = () => {
                     Geen TV-widgets actief
                   </h2>
                   <p className="text-[length:calc(clamp(0.85rem,1.05vw,1.35rem)*var(--tv-k,1))] text-slate-400 mt-1 max-w-lg">
-                    Schakel widgets in via TV &amp; Nieuws Beheer → TV Scherm &amp; Widgets om dit scherm direct te vullen.
+                    Schakel widgets in via TV Beheer → TV Scherm &amp; Widgets om dit scherm direct te vullen.
                   </p>
                 </div>
               );
@@ -2886,8 +2902,29 @@ export const PickupScreen: React.FC = () => {
                 </div>
               </div>
               <p className="text-[10px] text-slate-400">
-                Tip: In <span className="text-amber-300 font-bold">TV &amp; Nieuws Beheer → Personalisatie &amp; TV Grootte</span> stel je ook eigen titels, welkomstbanner, Dagdeal en lettergrootte van nummers in.
+                Tip: In <span className="text-amber-300 font-bold">TV Beheer → Personalisatie &amp; TV Grootte</span> stel je ook eigen titels, welkomstbanner, Dagdeal en lettergrootte van nummers in.
               </p>
+              <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  TV-profiel ID (voor aparte bediening in TV Beheer)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={tvDeviceId}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setTvDeviceId(val);
+                      try {
+                        if (val) localStorage.setItem('wd_tv_device_id', val);
+                        else localStorage.removeItem('wd_tv_device_id');
+                      } catch {}
+                    }}
+                    placeholder="Leeg = volg Alle TV's (of typ bijv. tv-bar)"
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono focus:border-cyan-400 outline-none"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Section 3: TV Scherm Modus & Indeling */}

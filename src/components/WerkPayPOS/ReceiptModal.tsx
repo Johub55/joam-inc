@@ -5,7 +5,7 @@ import { showToast } from '../../services/appToast';
 import { RECEIPT_SIZE_PRESETS, ReceiptSizeId, receiptPrinter, resolveOrderTrackingUrl } from '../../services/receiptPrinter';
 import { BarcodeGraphic } from './BarcodeGraphic';
 import { QrCodeGraphic } from './QrCodeGraphic';
-import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock, Wifi } from 'lucide-react';
+import { Printer, X, CheckCircle2, Clock, Usb, Bluetooth, Cable, Receipt, Zap, Lock, Wifi, Gift } from 'lucide-react';
 
 export const ReceiptModal: React.FC = () => {
   const {
@@ -21,6 +21,8 @@ export const ReceiptModal: React.FC = () => {
     canAccountPrint,
     printOrderSmart,
     printCustomReceiptSmart,
+    printGiftCardReceipt,
+    giftCards,
     scanAndSyncPrinterHost,
     deviceId
   } = useApp();
@@ -43,6 +45,49 @@ export const ReceiptModal: React.FC = () => {
     ? canAccountPrint(currentPosUser, activeReceiptOrder.paymentMethod)
     : false;
 
+  const orderGiftCards = React.useMemo(() => {
+    if (!activeReceiptOrder?.items?.length) return [];
+    const results: Array<{
+      code: string;
+      current_balance: number;
+      initial_balance: number;
+      recipient_name?: string;
+      sender_name?: string;
+      message?: string;
+    }> = [];
+    const seen = new Set<string>();
+    for (const item of activeReceiptOrder.items) {
+      const note = String(item.itemNote || '');
+      const codeMatch = note.match(/Code:\s*(GC-[A-Z0-9-]+)/i);
+      const isGiftLine = Boolean(codeMatch) || /cadeaukaart/i.test(String(item.name || ''));
+      if (!isGiftLine) continue;
+      const code = (codeMatch?.[1] || '').toUpperCase();
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      const matched = giftCards.find(g => g.code.toUpperCase() === code);
+      const voorMatch = note.match(/Voor:\s*([^·|]+)/i);
+      const vanMatch = note.match(/Van:\s*([^·|]+)/i);
+      const amount = Number(item.price || 0);
+      results.push({
+        code,
+        current_balance: matched ? Number(matched.current_balance) : amount,
+        initial_balance: matched ? Number(matched.initial_balance || matched.current_balance) : amount,
+        recipient_name: matched?.recipient_name || (voorMatch?.[1]?.trim() || undefined),
+        sender_name: matched?.sender_name || (vanMatch?.[1]?.trim() || undefined),
+        message: matched?.notes || `Gekocht bij bestelling #${activeReceiptOrder.no}`
+      });
+    }
+    return results;
+  }, [activeReceiptOrder, giftCards]);
+
+  const scheduleSeparateGiftCards = React.useCallback((cards: typeof orderGiftCards) => {
+    cards.forEach((gc, idx) => {
+      window.setTimeout(() => {
+        printGiftCardReceipt(gc, { openPreviewOnFallback: false }).catch(() => {});
+      }, 1400 * (idx + 1));
+    });
+  }, [printGiftCardReceipt]);
+
   useEffect(() => {
     if (!activeReceiptOrder) return;
     if (!receiptPrinterConfig.autoPrintOnOrder || !allowedToPrint) return;
@@ -58,6 +103,9 @@ export const ReceiptModal: React.FC = () => {
         .then((res) => {
           if (res.success) {
             showToast(res.message, 'success');
+            if (orderGiftCards.length > 0) {
+              scheduleSeparateGiftCards(orderGiftCards);
+            }
           } else if (res.mode === 'awaiting_approval') {
             showToast(res.message, 'warning');
           } else if (receiptPrinterConfig.printMode === 'browser') {
@@ -79,7 +127,9 @@ export const ReceiptModal: React.FC = () => {
     allowedToPrint,
     activePrinterHost,
     printOrderSmart,
-    isA4
+    isA4,
+    orderGiftCards,
+    scheduleSeparateGiftCards
   ]);
 
   if (!activeReceiptOrder && !activeCustomReceipt) return null;
@@ -350,6 +400,13 @@ export const ReceiptModal: React.FC = () => {
       const res = await printOrderSmart(activeReceiptOrder);
       if (res.success) {
         showToast(res.message, 'success');
+        if (orderGiftCards.length > 0) {
+          scheduleSeparateGiftCards(orderGiftCards);
+          showToast(
+            `${orderGiftCards.length} cadeaukaart${orderGiftCards.length > 1 ? 'en worden' : ' wordt'} apart geprint.`,
+            'info'
+          );
+        }
       } else if (res.mode === 'blocked' || res.mode === 'awaiting_approval') {
         showToast(res.message, 'warning');
       } else {
@@ -357,6 +414,26 @@ export const ReceiptModal: React.FC = () => {
       }
     } catch (e: any) {
       showToast(e?.message || 'Printen mislukt.', 'error');
+    } finally {
+      setPrinterBusy(false);
+    }
+  };
+
+  const handlePrintGiftCardsOnly = async () => {
+    if (orderGiftCards.length === 0) return;
+    setPrinterBusy(true);
+    try {
+      if (orderGiftCards.length === 1) {
+        await printGiftCardReceipt(orderGiftCards[0], { openPreviewOnFallback: true });
+      } else {
+        for (let i = 0; i < orderGiftCards.length; i++) {
+          const gc = orderGiftCards[i];
+          if (i > 0) {
+            await new Promise(resolve => window.setTimeout(resolve, 1400));
+          }
+          await printGiftCardReceipt(gc, { openPreviewOnFallback: i === 0 && !activePrinterHost });
+        }
+      }
     } finally {
       setPrinterBusy(false);
     }
@@ -705,6 +782,20 @@ export const ReceiptModal: React.FC = () => {
             <div className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-400 text-center">
               Bon printen is uitgeschakeld voor dit account.
             </div>
+          )}
+
+          {(allowedToPrint || isJoas) && orderGiftCards.length > 0 && (
+            <button
+              type="button"
+              disabled={printerBusy}
+              onClick={handlePrintGiftCardsOnly}
+              className="w-full py-2.5 rounded-xl text-xs font-black bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 flex items-center justify-center gap-1.5 transition"
+            >
+              <Gift className="w-4 h-4 text-amber-300" />
+              <span>
+                Print Cadeaukaart{orderGiftCards.length > 1 ? `en (${orderGiftCards.length})` : ''} Apart
+              </span>
+            </button>
           )}
 
           <button

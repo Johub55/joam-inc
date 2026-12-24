@@ -1,40 +1,302 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
-import { ShoppingBag, ArrowLeft, ShieldCheck, Link, Monitor, CheckCircle2, Lock } from 'lucide-react';
+import { resolveOrderTrackingUrl } from '../../services/receiptPrinter';
+import { QrCodeGraphic } from './QrCodeGraphic';
+import {
+  ShoppingBag,
+  ArrowLeft,
+  Link,
+  Monitor,
+  CheckCircle2,
+  Lock,
+  Maximize2,
+  Minimize2,
+  QrCode,
+  Copy,
+  Tag,
+  Clock
+} from 'lucide-react';
 import { showToast } from '../../services/appToast';
+import type { CartItem } from '../../types';
+
+interface DisplayDiscount {
+  type: string;
+  val: number;
+  code?: string;
+  label: string;
+}
+
+interface DisplaySnapshot {
+  terminalId: string;
+  deviceId?: string;
+  terminalName?: string;
+  pairCode?: string;
+  cart: CartItem[];
+  orderNo: number;
+  appliedDiscount?: DisplayDiscount;
+  lastPaidOrder?: { no: number; total: number; ts: number };
+  ts: number;
+}
 
 export const CounterCustomerDisplayScreen: React.FC = () => {
-  const { cart, orderNo, setPosScreen, customBranding, brandConfig, isLoggedInStaff, currentPosUser } = useApp();
+  const {
+    cart,
+    orderNo,
+    appliedDiscount,
+    deviceId,
+    myPairingCode,
+    activeSessions,
+    setPosScreen,
+    customBranding,
+    brandConfig,
+    currentPosUser
+  } = useApp();
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   const [linkedTerminalId, setLinkedTerminalId] = useState<string>(() => {
     try {
-      return localStorage.getItem('wd_customer_display_terminal') || 'Kassa-Terminal-1';
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = (params.get('kassa') || params.get('terminal') || '').trim();
+      if (fromUrl) {
+        localStorage.setItem('wd_customer_display_terminal', fromUrl);
+        return fromUrl;
+      }
+      return localStorage.getItem('wd_customer_display_terminal') || deviceId || 'Kassa-Terminal-1';
     } catch {
-      return 'Kassa-Terminal-1';
+      return deviceId || 'Kassa-Terminal-1';
     }
   });
+
   const [isPairing, setIsPairing] = useState<boolean>(false);
   const [pairingInput, setPairingInput] = useState<string>(linkedTerminalId);
+  const [pairCodeInput, setPairCodeInput] = useState<string>('');
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  // Synced snapshot from paired POS terminal (BroadcastChannel + localStorage fallback)
+  const [remoteSnapshot, setRemoteSnapshot] = useState<DisplaySnapshot | null>(null);
+  const [thankYouOrder, setThankYouOrder] = useState<{ no: number; total: number; ts: number } | null>(null);
 
   const brandName = customBranding?.storeName || brandConfig.name;
   const brandEmoji = customBranding?.logoEmoji || brandConfig.logoEmoji;
 
-  const subtotal = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1), 0);
+  // Live clock for idle welcome screen
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-  const handleSavePairing = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = pairingInput.trim();
+  // Fullscreen event listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Listen to BroadcastChannel + localStorage for paired terminal updates
+  useEffect(() => {
+    const readStored = () => {
+      try {
+        const direct = localStorage.getItem(`wd_cdisplay_state_${linkedTerminalId}`);
+        if (direct) {
+          const parsed = JSON.parse(direct) as DisplaySnapshot;
+          setRemoteSnapshot(parsed);
+          return;
+        }
+        const latest = localStorage.getItem('wd_cdisplay_latest');
+        if (latest) {
+          const parsed = JSON.parse(latest) as DisplaySnapshot;
+          if (
+            parsed.terminalId === linkedTerminalId ||
+            parsed.deviceId === linkedTerminalId ||
+            parsed.pairCode === linkedTerminalId
+          ) {
+            setRemoteSnapshot(parsed);
+          }
+        }
+      } catch {}
+    };
+
+    readStored();
+
+    const applySnapshot = (snap: DisplaySnapshot | null | undefined) => {
+      if (!snap || typeof snap !== 'object') return;
+      const matches =
+        snap.terminalId === linkedTerminalId ||
+        snap.deviceId === linkedTerminalId ||
+        (snap.pairCode && snap.pairCode === linkedTerminalId);
+      if (!matches) return;
+      setRemoteSnapshot(snap);
+      if (snap.lastPaidOrder && Date.now() - snap.lastPaidOrder.ts < 8500) {
+        setThankYouOrder(snap.lastPaidOrder);
+      }
+    };
+
+    let ch: BroadcastChannel | null = null;
+    try {
+      if ('BroadcastChannel' in window) {
+        ch = new BroadcastChannel('wd_customer_display_sync');
+        ch.onmessage = (ev) => applySnapshot(ev.data as DisplaySnapshot);
+      }
+    } catch {}
+
+    const onStorage = (ev: StorageEvent) => {
+      if (
+        ev.key === `wd_cdisplay_state_${linkedTerminalId}` ||
+        ev.key === 'wd_cdisplay_latest'
+      ) {
+        if (!ev.newValue) return;
+        try {
+          applySnapshot(JSON.parse(ev.newValue) as DisplaySnapshot);
+        } catch {}
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      if (ch) ch.close();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [linkedTerminalId]);
+
+  // Auto-dismiss thank-you screen after 8 seconds
+  useEffect(() => {
+    if (!thankYouOrder) return;
+    const remaining = Math.max(0, 8000 - (Date.now() - thankYouOrder.ts));
+    if (remaining <= 0) {
+      setThankYouOrder(null);
+      return;
+    }
+    const t = window.setTimeout(() => setThankYouOrder(null), remaining);
+    return () => window.clearTimeout(t);
+  }, [thankYouOrder]);
+
+  const isPairedToSelf =
+    linkedTerminalId === deviceId ||
+    linkedTerminalId === myPairingCode?.slice(-4);
+
+  const displayCart: CartItem[] = remoteSnapshot && !isPairedToSelf
+    ? remoteSnapshot.cart || []
+    : remoteSnapshot && remoteSnapshot.ts > 0 && cart.length === 0 && (remoteSnapshot.cart || []).length > 0
+    ? remoteSnapshot.cart
+    : cart;
+
+  const displayOrderNo = remoteSnapshot && !isPairedToSelf
+    ? remoteSnapshot.orderNo || orderNo
+    : orderNo;
+
+  const displayDiscount: DisplayDiscount = (remoteSnapshot && !isPairedToSelf
+    ? remoteSnapshot.appliedDiscount
+    : appliedDiscount) || { type: 'none', val: 0, label: 'Geen' };
+
+  const subtotal = useMemo(
+    () => displayCart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1), 0),
+    [displayCart]
+  );
+
+  const discountAmount = useMemo(() => {
+    if (!displayDiscount || displayDiscount.type === 'none' || !displayDiscount.val) return 0;
+    if (displayDiscount.type === 'percent') {
+      return Math.min(subtotal, Math.max(0, subtotal * (Number(displayDiscount.val) / 100)));
+    }
+    if (displayDiscount.type === 'fixed') {
+      return Math.min(subtotal, Math.max(0, Number(displayDiscount.val)));
+    }
+    return 0;
+  }, [displayDiscount, subtotal]);
+
+  const finalTotal = Math.max(0, subtotal - discountAmount);
+
+  const liveKassaSessions = useMemo(() => {
+    const list = (activeSessions || []).filter(
+      (s: any) => s?.deviceId && s?.posScreen !== 'kassa_klanten_scherm'
+    );
+    // Prioritize POS/kassa terminals
+    return [...list].sort((a: any, b: any) => {
+      const aK = a?.posScreen === 'kassa' ? 0 : 1;
+      const bK = b?.posScreen === 'kassa' ? 0 : 1;
+      return aK - bK;
+    });
+  }, [activeSessions]);
+
+  const pairingQrUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('screen', 'customer_display');
+      url.searchParams.set('kassa', linkedTerminalId || deviceId);
+      return url.toString();
+    } catch {
+      return '';
+    }
+  }, [linkedTerminalId, deviceId]);
+
+  const applyPairing = (targetId: string, label?: string) => {
+    const clean = targetId.trim();
     if (!clean) {
       showToast('Voer een geldige kassa / terminal ID in.', 'warning');
       return;
     }
     setLinkedTerminalId(clean);
+    setPairingInput(clean);
     try {
       localStorage.setItem('wd_customer_display_terminal', clean);
     } catch {}
     setIsPairing(false);
-    showToast(`Kassa klanten scherm succesvol gekoppeld aan ${clean}!`, 'success');
+    showToast(`Klanten scherm gekoppeld aan ${label || clean}!`, 'success');
+  };
+
+  const handleSavePairing = (e: React.FormEvent) => {
+    e.preventDefault();
+    applyPairing(pairingInput);
+  };
+
+  const handlePairByCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = pairCodeInput.trim();
+    if (!/^\d{4}$/.test(code)) {
+      showToast('Voer een geldige 4-cijferige koppelcode in.', 'warning');
+      return;
+    }
+    try {
+      const latestRaw = localStorage.getItem('wd_cdisplay_latest');
+      if (latestRaw) {
+        const latest = JSON.parse(latestRaw) as DisplaySnapshot;
+        if (latest?.pairCode === code && latest?.terminalId) {
+          applyPairing(latest.terminalId, latest.terminalName || `Kassa (${code})`);
+          setPairCodeInput('');
+          return;
+        }
+      }
+    } catch {}
+    applyPairing(code, `Koppelcode ${code}`);
+    setPairCodeInput('');
+  };
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await (containerRef.current || document.documentElement).requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      showToast('Fullscreen wordt niet ondersteund door deze browser.', 'warning');
+    }
+  };
+
+  const handleCopyPairUrl = async () => {
+    if (!pairingQrUrl) return;
+    try {
+      await navigator.clipboard.writeText(pairingQrUrl);
+      showToast('Koppellink gekopieerd!', 'success');
+    } catch {
+      showToast(pairingQrUrl, 'info');
+    }
   };
 
   const isStaff = Boolean(
@@ -69,141 +331,333 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
   }
 
   return (
-    <div className="flex-1 min-h-0 bg-slate-950 text-white flex flex-col overflow-y-auto custom-scroll p-6 sm:p-10 space-y-8">
-      {/* Top Bar */}
-      <div className="flex items-center justify-between pb-6 border-b border-slate-800 flex-wrap gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-3xl shadow-lg">
-            {brandEmoji}
-          </div>
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2 flex-wrap">
-              <span>{brandName}</span>
-              <span className="text-xs px-2.5 py-1 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono">
-                Kassa Klanten Scherm • Bestelling #{orderNo}
-              </span>
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-400 flex items-center gap-2 mt-1">
-              <Monitor className="w-4 h-4 text-emerald-400" />
-              <span>Gekoppelde Kassa: <strong className="text-emerald-300">{linkedTerminalId}</strong></span>
-              <span>·</span>
-              <span>Medewerker: <strong className="text-cyan-300">@{currentPosUser?.username || 'staf'}</strong></span>
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div
+      ref={containerRef}
+      className="flex-1 min-h-0 bg-slate-950 text-white flex flex-col overflow-y-auto custom-scroll relative"
+    >
+      {/* Subtle floating controls when in Fullscreen mode */}
+      {isFullscreen && (
+        <div className="fixed top-4 right-4 z-40 flex items-center gap-1.5 opacity-25 hover:opacity-100 focus-within:opacity-100 transition-opacity">
           <button
             type="button"
             onClick={() => setIsPairing(true)}
-            className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-cyan-300 font-bold text-xs border border-cyan-500/30 flex items-center gap-2 transition"
+            className="p-2 rounded-xl bg-slate-900/90 border border-slate-700 text-cyan-300 shadow-lg"
+            title="Koppeling beheren"
           >
             <Link className="w-4 h-4" />
-            <span>Koppeling Wijzigen</span>
           </button>
           <button
             type="button"
-            onClick={() => setPosScreen('kassa')}
-            className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 font-bold text-xs border border-slate-700 flex items-center gap-2 transition"
+            onClick={handleToggleFullscreen}
+            className="p-2 rounded-xl bg-slate-900/90 border border-slate-700 text-white shadow-lg"
+            title="Fullscreen sluiten"
           >
-            <ArrowLeft className="w-4 h-4 text-cyan-400" />
-            <span>Terug naar Kassa</span>
+            <Minimize2 className="w-4 h-4" />
           </button>
-        </div>
-      </div>
-
-      {/* Pairing Modal */}
-      {isPairing && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <form onSubmit={handleSavePairing} className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-md p-6 space-y-4 shadow-2xl">
-            <h3 className="font-bold text-base text-white flex items-center gap-2">
-              <Link className="w-5 h-5 text-cyan-400" />
-              <span>Koppel Klanten Scherm aan Kassa / Terminal</span>
-            </h3>
-            <p className="text-xs text-slate-400">
-              Voer de unieke ID of naam van de kassa in waarmee dit klanten scherm synchroniseert.
-            </p>
-            <div>
-              <label className="text-slate-300 font-bold block mb-1 text-xs">Kassa / Terminal ID</label>
-              <input
-                type="text"
-                required
-                value={pairingInput}
-                onChange={e => setPairingInput(e.target.value)}
-                placeholder="bv. Kassa-Balie-Noord-1"
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-white font-mono text-sm focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsPairing(false)}
-                className="flex-1 py-2.5 rounded-xl font-bold bg-slate-800 text-slate-300 text-xs"
-              >
-                Annuleren
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl font-black bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs shadow"
-              >
-                Koppeling Opslaan
-              </button>
-            </div>
-          </form>
         </div>
       )}
 
-      {/* Main Display Area */}
-      <div className="max-w-4xl mx-auto w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-          <h2 className="text-xl font-black text-white flex items-center gap-2">
-            <ShoppingBag className="w-6 h-6 text-cyan-400" />
-            <span>Live Overzicht Gescande Artikelen ({cart.length})</span>
-          </h2>
-          <span className="text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono font-bold">
-            Gekoppeld aan {linkedTerminalId}
-          </span>
-        </div>
-
-        {cart.length === 0 ? (
-          <div className="py-20 text-center space-y-4">
-            <div className="w-20 h-20 rounded-3xl bg-slate-950 border border-slate-800 flex items-center justify-center mx-auto text-3xl text-slate-600 shadow-inner">
-              🛒
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-lg font-bold text-white">Klaar voor de volgende klant</h3>
-              <p className="text-xs text-slate-400">Artikelen die op de kassa worden aangeslagen verschijnen hier direct live.</p>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {cart.map((item) => (
-              <div
-                key={item.id}
-                className="p-5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-4 text-sm sm:text-base"
-              >
-                <div className="space-y-1">
-                  <div className="font-extrabold text-white text-base sm:text-lg">
-                    {item.qty}x {item.name}
-                  </div>
-                  {item.itemNote && (
-                    <div className="text-xs text-amber-300 font-mono">Notitie: {item.itemNote}</div>
-                  )}
-                </div>
-                <div className="font-black text-lg text-cyan-400 tabular-nums">
-                  {euro(item.price * item.qty)}
-                </div>
+      <div className={`flex-1 flex flex-col ${isFullscreen ? 'p-6 sm:p-12 justify-center' : 'p-6 sm:p-10 space-y-8'}`}>
+        {/* Standard Top Bar (hidden in Fullscreen) */}
+        {!isFullscreen && (
+          <div className="flex items-center justify-between pb-6 border-b border-slate-800 flex-wrap gap-4">
+            <div className="flex items-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center text-3xl shadow-lg">
+                {brandEmoji}
               </div>
-            ))}
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2 flex-wrap">
+                  <span>{brandName}</span>
+                  <span className="text-xs px-2.5 py-1 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono">
+                    Klantenscherm · #{displayOrderNo}
+                  </span>
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-400 flex items-center gap-2 mt-1 flex-wrap">
+                  <Monitor className="w-4 h-4 text-emerald-400" />
+                  <span>Gekoppeld aan: <strong className="text-emerald-300">{remoteSnapshot?.terminalName || linkedTerminalId}</strong></span>
+                  <span>·</span>
+                  <span>Code: <strong className="text-cyan-300 font-mono">{myPairingCode?.slice(-4)}</strong></span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow transition"
+              >
+                <Maximize2 className="w-4 h-4" />
+                <span>Fullscreen</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPairingInput(linkedTerminalId); setIsPairing(true); }}
+                className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-cyan-300 font-bold text-xs border border-cyan-500/30 flex items-center gap-2 transition"
+              >
+                <Link className="w-4 h-4" />
+                <span>Koppelen</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPosScreen('kassa')}
+                className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 font-bold text-xs border border-slate-700 flex items-center gap-2 transition"
+              >
+                <ArrowLeft className="w-4 h-4 text-cyan-400" />
+                <span>Terug naar Kassa</span>
+              </button>
+            </div>
           </div>
         )}
 
-        <div className="pt-6 border-t border-slate-800 flex items-center justify-between">
-          <span className="text-lg font-bold text-slate-300">Totaal te voldoen</span>
-          <span className="text-3xl sm:text-4xl font-black text-emerald-400 tabular-nums">
-            {euro(subtotal)}
-          </span>
-        </div>
+        {/* Pairing Modal (Live picker + 4-digit code + QR link) */}
+        {isPairing && (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-2xl p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto custom-scroll">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-black text-base text-white flex items-center gap-2">
+                  <Link className="w-5 h-5 text-cyan-400" />
+                  <span>Klanten Scherm Koppelen</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsPairing(false)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Sluiten
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-4">
+                  {/* 1-Click Live Terminals */}
+                  <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                    <div className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
+                      <Monitor className="w-4 h-4" />
+                      <span>1. Kies actieve kassa (1 klik)</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto custom-scroll">
+                      <button
+                        type="button"
+                        onClick={() => applyPairing(deviceId, 'Dit apparaat (lokaal)')}
+                        className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold border flex items-center justify-between transition ${
+                          linkedTerminalId === deviceId
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-600'
+                        }`}
+                      >
+                        <span>Dit apparaat (lokaal)</span>
+                        <span className="text-[10px] font-mono text-emerald-400">Online</span>
+                      </button>
+
+                      {liveKassaSessions
+                        .filter((s: any) => s.deviceId !== deviceId)
+                        .map((s: any) => (
+                          <button
+                            key={s.deviceId}
+                            type="button"
+                            onClick={() => applyPairing(s.deviceId, s.deviceName || s.userName || s.deviceId)}
+                            className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold border flex items-center justify-between transition ${
+                              linkedTerminalId === s.deviceId
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-600'
+                            }`}
+                          >
+                            <span className="truncate">{s.deviceName || s.userName || 'Kassa'}</span>
+                            <span className="text-[10px] font-mono text-emerald-400 shrink-0 ml-2">
+                              {s.posScreen === 'kassa' ? 'Kassa' : s.posScreen}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  </div>
+
+                  {/* 4-digit pairing code */}
+                  <form onSubmit={handlePairByCode} className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                    <label className="text-xs font-black text-amber-300 block">
+                      2. Koppel via 4-cijferige code
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        maxLength={4}
+                        value={pairCodeInput}
+                        onChange={(e) => setPairCodeInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="bv. 4821"
+                        className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono text-sm tracking-widest text-center focus:border-amber-400 outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs"
+                      >
+                        Koppel
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Manual Terminal ID */}
+                  <form onSubmit={handleSavePairing} className="space-y-2">
+                    <label className="text-[11px] text-slate-400 font-bold block">Of handmatig Terminal ID:</label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={pairingInput}
+                        onChange={(e) => setPairingInput(e.target.value)}
+                        placeholder="bv. Kassa-Balie-1"
+                        className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono text-xs focus:border-cyan-400 outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs"
+                      >
+                        Opslaan
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* 3. QR-code link for opening paired display on a second screen/tablet */}
+                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col items-center justify-center text-center space-y-3">
+                  <div className="text-xs font-black text-cyan-300 flex items-center gap-1.5">
+                    <QrCode className="w-4 h-4" />
+                    <span>3. Open op tweede scherm (QR)</span>
+                  </div>
+                  {pairingQrUrl && (
+                    <div className="p-3 bg-white rounded-2xl shadow-lg">
+                      <QrCodeGraphic data={pairingQrUrl} size={156} align="center" />
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-400 max-w-xs">
+                    Scan deze QR-code met een tablet of tweede scherm om direct gekoppeld te openen.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleCopyPairUrl}
+                    className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Kopieer koppellink</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Thank You Screen after Checkout (8 seconds with OrderRadar QR) */}
+        {thankYouOrder ? (
+          <div className="max-w-3xl mx-auto w-full bg-slate-900 border-2 border-emerald-500/50 rounded-3xl p-8 sm:p-12 shadow-2xl text-center space-y-6">
+            <div className="w-20 h-20 rounded-full bg-emerald-500/20 border-2 border-emerald-400 flex items-center justify-center mx-auto text-emerald-400">
+              <CheckCircle2 className="w-10 h-10" />
+            </div>
+            <div className="space-y-2">
+              <div className="text-xs uppercase tracking-widest font-black text-emerald-400">
+                Betaling gelukt
+              </div>
+              <h2 className="text-3xl sm:text-5xl font-black text-white">
+                Bedankt voor je bestelling #{thankYouOrder.no}!
+              </h2>
+              <p className="text-lg font-bold text-slate-300 tabular-nums">
+                Totaal betaald: <span className="text-emerald-400">{euro(thankYouOrder.total)}</span>
+              </p>
+            </div>
+
+            <div className="inline-flex flex-col items-center gap-3 p-5 rounded-3xl bg-slate-950 border border-slate-800">
+              <div className="p-2.5 bg-white rounded-2xl">
+                <QrCodeGraphic data={resolveOrderTrackingUrl(thankYouOrder.no)} size={148} align="center" />
+              </div>
+              <span className="text-xs font-bold text-slate-300">
+                Scan om je bestelling live te volgen
+              </span>
+            </div>
+          </div>
+        ) : displayCart.length === 0 ? (
+          /* Idle Welcome & Clock Screen */
+          <div className="max-w-4xl mx-auto w-full bg-slate-900 border border-slate-800 rounded-3xl p-10 sm:p-16 shadow-2xl text-center space-y-6">
+            <div className="w-24 h-24 rounded-3xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center mx-auto text-5xl shadow-inner">
+              {brandEmoji}
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
+                Welkom bij {brandName}
+              </h2>
+              <p className="text-sm sm:text-base text-slate-400">
+                Je artikelen en het totaalbedrag verschijnen hier live zodra ze worden aangeslagen.
+              </p>
+            </div>
+            <div className="pt-4 inline-flex flex-col items-center gap-1 px-8 py-4 rounded-2xl bg-slate-950 border border-slate-800">
+              <div className="flex items-center gap-2 text-3xl sm:text-5xl font-black font-mono text-cyan-300 tabular-nums">
+                <Clock className="w-7 h-7 sm:w-9 sm:h-9 text-cyan-400/80" />
+                <span>
+                  {now.toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              </div>
+              <span className="text-xs sm:text-sm font-bold text-slate-400 capitalize">
+                {now.toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' })}
+              </span>
+            </div>
+          </div>
+        ) : (
+          /* Live Cart Overview */
+          <div className="max-w-4xl mx-auto w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800 flex-wrap gap-2">
+              <h2 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
+                <ShoppingBag className="w-6 h-6 text-cyan-400" />
+                <span>Uw Bestelling ({displayCart.reduce((s, i) => s + Number(i.qty || 1), 0)})</span>
+              </h2>
+              <span className="text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono font-bold">
+                Bon #{displayOrderNo}
+              </span>
+            </div>
+
+            <div className="space-y-3 max-h-[52vh] overflow-y-auto custom-scroll pr-1">
+              {displayCart.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-4 text-sm sm:text-base"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-extrabold text-white text-base sm:text-xl">
+                      {item.qty}× {item.name}
+                    </div>
+                    {item.itemNote && (
+                      <div className="text-xs text-amber-300 font-mono truncate">{item.itemNote}</div>
+                    )}
+                  </div>
+                  <div className="font-black text-lg sm:text-xl text-cyan-400 tabular-nums shrink-0">
+                    {euro(item.price * item.qty)}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="pt-5 border-t border-slate-800 space-y-2.5">
+              {discountAmount > 0 && (
+                <>
+                  <div className="flex items-center justify-between text-sm text-slate-400">
+                    <span>Subtotaal</span>
+                    <span className="font-mono tabular-nums">{euro(subtotal)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm text-emerald-400 font-bold">
+                    <span className="flex items-center gap-1.5">
+                      <Tag className="w-4 h-4" />
+                      <span>Korting ({displayDiscount.label || displayDiscount.code})</span>
+                    </span>
+                    <span className="font-mono tabular-nums">-{euro(discountAmount)}</span>
+                  </div>
+                </>
+              )}
+
+              <div className="flex items-center justify-between pt-2">
+                <span className="text-lg sm:text-2xl font-bold text-slate-200">Totaal te betalen</span>
+                <span className="text-3xl sm:text-5xl font-black text-emerald-400 tabular-nums">
+                  {euro(finalTotal)}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

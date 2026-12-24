@@ -162,7 +162,7 @@ export const Header: React.FC<HeaderProps> = ({
       return;
     }
     if (screen === 'pickup_control' && !canAccessPickupControl) {
-      showToast('Geen toegang tot TV & Nieuws Beheer. Alleen bevoegde rangen kunnen dit scherm openen.', 'error');
+      showToast('Geen toegang tot TV Beheer. Alleen bevoegde rangen kunnen dit scherm openen.', 'error');
       return;
     }
     if (screen === 'bonnen' && isCustomer) {
@@ -778,17 +778,17 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           )}
 
-          {/* 10. TV & Nieuws Beheer */}
+          {/* 10. TV Beheer */}
           {!isCustomer && canAccessPickupControl && (
             <button
               onClick={() => handleSelectPosScreen('pickup_control')}
               className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition whitespace-nowrap ${
                 posScreen === 'pickup_control' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30' : 'text-slate-300 hover:bg-slate-800'
               }`}
-              title="Open het Afhaalscherm & NOS Nieuwsbalk Regiescherm"
+              title="Open TV Beheer voor afhaalschermen, widgets & nieuws"
             >
               <Sliders className="w-4 h-4" />
-              <span>TV &amp; Nieuws Beheer</span>
+              <span>TV Beheer</span>
             </button>
           )}
 
