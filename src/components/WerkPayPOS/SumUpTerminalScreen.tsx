@@ -87,13 +87,15 @@ import {
   Navigation,
   ExternalLink,
   MessageSquare,
-  Headphones
+  Headphones,
+  ShieldCheck
 } from 'lucide-react';
 
 interface SumUpTerminalScreenProps {
   isCompactMobileShell?: boolean;
   onOpenMobileOrderLookup?: () => void;
   onOpenMobileWerkPay?: () => void;
+  onOpenMobileManager?: () => void;
   onTogglePorto?: () => void;
   onOpenRemoteMonitors?: () => void;
   portoStatus?: PortoHeaderStatus;
@@ -115,6 +117,7 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
   isCompactMobileShell = false,
   onOpenMobileOrderLookup,
   onOpenMobileWerkPay,
+  onOpenMobileManager,
   onTogglePorto,
   onOpenRemoteMonitors,
   portoStatus,
@@ -1216,6 +1219,16 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
               >
                 <Monitor className="w-4 h-4" />
                 <span className="text-[10px] font-mono font-black">{activeSessionsCount}</span>
+              </button>
+            )}
+            {onOpenMobileManager && (
+              <button
+                type="button"
+                onClick={onOpenMobileManager}
+                className="p-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/50 text-[11px] font-bold flex items-center gap-1 transition"
+                title="Open Mobiele Manager (beveiligd)"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-300" />
               </button>
             )}
             {onOpenMobileWerkPay && (
