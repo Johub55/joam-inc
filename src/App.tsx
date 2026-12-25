@@ -79,7 +79,8 @@ const MainLayout: React.FC = () => {
     retryCloudConnection,
     portoEmergencyAlert,
     clearPortoEmergencyAlert,
-    activeSessions
+    activeSessions,
+    verifyPosUserSecretAsync
   } = useApp();
 
   const [dismissedPairingTs, setDismissedPairingTs] = useState<number>(0);
@@ -238,6 +239,8 @@ const MainLayout: React.FC = () => {
   }, [currentPosUser, posUsers, bankAccounts, deviceId]);
 
   const [managerAutoLockNotice, setManagerAutoLockNotice] = useState<string>('');
+  const [managerReopenPass, setManagerReopenPass] = useState<string>('');
+  const [managerReopenErr, setManagerReopenErr] = useState<string>('');
 
   // Automatically lock manager menu whenever leaving it or switching users/app modes
   React.useEffect(() => {
@@ -487,31 +490,56 @@ const MainLayout: React.FC = () => {
                           {managerAutoLockNotice || 'Het manager scherm is tijdelijk vergrendeld voor beveiliging.'}
                         </p>
                       </div>
-                      <div className="grid grid-cols-2 gap-2.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManagerAutoLockNotice('');
-                            setPosScreen('kassa');
-                          }}
-                          className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition"
-                        >
-                          Terug naar kassa
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (currentPosUser) {
-                              sessionStorage.setItem(`wd_manager_unlocked_${currentPosUser.username.toLowerCase()}`, 'true');
-                            }
-                            setManagerAutoLockNotice('');
-                            setManagerSessionUnlocked(true);
-                          }}
-                          className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs transition"
-                        >
-                          Heropen manager
-                        </button>
-                      </div>
+                      <form
+                        className="space-y-3 pt-1"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!currentPosUser) return;
+                          const ok = await verifyPosUserSecretAsync(currentPosUser, managerReopenPass);
+                          if (!ok) {
+                            setManagerReopenPass('');
+                            setManagerReopenErr('Onjuist wachtwoord of pincode.');
+                            return;
+                          }
+                          sessionStorage.setItem(`wd_manager_unlocked_${currentPosUser.username.toLowerCase()}`, 'true');
+                          setManagerReopenPass('');
+                          setManagerReopenErr('');
+                          setManagerAutoLockNotice('');
+                          setManagerSessionUnlocked(true);
+                        }}
+                      >
+                        <input
+                          type="password"
+                          autoFocus
+                          value={managerReopenPass}
+                          onChange={e => setManagerReopenPass(e.target.value)}
+                          placeholder="Voer je wachtwoord of pincode in"
+                          className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-center text-white font-mono text-sm focus:outline-none focus:border-amber-400"
+                        />
+                        {managerReopenErr && (
+                          <p className="text-xs font-bold text-rose-300">{managerReopenErr}</p>
+                        )}
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setManagerReopenPass('');
+                              setManagerReopenErr('');
+                              setManagerAutoLockNotice('');
+                              setPosScreen('kassa');
+                            }}
+                            className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition"
+                          >
+                            Terug naar kassa
+                          </button>
+                          <button
+                            type="submit"
+                            className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs transition"
+                          >
+                            Heropen manager
+                          </button>
+                        </div>
+                      </form>
                     </div>
                   </div>
                 )

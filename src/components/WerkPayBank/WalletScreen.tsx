@@ -1708,12 +1708,13 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
             {/* Extra Beveiligingsinstellingen */}
             {showSection('manage') && (
               <WerkPaySecurityCard
-                username={currentBankAccount.username}
-                displayName={currentBankAccount.account_holder}
+                account={currentBankAccount}
                 prefs={securityPrefs}
                 todayOutgoing={todayOutgoing}
-                isAdminAccount={Boolean(currentBankAccount.is_admin)}
+                isVisible={showSection('manage')}
+                verifySecret={verifyBankAccountSecretAsync}
                 onUpdatePrefs={updateSecurityPrefs}
+                onLockoutChange={setPinLockSeconds}
               />
             )}
 

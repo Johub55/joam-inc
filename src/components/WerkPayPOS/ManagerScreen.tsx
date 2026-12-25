@@ -1147,14 +1147,29 @@ export const ManagerScreen: React.FC = () => {
               >
                 <span>🔑 Start 2FA Inschakelen</span>
               </button>
-              
-              <button
-                type="button"
-                onClick={() => markManagerUnlocked('SKIP')}
-                className="w-full py-3.5 rounded-2xl font-black text-sm bg-slate-800 hover:bg-slate-700 text-white transition shadow-lg shadow-slate-600/25 flex items-center justify-center gap-2"
-              >
-                <span>🚀 Overslaan (2FA optioneel)</span>
-              </button>
+              <form onSubmit={handleUnlockManagerWith2FA} className="space-y-3 text-left">
+                <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                  <Key className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Of open met je accountwachtwoord</span>
+                </label>
+                <input
+                  type="password"
+                  value={manager2FAInput}
+                  onChange={e => setManager2FAInput(e.target.value)}
+                  placeholder="Accountwachtwoord of pincode..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-2xl px-4 py-3 text-center text-sm font-mono text-white focus:outline-none focus:border-purple-400"
+                />
+                {manager2FAError && (
+                  <p className="text-rose-300 text-xs font-bold">{manager2FAError}</p>
+                )}
+                <button
+                  type="submit"
+                  disabled={verifyingManager2FA || !manager2FAInput.trim()}
+                  className="w-full py-3 rounded-2xl font-black text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-45 text-white transition"
+                >
+                  {verifyingManager2FA ? 'Verifiëren...' : 'Open Manager Menu met wachtwoord'}
+                </button>
+              </form>
             </div>
           ) : (
             <>

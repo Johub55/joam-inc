@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro, formatCardUid, isVirtualCardNumber, parseLinkedUids, accountMatchesUid, normalizeCardUid } from '../../services/store';
 import { BankAccount } from '../../types';
@@ -25,6 +25,14 @@ import {
 } from 'lucide-react';
 import { LinkCardModal } from '../WerkPayPOS/LinkCardModal';
 import { UidManagerPanel } from '../WerkPayPOS/UidManagerPanel';
+import { TwoFactorChallengeModal } from '../TwoFactorChallengeModal';
+import { isJoasUser } from '../../services/securityPrefs';
+import { hasBiometricCredential } from '../../services/biometrics';
+import {
+  clearFailedPinAttempts,
+  getPinLockoutRemainingMs,
+  recordFailedPinAttempt
+} from './werkpaySecurityPrefs';
 
 const REJECTION_REASON_PRESETS = [
   'Gebruikersnaam niet passend',
@@ -40,11 +48,128 @@ export const ManagerAccountsScreen: React.FC = () => {
     deleteBankAccount,
     quickMoneyAccount, 
     currentBankAccount,
+    currentPosUser,
+    posUsers,
     accountRequests,
     approveAccountRequest,
     rejectAccountRequest,
-    deleteAccountRequest
+    deleteAccountRequest,
+    setWerkpayScreen,
+    verifyBankAccountSecretAsync,
+    verifyPosUserSecretAsync
   } = useApp();
+
+  const actorUsername = String(currentBankAccount?.username || currentPosUser?.username || '').trim().toLowerCase();
+  const actorIsJoas =
+    isJoasUser(currentBankAccount?.username) || isJoasUser(currentPosUser?.username);
+  const hasBankManagerAccess = Boolean(
+    currentBankAccount?.is_admin ||
+      currentPosUser?.is_admin ||
+      actorIsJoas
+  );
+
+  // Determine whether the active actor has 2FA or a hardware passkey registered on this device
+  const requires2FAOrPasskey = useMemo(() => {
+    if (!actorUsername) return false;
+    if (hasBiometricCredential(actorUsername)) return true;
+    const bankMatch = bankAccounts.find(a => String(a.username || '').trim().toLowerCase() === actorUsername);
+    const posMatch = posUsers.find(u => String(u.username || '').trim().toLowerCase() === actorUsername);
+    return Boolean(
+      (currentBankAccount?.is_2fa_enabled && currentBankAccount?.totp_secret) ||
+      (currentPosUser?.is_2fa_enabled && currentPosUser?.totp_secret) ||
+      (bankMatch?.is_2fa_enabled && bankMatch?.totp_secret) ||
+      (posMatch?.is_2fa_enabled && posMatch?.totp_secret)
+    );
+  }, [actorUsername, bankAccounts, posUsers, currentBankAccount, currentPosUser]);
+
+  // Kept strictly in React memory so leaving/refreshing always re-locks the WerkPay Manager screen
+  const [unlocked, setUnlocked] = useState<boolean>(false);
+  const [gateSecret, setGateSecret] = useState<string>('');
+  const [gateError, setGateError] = useState<string>('');
+  const [gateBusy, setGateBusy] = useState<boolean>(false);
+  const [gateLockSeconds, setGateLockSeconds] = useState<number>(() =>
+    Math.ceil(getPinLockoutRemainingMs(actorUsername) / 1000)
+  );
+
+  useEffect(() => {
+    setUnlocked(false);
+    setGateSecret('');
+    setGateError('');
+    setGateLockSeconds(Math.ceil(getPinLockoutRemainingMs(actorUsername) / 1000));
+  }, [actorUsername]);
+
+  useEffect(() => {
+    if (gateLockSeconds <= 0 || !actorUsername) return;
+    const t = window.setInterval(() => {
+      setGateLockSeconds(Math.ceil(getPinLockoutRemainingMs(actorUsername) / 1000));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [gateLockSeconds, actorUsername]);
+
+  // Auto-lock WerkPay Manager after 3 minutes of inactivity
+  useEffect(() => {
+    if (!unlocked) return;
+    let timerId: number | undefined;
+    const reset = () => {
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        setUnlocked(false);
+        setGateSecret('');
+        showToast('WerkPay Manager automatisch vergrendeld wegens inactiviteit.', 'info');
+      }, 3 * 60 * 1000);
+    };
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'keydown', 'touchstart', 'click'];
+    events.forEach(ev => window.addEventListener(ev, reset, { passive: true }));
+    reset();
+    return () => {
+      if (timerId) window.clearTimeout(timerId);
+      events.forEach(ev => window.removeEventListener(ev, reset));
+    };
+  }, [unlocked]);
+
+  const handlePasswordGateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const remMs = getPinLockoutRemainingMs(actorUsername);
+    if (remMs > 0) {
+      const secs = Math.ceil(remMs / 1000);
+      setGateLockSeconds(secs);
+      setGateError(`Tijdelijk geblokkeerd. Wacht nog ${secs} seconden.`);
+      return;
+    }
+    if (!gateSecret.trim()) {
+      setGateError('Vul je WerkPay pincode of wachtwoord in.');
+      return;
+    }
+    setGateError('');
+    setGateBusy(true);
+    let ok = false;
+    if (currentBankAccount && currentBankAccount.is_admin) {
+      ok = await verifyBankAccountSecretAsync(currentBankAccount, gateSecret, 'both');
+    }
+    if (!ok && currentPosUser) {
+      ok = await verifyPosUserSecretAsync(currentPosUser, gateSecret);
+    }
+    setGateBusy(false);
+
+    if (!ok) {
+      const status = recordFailedPinAttempt(actorUsername);
+      setGateSecret('');
+      if (status.lockedUntil > Date.now()) {
+        const secs = Math.ceil((status.lockedUntil - Date.now()) / 1000);
+        setGateLockSeconds(secs);
+        setGateError(`3× fout ingevoerd. Geblokkeerd voor ${secs} seconden.`);
+      } else {
+        setGateError(
+          `Onjuiste pincode of wachtwoord. Nog ${status.attemptsLeft} ${status.attemptsLeft === 1 ? 'poging' : 'pogingen'} over.`
+        );
+      }
+      return;
+    }
+    clearFailedPinAttempts(actorUsername);
+    setGateSecret('');
+    setUnlocked(true);
+    showToast('WerkPay Manager ontgrendeld.', 'success');
+  };
 
   const [search, setSearch] = useState<string>('');
   const [editingAcc, setEditingAcc] = useState<BankAccount | null>(null);
@@ -111,7 +236,7 @@ export const ManagerAccountsScreen: React.FC = () => {
       password: newPassword,
       pin_code: newPin,
       balance: parseFloat(newBalance) || 0,
-      is_admin: newIsAdmin,
+      is_admin: actorIsJoas ? newIsAdmin : false,
       card_uid: generatedUid
     });
 
@@ -125,9 +250,109 @@ export const ManagerAccountsScreen: React.FC = () => {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAcc) return;
-    await saveBankAccount(editingAcc);
+    const original = bankAccounts.find(a => a.id === editingAcc.id);
+    const safeIsAdmin = actorIsJoas ? editingAcc.is_admin : Boolean(original?.is_admin);
+    await saveBankAccount({ ...editingAcc, is_admin: safeIsAdmin });
     setEditingAcc(null);
   };
+
+  // Deny unauthorized users
+  if (!hasBankManagerAccess) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-slate-950 p-6 text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center text-rose-400">
+          <Lock className="w-7 h-7" />
+        </div>
+        <h2 className="text-lg font-black text-white">Geen toegang tot WerkPay Manager</h2>
+        <p className="text-xs text-slate-400 max-w-sm">
+          Alleen beheerders kunnen WerkPay bankrekeningen, aanvragen en kaartkoppelingen beheren.
+        </p>
+        <button
+          type="button"
+          onClick={() => setWerkpayScreen('wallet')}
+          className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+        >
+          Terug naar WerkPay
+        </button>
+      </div>
+    );
+  }
+
+  // Always require verification (2FA/passkey when configured, otherwise PIN/password)
+  if (!unlocked) {
+    if (requires2FAOrPasskey && actorUsername) {
+      return (
+        <div className="flex-1 flex items-center justify-center bg-slate-950 p-4 sm:p-6">
+          <TwoFactorChallengeModal
+            username={actorUsername}
+            userTitle="WerkPay Bank Manager"
+            cancelLabel="Terug naar WerkPay"
+            onSuccess={() => {
+              clearFailedPinAttempts(actorUsername);
+              setUnlocked(true);
+            }}
+            onCancel={() => setWerkpayScreen('wallet')}
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex-1 flex items-center justify-center bg-slate-950 p-4 sm:p-6">
+        <div className="w-full max-w-md bg-slate-900 border border-cyan-500/35 rounded-3xl p-6 shadow-2xl space-y-4">
+          <div className="text-center space-y-1.5">
+            <div className="w-14 h-14 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center mx-auto">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h2 className="text-lg font-black text-white">WerkPay Manager vergrendeld</h2>
+            <p className="text-xs text-slate-400">
+              Bevestig je identiteit als <span className="font-mono text-cyan-300">@{actorUsername}</span> om alle bankrekeningen en instellingen te openen.
+            </p>
+          </div>
+
+          {gateLockSeconds > 0 && (
+            <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-bold text-center">
+              Tijdelijk geblokkeerd na 3× foute poging ({gateLockSeconds}s).
+            </div>
+          )}
+
+          <form onSubmit={handlePasswordGateSubmit} className="space-y-3 text-xs">
+            <input
+              type="password"
+              autoFocus
+              disabled={gateBusy || gateLockSeconds > 0}
+              value={gateSecret}
+              onChange={e => setGateSecret(e.target.value)}
+              placeholder="WerkPay pincode of wachtwoord"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-white font-mono text-center text-sm tracking-widest focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+            />
+            {gateError && (
+              <p className="text-rose-300 font-bold text-xs bg-rose-500/10 border border-rose-500/30 p-2.5 rounded-xl">
+                {gateError}
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={gateBusy}
+                onClick={() => setWerkpayScreen('wallet')}
+                className="py-2.5 rounded-xl font-bold bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                Terug
+              </button>
+              <button
+                type="submit"
+                disabled={gateBusy || gateLockSeconds > 0}
+                className="py-2.5 rounded-xl font-black bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950"
+              >
+                {gateBusy ? 'Controleren...' : 'Ontgrendelen'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-6">
@@ -187,6 +412,20 @@ export const ManagerAccountsScreen: React.FC = () => {
               <span>Gekoppelde UID&apos;s Beheren</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setUnlocked(false);
+              setGateSecret('');
+              setWerkpayScreen('wallet');
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+            title="Vergrendel WerkPay Manager"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Vergrendelen</span>
+          </button>
 
           <button
             onClick={() => setShowCreateModal(true)}
@@ -683,15 +922,16 @@ export const ManagerAccountsScreen: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+              <label className={`flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 ${actorIsJoas ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
                 <input
                   type="checkbox"
-                  checked={newIsAdmin}
-                  onChange={e => setNewIsAdmin(e.target.checked)}
+                  checked={actorIsJoas ? newIsAdmin : false}
+                  disabled={!actorIsJoas}
+                  onChange={e => actorIsJoas && setNewIsAdmin(e.target.checked)}
                   className="rounded border-slate-700 bg-slate-900 text-cyan-400"
                 />
                 <span className="font-bold text-slate-300">
-                  ✨ Beheerder / God Mode (Oneindig saldo)
+                  Beheerder / God Mode (Oneindig saldo){!actorIsJoas ? ' — alleen Joas' : ''}
                 </span>
               </label>
 
@@ -802,15 +1042,16 @@ export const ManagerAccountsScreen: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+              <label className={`flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 ${actorIsJoas ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
                 <input
                   type="checkbox"
                   checked={editingAcc.is_admin}
-                  onChange={e => setEditingAcc({ ...editingAcc, is_admin: e.target.checked })}
+                  disabled={!actorIsJoas}
+                  onChange={e => actorIsJoas && setEditingAcc({ ...editingAcc, is_admin: e.target.checked })}
                   className="rounded border-slate-700 bg-slate-900 text-cyan-400"
                 />
                 <span className="font-bold text-slate-300">
-                  ✨ Beheerder / God Mode (Oneindig saldo)
+                  Beheerder / God Mode (Oneindig saldo){!actorIsJoas ? ' — alleen Joas' : ''}
                 </span>
               </label>
 
