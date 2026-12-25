@@ -17,6 +17,9 @@ import {
   Receipt,
   Utensils,
   Eye,
+  EyeOff,
+  Lock,
+  ShieldCheck,
   Tv,
   ArrowRight,
   BellRing,
@@ -39,6 +42,17 @@ import {
 import { getStatusMeta, isOrderReady } from '../../services/orderStatus';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
 import { showToast } from '../../services/appToast';
+import {
+  clearFailedPinAttempts,
+  computeTodayOutgoingTotal,
+  getPinLockoutRemainingMs,
+  getWerkPaySecurityPrefs,
+  recordFailedPinAttempt,
+  saveWerkPaySecurityPrefs,
+  type WerkPaySecurityPrefs
+} from './werkpaySecurityPrefs';
+import { WerkPaySecurityCard } from './WerkPaySecurityCard';
+import { WerkPayTransferConfirmModal } from './WerkPayTransferConfirmModal';
 
 interface WalletScreenProps {
   compactMobile?: boolean;
@@ -68,7 +82,8 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
     getUserOrders,
     accountRequests,
     submitAccountRequest,
-    deviceId
+    deviceId,
+    verifyBankAccountSecretAsync
   } = useApp();
 
   const [authTab, setAuthTab] = useState<'login' | 'request'>('login');
@@ -106,10 +121,26 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
   const [transferAmount, setTransferAmount] = useState<string>('');
   const [transferNote, setTransferNote] = useState<string>('');
   const [transferFeedback, setTransferFeedback] = useState<string>('');
+  const [transferFeedbackOk, setTransferFeedbackOk] = useState<boolean>(true);
+  const [pendingTransfer, setPendingTransfer] = useState<{
+    target: string;
+    recipientLabel: string;
+    recipientUsername?: string;
+    amount: number;
+    note: string;
+  } | null>(null);
 
   // Pin State
+  const [currentPin, setCurrentPin] = useState<string>('');
   const [newPin, setNewPin] = useState<string>('');
   const [pinFeedback, setPinFeedback] = useState<string>('');
+  const [pinFeedbackOk, setPinFeedbackOk] = useState<boolean>(true);
+
+  // Local security preferences (zero extra cloud reads)
+  const [securityPrefs, setSecurityPrefs] = useState<WerkPaySecurityPrefs>(() =>
+    getWerkPaySecurityPrefs(currentBankAccount?.username)
+  );
+  const [pinLockSeconds, setPinLockSeconds] = useState<number>(0);
 
   // Copied UID state
   const [isCopied, setIsCopied] = useState<boolean>(false);
@@ -205,6 +236,56 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentBankAccount?.username, currentBankAccount?.is_frozen]);
+
+  // Reload per-user security prefs and PIN lockout state when account changes
+  useEffect(() => {
+    setSecurityPrefs(getWerkPaySecurityPrefs(currentBankAccount?.username));
+    setPinLockSeconds(Math.ceil(getPinLockoutRemainingMs(currentBankAccount?.username) / 1000));
+    setPendingTransfer(null);
+    setCurrentPin('');
+  }, [currentBankAccount?.username]);
+
+  // Keep PIN lockout countdown live
+  useEffect(() => {
+    if (pinLockSeconds <= 0 || !currentBankAccount?.username) return;
+    const timer = window.setInterval(() => {
+      setPinLockSeconds(Math.ceil(getPinLockoutRemainingMs(currentBankAccount.username) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pinLockSeconds, currentBankAccount?.username]);
+
+  // Auto-logout after configured inactivity period
+  useEffect(() => {
+    if (!currentBankAccount || securityPrefs.autoLogoutMinutes <= 0) return;
+    const timeoutMs = securityPrefs.autoLogoutMinutes * 60 * 1000;
+    let timerId: number | undefined;
+
+    const resetTimer = () => {
+      if (timerId) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        setPendingTransfer(null);
+        logoutWerkPay();
+        showToast(
+          `Automatisch uitgelogd bij WerkPay na ${securityPrefs.autoLogoutMinutes} min inactiviteit.`,
+          'info'
+        );
+      }, timeoutMs);
+    };
+
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'keydown', 'touchstart', 'click', 'scroll'];
+    events.forEach(ev => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    return () => {
+      if (timerId) window.clearTimeout(timerId);
+      events.forEach(ev => window.removeEventListener(ev, resetTimer));
+    };
+  }, [currentBankAccount, securityPrefs.autoLogoutMinutes, logoutWerkPay]);
+
+  const updateSecurityPrefs = (patch: Partial<WerkPaySecurityPrefs>) => {
+    const next = saveWerkPaySecurityPrefs(currentBankAccount?.username, patch);
+    setSecurityPrefs(next);
+  };
 
   const handleToggleFreeze = async () => {
     if (!currentBankAccount || freezeBusy) return;
@@ -312,8 +393,15 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
       console.warn("Fallback copy method used due to clipboard error:", e);
     }
     setIsCopied(true);
+    if (securityPrefs.privacyMode) {
+      showToast('Kaartnummer gekopieerd (verborgen in privacymodus).', 'info');
+    }
     setTimeout(() => setIsCopied(false), 2000);
   };
+
+  const todayOutgoing = currentBankAccount
+    ? computeTodayOutgoingTotal(bankTransactions, currentBankAccount.username)
+    : 0;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,27 +421,113 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
     setTimeout(() => setDepositMsg(null), 4000);
   };
 
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const amt = parseFloat(transferAmount);
-    if (!transferTarget.trim() || isNaN(amt) || amt <= 0) return;
-    const res = await transferWerkPay(transferTarget, amt, transferNote);
+  const executeTransfer = async (target: string, amt: number, note: string) => {
+    const res = await transferWerkPay(target, amt, note);
+    setTransferFeedbackOk(res.success);
     setTransferFeedback(res.message);
     if (res.success) {
       setTransferTarget('');
       setTransferAmount('');
       setTransferNote('');
+      showToast(res.message, 'success');
     }
-    setTimeout(() => setTransferFeedback(''), 4000);
+    setTimeout(() => setTransferFeedback(''), 5000);
+  };
+
+  const handleTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentBankAccount) return;
+    const amt = Math.round(parseFloat(transferAmount) * 100) / 100;
+    const target = transferTarget.trim();
+    if (!target || !Number.isFinite(amt) || amt <= 0) return;
+
+    const remLockMs = getPinLockoutRemainingMs(currentBankAccount.username);
+    if (remLockMs > 0) {
+      const secs = Math.ceil(remLockMs / 1000);
+      setPinLockSeconds(secs);
+      setTransferFeedbackOk(false);
+      setTransferFeedback(`Overboekingen zijn nog ${secs} seconden geblokkeerd na te veel foute pogingen.`);
+      return;
+    }
+
+    if (securityPrefs.dailyLimit > 0 && todayOutgoing + amt > securityPrefs.dailyLimit + 0.001) {
+      const left = Math.max(0, securityPrefs.dailyLimit - todayOutgoing);
+      setTransferFeedbackOk(false);
+      setTransferFeedback(
+        `Daglimiet overschreden (${euro(securityPrefs.dailyLimit)}). Vandaag nog beschikbaar: ${euro(left)}. Je kunt dit aanpassen onder Beheer.`
+      );
+      return;
+    }
+
+    const needsConfirm =
+      securityPrefs.requirePinOnTransfer && amt >= securityPrefs.confirmThreshold;
+
+    if (needsConfirm) {
+      const qLower = target.replace(/^@+/, '').toLowerCase();
+      const matched = bankAccounts.find(
+        a =>
+          String(a.username || '').trim().toLowerCase() === qLower ||
+          String(a.card_uid || '').replace(/\s+/g, '').toLowerCase() === qLower.replace(/\s+/g, '')
+      );
+      setPendingTransfer({
+        target,
+        recipientLabel: matched?.account_holder || target,
+        recipientUsername: matched?.username,
+        amount: amt,
+        note: transferNote
+      });
+      return;
+    }
+
+    await executeTransfer(target, amt, transferNote);
   };
 
   const handleChangePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentBankAccount) return;
     if (!newPin.trim()) return;
+
+    const remLockMs = getPinLockoutRemainingMs(currentBankAccount.username);
+    if (remLockMs > 0) {
+      const secs = Math.ceil(remLockMs / 1000);
+      setPinLockSeconds(secs);
+      setPinFeedbackOk(false);
+      setPinFeedback(`Tijdelijk geblokkeerd. Wacht nog ${secs} seconden.`);
+      return;
+    }
+
+    if (!currentPin.trim()) {
+      setPinFeedbackOk(false);
+      setPinFeedback('Vul eerst je huidige pincode of wachtwoord in.');
+      return;
+    }
+
+    const validCurrent = await verifyBankAccountSecretAsync(currentBankAccount, currentPin, 'both');
+    if (!validCurrent) {
+      const status = recordFailedPinAttempt(currentBankAccount.username);
+      setCurrentPin('');
+      setPinFeedbackOk(false);
+      if (status.lockedUntil > Date.now()) {
+        const secs = Math.ceil((status.lockedUntil - Date.now()) / 1000);
+        setPinLockSeconds(secs);
+        setPinFeedback(`3× fout ingevoerd. Actie geblokkeerd voor ${secs} seconden.`);
+      } else {
+        setPinFeedback(
+          `Huidige pincode/wachtwoord klopt niet. Nog ${status.attemptsLeft} ${status.attemptsLeft === 1 ? 'poging' : 'pogingen'} over.`
+        );
+      }
+      return;
+    }
+
+    clearFailedPinAttempts(currentBankAccount.username);
     const res = await changeWerkPayPin(newPin);
+    setPinFeedbackOk(res.success);
     setPinFeedback(res.message);
-    if (res.success) setNewPin('');
-    setTimeout(() => setPinFeedback(''), 3000);
+    if (res.success) {
+      setCurrentPin('');
+      setNewPin('');
+    }
+    setTimeout(() => setPinFeedback(''), 4000);
   };
 
   // Filter transactions for current user
@@ -398,22 +572,43 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                 <h1 className="text-sm font-black text-white truncate">WerkPay Bank</h1>
                 <p className="text-[11px] text-slate-400 truncate">
                   {currentBankAccount
-                    ? `${currentBankAccount.account_holder} · ${currentBankAccount.is_admin ? '€ ∞' : euro(currentBankAccount.balance)}`
+                    ? `${currentBankAccount.account_holder} · ${
+                        securityPrefs.privacyMode
+                          ? '€ ••••'
+                          : currentBankAccount.is_admin
+                          ? '€ ∞'
+                          : euro(currentBankAccount.balance)
+                      }`
                     : 'Pas, saldo & overboeken'}
                 </p>
               </div>
             </div>
 
             {currentBankAccount && (
-              <button
-                type="button"
-                onClick={logoutWerkPay}
-                className="min-h-[40px] min-w-[40px] rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center justify-center shrink-0"
-                title="Uitloggen bij WerkPay"
-                aria-label="Uitloggen bij WerkPay"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => updateSecurityPrefs({ privacyMode: !securityPrefs.privacyMode })}
+                  className={`min-h-[40px] min-w-[40px] rounded-xl border flex items-center justify-center shrink-0 transition ${
+                    securityPrefs.privacyMode
+                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                  }`}
+                  title={securityPrefs.privacyMode ? 'Saldo & pasnummer tonen' : 'Saldo & pasnummer verbergen'}
+                  aria-label={securityPrefs.privacyMode ? 'Saldo & pasnummer tonen' : 'Saldo & pasnummer verbergen'}
+                >
+                  {securityPrefs.privacyMode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={logoutWerkPay}
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center justify-center shrink-0"
+                  title="Uitloggen bij WerkPay"
+                  aria-label="Uitloggen bij WerkPay"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
             )}
           </div>
 
@@ -465,6 +660,19 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
 
           {currentBankAccount && (
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => updateSecurityPrefs({ privacyMode: !securityPrefs.privacyMode })}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                  securityPrefs.privacyMode
+                    ? 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border-cyan-400/40'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                }`}
+                title={securityPrefs.privacyMode ? 'Saldo & pasnummer tonen' : 'Saldo & pasnummer verbergen'}
+              >
+                {securityPrefs.privacyMode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span>{securityPrefs.privacyMode ? 'Verborgen' : 'Privacy'}</span>
+              </button>
               <button
                 onClick={logoutWerkPay}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition"
@@ -837,7 +1045,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xl sm:text-2xl font-bold tracking-[0.2em] text-white">
-                    {formatCardUid(currentBankAccount.card_uid)}
+                    {securityPrefs.privacyMode ? '•••• ••••' : formatCardUid(currentBankAccount.card_uid)}
                   </span>
                   <button
                     type="button"
@@ -849,7 +1057,11 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                   </button>
                 </div>
                 <span className="text-[10px] text-slate-400 block">
-                  {isCopied ? 'Gekopieerd naar klembord!' : 'Klik om UID te kopiëren'}
+                  {isCopied
+                    ? 'Gekopieerd naar klembord!'
+                    : securityPrefs.privacyMode
+                    ? 'Verborgen (privacymodus) — klik om UID te kopiëren'
+                    : 'Klik om UID te kopiëren'}
                 </span>
               </div>
 
@@ -872,9 +1084,17 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                     Huidig Saldo
                   </span>
                   <div className={`text-2xl sm:text-3xl font-black leading-none ${
-                    currentBankAccount.is_admin ? 'text-amber-400' : 'text-emerald-400'
+                    securityPrefs.privacyMode
+                      ? 'text-slate-400'
+                      : currentBankAccount.is_admin
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
                   }`}>
-                    {currentBankAccount.is_admin ? '€ ∞' : euro(currentBankAccount.balance)}
+                    {securityPrefs.privacyMode
+                      ? '€ ••••'
+                      : currentBankAccount.is_admin
+                      ? '€ ∞'
+                      : euro(currentBankAccount.balance)}
                   </div>
                 </div>
               </div>
@@ -1274,8 +1494,37 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                   </div>
                 </div>
 
+                {securityPrefs.dailyLimit > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
+                    <span className="flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Daglimiet: {euro(todayOutgoing)} / {euro(securityPrefs.dailyLimit)}</span>
+                    </span>
+                    {securityPrefs.requirePinOnTransfer && (
+                      <span>
+                        {securityPrefs.confirmThreshold === 0
+                          ? 'Bevestiging: altijd'
+                          : `Bevestiging ≥ ${euro(securityPrefs.confirmThreshold)}`}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {pinLockSeconds > 0 && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs font-bold flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-rose-300 shrink-0" />
+                    <span>Overboeken tijdelijk geblokkeerd na 3× foute code ({pinLockSeconds}s).</span>
+                  </div>
+                )}
+
                 {transferFeedback && (
-                  <p className="text-cyan-400 font-bold text-xs bg-cyan-500/10 p-2.5 rounded-lg">
+                  <p
+                    className={`font-bold text-xs p-2.5 rounded-lg border ${
+                      transferFeedbackOk
+                        ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                        : 'text-rose-300 bg-rose-500/10 border-rose-500/30'
+                    }`}
+                  >
                     {transferFeedback}
                   </p>
                 )}
@@ -1289,7 +1538,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
 
                 <button
                   type="submit"
-                  disabled={Boolean(currentBankAccount.is_frozen)}
+                  disabled={Boolean(currentBankAccount.is_frozen) || pinLockSeconds > 0}
                   className="w-full py-2.5 rounded-xl font-black text-xs bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 disabled:cursor-not-allowed text-slate-950 shadow-lg shadow-cyan-500/10 transition"
                 >
                   Overboeken Naar Ontvanger
@@ -1418,26 +1667,37 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                 <span>Pincode Wijzigen</span>
               </h3>
 
-              <form onSubmit={handleChangePin} className="space-y-3 text-xs">
+              <form onSubmit={handleChangePin} className="space-y-2.5 text-xs">
+                <input
+                  type="password"
+                  required
+                  disabled={pinLockSeconds > 0}
+                  value={currentPin}
+                  onChange={e => setCurrentPin(e.target.value)}
+                  placeholder="Huidige pincode (of wachtwoord)"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white font-mono focus:outline-none focus:border-amber-400 disabled:opacity-50"
+                />
                 <div className="flex gap-2">
                   <input
                     type="password"
                     maxLength={6}
                     required
+                    disabled={pinLockSeconds > 0}
                     value={newPin}
                     onChange={e => setNewPin(e.target.value)}
                     placeholder="Nieuwe 4-cijferige pincode"
-                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white font-mono focus:outline-none focus:border-amber-400"
+                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white font-mono focus:outline-none focus:border-amber-400 disabled:opacity-50"
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                    disabled={pinLockSeconds > 0}
+                    className="px-4 py-2 rounded-xl font-bold bg-slate-800 hover:bg-slate-700 disabled:opacity-45 text-slate-200 border border-slate-700"
                   >
                     Opslaan
                   </button>
                 </div>
                 {pinFeedback && (
-                  <p className="text-amber-400 font-bold text-xs">
+                  <p className={`font-bold text-xs ${pinFeedbackOk ? 'text-emerald-400' : 'text-rose-300'}`}>
                     {pinFeedback}
                   </p>
                 )}
@@ -1445,9 +1705,42 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
             </div>
             )}
 
+            {/* Extra Beveiligingsinstellingen */}
+            {showSection('manage') && (
+              <WerkPaySecurityCard
+                username={currentBankAccount.username}
+                displayName={currentBankAccount.account_holder}
+                prefs={securityPrefs}
+                todayOutgoing={todayOutgoing}
+                isAdminAccount={Boolean(currentBankAccount.is_admin)}
+                onUpdatePrefs={updateSecurityPrefs}
+              />
+            )}
+
           </div>
 
         </div>
+      )}
+
+      {currentBankAccount && pendingTransfer && (
+        <WerkPayTransferConfirmModal
+          account={currentBankAccount}
+          recipientLabel={pendingTransfer.recipientLabel}
+          recipientUsername={pendingTransfer.recipientUsername}
+          amount={pendingTransfer.amount}
+          note={pendingTransfer.note}
+          privacyMode={securityPrefs.privacyMode}
+          verifySecret={verifyBankAccountSecretAsync}
+          onConfirm={async () => {
+            const p = pendingTransfer;
+            setPendingTransfer(null);
+            await executeTransfer(p.target, p.amount, p.note);
+          }}
+          onCancel={() => {
+            setPendingTransfer(null);
+            setPinLockSeconds(Math.ceil(getPinLockoutRemainingMs(currentBankAccount.username) / 1000));
+          }}
+        />
       )}
 
     </div>
