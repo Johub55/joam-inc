@@ -36,7 +36,9 @@ import {
   RefreshCw,
   ShieldCheck,
   Gift,
-  LayoutGrid
+  LayoutGrid,
+  PauseCircle,
+  RotateCcw
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { getProductImagePresentation } from '../../services/productImages';
@@ -56,6 +58,15 @@ type GridColsPref = 'auto' | 2 | 3 | 4 | 5 | 6;
 type ResolvedIconSize = 'mini' | 'klein' | 'middel' | 'groot';
 
 const GRID_PREFS_STORAGE_KEY = 'wd_pos_grid_prefs_v1';
+const PARKED_CARTS_STORAGE_KEY = 'wd_parked_carts_v1';
+
+interface ParkedCartEntry {
+  id: string;
+  label: string;
+  parkedAt: string;
+  items: CartItem[];
+  total: number;
+}
 
 const ICON_WRAPPER_CLASS: Record<ResolvedIconSize, string> = {
   mini: 'w-7 h-7 rounded-md',
@@ -237,6 +248,70 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   const [selectedCat, setSelectedCat] = useState<string>('Alles');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [managerBypass, setManagerBypass] = useState<boolean>(false);
+
+  // Parked orders ("On hold") stored locally so staff can pause & resume carts instantly
+  const [parkedCarts, setParkedCarts] = useState<ParkedCartEntry[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PARKED_CARTS_STORAGE_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showParkForm, setShowParkForm] = useState<boolean>(false);
+  const [parkLabelInput, setParkLabelInput] = useState<string>('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PARKED_CARTS_STORAGE_KEY, JSON.stringify(parkedCarts));
+    } catch {}
+  }, [parkedCarts]);
+
+  const handleParkCurrentCart = (overrideLabel?: string) => {
+    if (cart.length === 0) return;
+    const total = cart.reduce((s, i) => s + i.price * i.qty, 0);
+    const label = (overrideLabel ?? parkLabelInput).trim() || `Bon #${orderNo}`;
+    const entry: ParkedCartEntry = {
+      id: `park-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      parkedAt: new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }),
+      items: cart.map(it => ({ ...it })),
+      total
+    };
+    setParkedCarts(prev => [entry, ...prev].slice(0, 12));
+    emptyCart();
+    setParkLabelInput('');
+    setShowParkForm(false);
+    showToast(`Bestelling geparkeerd: "${label}"`, 'info');
+  };
+
+  const handleResumeParkedCart = (entryId: string) => {
+    const entry = parkedCarts.find(p => p.id === entryId);
+    if (!entry) return;
+    if (cart.length > 0) {
+      const curTotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
+      const swapEntry: ParkedCartEntry = {
+        id: `park-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label: `Wissel #${orderNo}`,
+        parkedAt: new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }),
+        items: cart.map(it => ({ ...it })),
+        total: curTotal
+      };
+      setParkedCarts(prev => [swapEntry, ...prev.filter(p => p.id !== entryId)].slice(0, 12));
+    } else {
+      setParkedCarts(prev => prev.filter(p => p.id !== entryId));
+    }
+    emptyCart();
+    entry.items.forEach(item => {
+      const { id: _id, ...rest } = item;
+      addToCart(rest);
+    });
+    showToast(`Geparkeerde bestelling hervat: "${entry.label}"`, 'success');
+  };
+
+  const handleDeleteParkedCart = (entryId: string) => {
+    setParkedCarts(prev => prev.filter(p => p.id !== entryId));
+  };
 
   // Customizable + Auto-Adaptive Grid Layout Preferences
   const [showGridSettings, setShowGridSettings] = useState<boolean>(false);
@@ -1271,15 +1346,97 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
           </div>
 
           {cart.length > 0 && (
-            <button
-              onClick={emptyCart}
-              className="text-xs text-slate-400 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition"
-              title="Winkelwagen legen"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowParkForm(v => !v)}
+                className={`text-xs px-2 py-1.5 rounded-lg border font-bold flex items-center gap-1 transition ${
+                  showParkForm
+                    ? 'bg-sky-500 text-slate-950 border-sky-400'
+                    : 'bg-slate-800/80 hover:bg-sky-500/20 text-sky-300 border-slate-700 hover:border-sky-500/40'
+                }`}
+                title="Bestelling tijdelijk parkeren (On hold)"
+              >
+                <PauseCircle className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Parkeer</span>
+              </button>
+              <button
+                onClick={emptyCart}
+                className="text-xs text-slate-400 hover:text-rose-400 p-1.5 rounded-lg hover:bg-slate-800 transition"
+                title="Winkelwagen legen"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
           )}
         </div>
+
+        {/* Inline Park Label Input */}
+        {showParkForm && cart.length > 0 && (
+          <form
+            onSubmit={e => {
+              e.preventDefault();
+              handleParkCurrentCart();
+            }}
+            className="px-3.5 py-2.5 bg-sky-950/40 border-b border-sky-500/30 flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={parkLabelInput}
+              onChange={e => setParkLabelInput(e.target.value)}
+              placeholder="Label (bijv. Tafel 4 / Blauwe jas)"
+              className="flex-1 min-w-0 bg-slate-950 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
+              maxLength={32}
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="px-2.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs shrink-0 transition"
+            >
+              Opslaan
+            </button>
+          </form>
+        )}
+
+        {/* Parked Carts Bar ("On hold") */}
+        {parkedCarts.length > 0 && (
+          <div className="px-3 py-2 bg-slate-950/70 border-b border-slate-800 space-y-1.5">
+            <div className="text-[10px] font-black uppercase tracking-wider text-sky-400 flex items-center justify-between">
+              <span className="flex items-center gap-1">
+                <PauseCircle className="w-3 h-3" />
+                Geparkeerd ({parkedCarts.length})
+              </span>
+              <span className="text-slate-500 font-normal">1 klik om te hervatten</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto custom-scroll">
+              {parkedCarts.map(entry => (
+                <div
+                  key={entry.id}
+                  className="flex items-center gap-1 bg-slate-900 border border-sky-500/40 rounded-lg px-2 py-1 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleResumeParkedCart(entry.id)}
+                    className="flex items-center gap-1 text-sky-200 hover:text-white font-bold"
+                    title={`Hervat ${entry.label} (${entry.items.reduce((s, i) => s + i.qty, 0)} items)`}
+                  >
+                    <RotateCcw className="w-3 h-3 text-sky-400" />
+                    <span className="truncate max-w-[95px]">{entry.label}</span>
+                    <span className="text-slate-400 font-mono text-[10px]">{euro(entry.total)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteParkedCart(entry.id)}
+                    className="text-slate-500 hover:text-rose-400 ml-0.5"
+                    title="Geparkeerde bestelling verwijderen"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Cart Item List */}
         <div className="flex-1 min-h-0 overflow-y-auto custom-scroll p-3.5 space-y-2.5">

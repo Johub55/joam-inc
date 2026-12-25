@@ -7,6 +7,7 @@ import {
   GiftCard,
   InventoryItem,
   Order,
+  OrderArchiveDay,
   OrderStatus,
   PosSession,
   PosUser,
@@ -306,6 +307,7 @@ export function toFirestoreBankAccount(acc: BankAccount): Record<string, any> {
     is_suspended: Boolean(acc.is_suspended),
     is_shadowbanned: Boolean(acc.is_shadowbanned),
     is_2fa_enabled: Boolean(acc.is_2fa_enabled),
+    is_frozen: Boolean(acc.is_frozen),
     linked_uids: linked,
     updated_at: new Date().toISOString()
   };
@@ -359,6 +361,7 @@ export function fromFirestoreBankAccount(raw: any): BankAccount {
     is_suspended: Boolean(raw.is_suspended),
     is_shadowbanned: Boolean(raw.is_shadowbanned),
     is_2fa_enabled: Boolean(raw.is_2fa_enabled),
+    is_frozen: Boolean(raw.is_frozen),
     totp_secret: raw.totp_secret ? String(raw.totp_secret) : undefined,
     backup_codes: Array.isArray(raw.backup_codes) ? raw.backup_codes : undefined,
     created_at: raw.created_at ? String(raw.created_at) : undefined
@@ -989,4 +992,49 @@ export async function updateRemotePrintJobStatusInHub(
     );
   }, 'pos_settings/printer_hub');
 }
+
+// ===============================================================
+// Daily Order Archives (low startup reads, full history on demand)
+// ===============================================================
+export async function saveOrderArchiveToFirestore(archive: OrderArchiveDay): Promise<void> {
+  const safeKey = sanitizeDocId(archive.dateKey);
+  await fsSetDoc('order_archives', safeKey, sanitizeForFirestore({
+    dateKey: clampStr(archive.dateKey, 32),
+    ordersCount: clampNum(archive.ordersCount, 0, 5000, 0),
+    totalRevenue: clampNum(archive.totalRevenue, 0, 10000000, 0),
+    orders: (archive.orders || []).slice(0, 500).map(o => toFirestoreOrder(o)),
+    archivedAt: clampNum(archive.archivedAt, 0, 9999999999999, Date.now()),
+    ...(archive.archivedBy ? { archivedBy: clampStr(archive.archivedBy, 120) } : {})
+  }));
+}
+
+export async function getOrderArchiveFromFirestore(dateKey: string): Promise<OrderArchiveDay | null> {
+  const safeKey = sanitizeDocId(dateKey);
+  const raw = await fsGetDoc('order_archives', safeKey);
+  if (!raw || !Array.isArray(raw.orders)) return null;
+  return {
+    dateKey: String(raw.dateKey || dateKey),
+    ordersCount: Number(raw.ordersCount || raw.orders.length),
+    totalRevenue: Number(raw.totalRevenue || 0),
+    orders: raw.orders as Order[],
+    archivedAt: Number(raw.archivedAt || Date.now()),
+    archivedBy: raw.archivedBy ? String(raw.archivedBy) : undefined
+  };
+}
+
+export async function listOrderArchivesFromFirestore(): Promise<OrderArchiveDay[]> {
+  const rows = await fsGetCollection('order_archives', [limit(90)]);
+  return rows
+    .filter((r: any) => r && r.dateKey && Array.isArray(r.orders))
+    .map((raw: any) => ({
+      dateKey: String(raw.dateKey),
+      ordersCount: Number(raw.ordersCount || raw.orders.length),
+      totalRevenue: Number(raw.totalRevenue || 0),
+      orders: raw.orders as Order[],
+      archivedAt: Number(raw.archivedAt || Date.now()),
+      archivedBy: raw.archivedBy ? String(raw.archivedBy) : undefined
+    }))
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+}
+
 

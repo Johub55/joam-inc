@@ -38,7 +38,8 @@ import {
   Megaphone,
   ShieldCheck,
   Printer,
-  Receipt
+  Receipt,
+  Pause
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { getAllergenMeta, resolveOrderItemAllergens } from '../../services/allergens';
@@ -242,6 +243,7 @@ export const KitchenScreen: React.FC = () => {
     updateOrderStatus, 
     updateOrderItemStage,
     toggleOrderPrio,
+    toggleOrderKitchenHold,
     setAllOrderItemsDone, 
     deleteOrder, 
     setTrackedOrderNo,
@@ -400,13 +402,13 @@ export const KitchenScreen: React.FC = () => {
     ? `${Math.floor(avgPrepTimeSecs / 60)}m ${Math.round(avgPrepTimeSecs % 60)}s`
     : 'Geen data';
 
-  let busyLevel = '🟢 Rustig (~3 min)';
+  let busyLevel = '🟢 Rustig';
   let busyColor = 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30';
   if (prepCount >= 7) {
-    busyLevel = '🔴 Piekdrukte (~12 min)';
+    busyLevel = '🔴 Piekdrukte';
     busyColor = 'text-rose-400 bg-rose-500/10 border-rose-500/30 animate-pulse';
   } else if (prepCount >= 3) {
-    busyLevel = '🟡 Gemiddeld (~6 min)';
+    busyLevel = '🟡 Gemiddeld';
     busyColor = 'text-amber-400 bg-amber-500/10 border-amber-500/30';
   }
 
@@ -1082,11 +1084,15 @@ export const KitchenScreen: React.FC = () => {
                 timerBadge = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold';
               }
 
+              const isOnHold = Boolean(order.paymentMeta?.kitchenOnHold);
+
               return (
                 <div
                   key={order.no}
                   className={`flex flex-col justify-between rounded-2xl p-3.5 border transition-all shadow-xl relative ${
-                    order.isPrio
+                    isOnHold
+                      ? 'bg-slate-900/90 border-sky-500/80 ring-2 ring-sky-500/40 shadow-sky-950/30'
+                      : order.isPrio
                       ? 'bg-slate-900 border-rose-500 ring-2 ring-rose-500/50 shadow-rose-950/40'
                       : isReady 
                       ? 'bg-slate-900/95 border-emerald-500/60 ring-1 ring-emerald-500/30' 
@@ -1096,6 +1102,25 @@ export const KitchenScreen: React.FC = () => {
                   }`}
                 >
                   <div>
+                    {/* On Hold / Gepauzeerd Banner */}
+                    {isOnHold && !isReady && (
+                      <div className="mb-2 px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-200 text-xs font-black flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <Pause className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                          <span className="truncate">
+                            GEPAUZEERD{order.paymentMeta?.kitchenHoldReason ? `: ${order.paymentMeta.kitchenHoldReason}` : ''}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleOrderKitchenHold(order.no)}
+                          className="text-[10px] underline text-sky-200 hover:text-white shrink-0"
+                        >
+                          Hervat
+                        </button>
+                      </div>
+                    )}
+
                     {/* Priority Banner if marked SPOED */}
                     {order.isPrio && (
                       <div className="mb-2 px-3 py-1 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs font-black flex items-center justify-between animate-pulse">
@@ -1141,21 +1166,36 @@ export const KitchenScreen: React.FC = () => {
                           </span>
                           <span className="text-xs font-bold text-slate-400">· {order.time}</span>
                           
-                          {/* SPOED / PRIO Button */}
+                          {/* SPOED / PRIO + PAUZE / ON HOLD Buttons */}
                           {!isReady && (
-                            <button
-                              type="button"
-                              onClick={() => toggleOrderPrio(order.no)}
-                              title={order.isPrio ? 'Spoed uitschakelen' : 'Markeer als spoed (bovenaan scherm)'}
-                              className={`p-1 rounded-lg text-[10px] font-black flex items-center gap-1 transition ${
-                                order.isPrio
-                                  ? 'bg-rose-500 text-white'
-                                  : 'bg-slate-800 text-slate-400 hover:text-rose-300 hover:bg-slate-700'
-                              }`}
-                            >
-                              <Zap className="w-3 h-3" />
-                              <span>{order.isPrio ? 'SPOED' : '+ Prio'}</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => toggleOrderPrio(order.no)}
+                                title={order.isPrio ? 'Spoed uitschakelen' : 'Markeer als spoed (bovenaan scherm)'}
+                                className={`p-1 rounded-lg text-[10px] font-black flex items-center gap-1 transition ${
+                                  order.isPrio
+                                    ? 'bg-rose-500 text-white'
+                                    : 'bg-slate-800 text-slate-400 hover:text-rose-300 hover:bg-slate-700'
+                                }`}
+                              >
+                                <Zap className="w-3 h-3" />
+                                <span>{order.isPrio ? 'SPOED' : '+ Prio'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleOrderKitchenHold(order.no, isOnHold ? undefined : 'Even gepauzeerd')}
+                                title={isOnHold ? 'Bestelling hervatten in keuken' : 'Bestelling tijdelijk parkeren (On hold)'}
+                                className={`p-1 rounded-lg text-[10px] font-black flex items-center gap-1 transition ${
+                                  isOnHold
+                                    ? 'bg-sky-500 text-slate-950'
+                                    : 'bg-slate-800 text-slate-400 hover:text-sky-300 hover:bg-slate-700'
+                                }`}
+                              >
+                                {isOnHold ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                                <span>{isOnHold ? 'Hervat' : 'Pauze'}</span>
+                              </button>
+                            </>
                           )}
                         </div>
                         <div className="text-xs font-bold text-white flex items-center gap-1.5 mt-0.5">
@@ -1183,10 +1223,12 @@ export const KitchenScreen: React.FC = () => {
                       </div>
 
                       <div className="flex flex-col items-end gap-1">
-                        <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${timerBadge}`}>
-                          <Clock className="w-3 h-3" />
-                          <span>{isReady ? `Klaar (${elapsedMins}m)` : `${elapsedMins}m`}</span>
-                        </span>
+                        {order.orderType === 'delivery' && (
+                          <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-md border flex items-center gap-1 ${timerBadge}`}>
+                            <Clock className="w-3 h-3" />
+                            <span>{isReady ? `Klaar (${elapsedMins}m)` : `${elapsedMins}m`}</span>
+                          </span>
+                        )}
 
                         {/* Customer popup tracker view + Quick Reprint */}
                         <div className="flex items-center gap-1.5">

@@ -1604,24 +1604,35 @@ export const PickupScreen: React.FC = () => {
 
             return (
               <div className={`grid ${gridColsClass} gap-3.5 shrink-0`}>
-                {activeWidgets.waitTime && (
-                  <div className={`px-4 py-2.5 ${cardRadiusClass} border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">⏱️</span>
-                      <div className="min-w-0">
-                        <p className="text-[length:calc(clamp(0.65rem,0.8vw,1.05rem)*var(--tv-k,1))] font-black uppercase tracking-wider text-slate-300 opacity-90">
-                          Geschatte Bereidingstijd
-                        </p>
-                        <p className={`text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black truncate tabular-nums ${activeTheme.accentText}`}>
-                          {prepOrders.length === 0 ? 'Direct klaar (~2-3 min)' : `~${Math.max(3, prepOrders.length * 2)} tot ${Math.max(5, prepOrders.length * 3)} min`}
-                        </p>
+                {activeWidgets.waitTime && (() => {
+                  const activeDeliveries = prepOrders.filter(o => o.orderType === 'delivery');
+                  const hasActiveDelivery = activeDeliveries.length > 0;
+                  const firstEta = activeDeliveries.find(o => o.paymentMeta?.deliveryEta)?.paymentMeta?.deliveryEta;
+                  return (
+                    <div className={`px-4 py-2.5 ${cardRadiusClass} border flex items-center justify-between gap-3 ${activeTheme.panelBg} ${activeTheme.panelBorder}`}>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-[length:calc(clamp(1.25rem,1.7vw,2.2rem)*var(--tv-k,1))] shrink-0">
+                          {hasActiveDelivery ? '🛵' : '📋'}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[length:calc(clamp(0.65rem,0.8vw,1.05rem)*var(--tv-k,1))] font-black uppercase tracking-wider text-slate-300 opacity-90">
+                            {hasActiveDelivery ? 'Bezorging ETA' : 'Actieve Bestellingen'}
+                          </p>
+                          <p className={`text-[length:calc(clamp(0.95rem,1.25vw,1.7rem)*var(--tv-k,1))] font-black truncate tabular-nums ${activeTheme.accentText}`}>
+                            {hasActiveDelivery
+                              ? (firstEta || 'Onderweg / in bereiding')
+                              : prepOrders.length === 0
+                              ? 'Rustig in de keuken'
+                              : `${prepOrders.length} in bereiding`}
+                          </p>
+                        </div>
                       </div>
+                      <span className={`px-3 py-1 rounded-xl text-[length:calc(clamp(0.68rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black uppercase shrink-0 tabular-nums border ${activeTheme.badgeBg}`}>
+                        {prepOrders.length} wachtrij
+                      </span>
                     </div>
-                    <span className={`px-3 py-1 rounded-xl text-[length:calc(clamp(0.68rem,0.85vw,1.1rem)*var(--tv-k,1))] font-black uppercase shrink-0 tabular-nums border ${activeTheme.badgeBg}`}>
-                      {prepOrders.length} wachtrij
-                    </span>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {activeWidgets.deal && (() => {
                   const currentDeal = activeDeals[dealSlideIndex % activeDeals.length] || activeDeals[0];
@@ -3116,7 +3127,7 @@ export const PickupScreen: React.FC = () => {
                     activeWidgets.waitTime ? 'bg-cyan-500/20 border-cyan-400 text-white' : 'bg-slate-950/60 border-slate-800 text-slate-500'
                   }`}
                 >
-                  <span className="text-xs font-bold">⏱️ Wachttijd</span>
+                  <span className="text-xs font-bold">🛵 Bezorg-ETA &amp; Rij</span>
                   {activeWidgets.waitTime ? <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> : <X className="w-3.5 h-3.5 text-slate-600 shrink-0" />}
                 </button>
 

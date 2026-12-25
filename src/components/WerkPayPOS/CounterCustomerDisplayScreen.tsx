@@ -889,11 +889,42 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                 </>
               )}
 
-              <div className="flex items-center justify-between pt-2">
-                <span className="text-lg sm:text-2xl font-bold text-slate-200">Totaal te betalen</span>
-                <span className="text-3xl sm:text-5xl font-black text-emerald-400 tabular-nums">
-                  {euro(finalTotal)}
-                </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5 pt-2">
+                <div>
+                  <span className="text-lg sm:text-2xl font-bold text-slate-200 block">Totaal te betalen</span>
+                  <span className="text-3xl sm:text-5xl font-black text-emerald-400 tabular-nums">
+                    {euro(finalTotal)}
+                  </span>
+                </div>
+
+                {finalTotal > 0 && (() => {
+                  let payUrl = '';
+                  try {
+                    const u = new URL(window.location.href);
+                    u.search = '';
+                    u.searchParams.set('mode', 'werkpay');
+                    u.searchParams.set('pay_amount', finalTotal.toFixed(2));
+                    u.searchParams.set('pay_order', String(displayOrderNo));
+                    u.searchParams.set('pay_kassa', linkedTerminalId || deviceId);
+                    payUrl = u.toString();
+                  } catch {}
+                  return payUrl ? (
+                    <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-slate-950 border border-cyan-500/40 self-start sm:self-auto">
+                      <div className="p-2 bg-white rounded-xl shrink-0">
+                        <QrCodeGraphic data={payUrl} size={92} align="center" />
+                      </div>
+                      <div className="text-left space-y-1 max-w-[160px]">
+                        <div className="text-xs font-black text-cyan-300 flex items-center gap-1">
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>Betaal met WerkPay</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          Scan met je telefoon om {euro(finalTotal)} direct over te maken.
+                        </p>
+                      </div>
+                    </div>
+                  ) : null;
+                })()}
               </div>
             </div>
           </div>

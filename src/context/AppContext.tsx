@@ -6,6 +6,7 @@ import type {
   Product,
   CartItem,
   Order,
+  OrderArchiveDay,
   OrderItem,
   OrderStatus,
   OrderItemStage,
@@ -160,8 +161,16 @@ import {
   getPosSettingsFromFirestore,
   updatePrinterHostInHub,
   enqueueRemotePrintJobInHub,
-  updateRemotePrintJobStatusInHub
+  updateRemotePrintJobStatusInHub,
+  saveOrderArchiveToFirestore,
+  getOrderArchiveFromFirestore,
+  listOrderArchivesFromFirestore
 } from '../services/firestoreSync';
+import {
+  generateRecoveryCodes,
+  isJoasUser,
+  userHasManagerPerm
+} from '../services/securityPrefs';
 
 const getMajorityStatus = (items: any[]): OrderStatus => {
   if (!items || items.length === 0) return 'wachten';
@@ -328,6 +337,10 @@ interface AppContextType {
   toggleOrderItemDone: (orderNo: number, itemIndex: number) => void;
   updateOrderItemStage: (orderNo: number, itemIndex: number, stage: OrderItemStage) => void;
   toggleOrderPrio: (orderNo: number) => void;
+  toggleOrderKitchenHold: (orderNo: number, reason?: string) => Promise<void>;
+  archivePreviousDayOrders: () => Promise<{ success: boolean; message: string; archivedCount: number; daysCount: number }>;
+  loadOrderArchiveDay: (dateKey: string) => Promise<OrderArchiveDay | null>;
+  loadAllOrderArchives: () => Promise<OrderArchiveDay[]>;
   setAllOrderItemsDone: (orderNo: number, done: boolean) => void;
   cancelOrder: (orderNo: number) => Promise<void>;
   deleteOrder: (orderNo: number) => Promise<void>;
@@ -436,6 +449,8 @@ interface AppContextType {
   topUpWerkPay: (amount: number) => Promise<{ success: boolean; message: string }>;
   transferWerkPay: (to: string, amount: number, note?: string) => Promise<{ success: boolean; message: string }>;
   changeWerkPayPin: (newPin: string) => Promise<{ success: boolean; message: string }>;
+  toggleFreezeBankAccount: (username?: string) => Promise<{ success: boolean; message: string; isFrozen?: boolean }>;
+  regenerateBackupCodesForUser: (username: string) => Promise<{ success: boolean; message: string; codes: string[] }>;
   saveBankAccount: (acc: Partial<BankAccount> & { id?: number | string }) => Promise<{ success: boolean; message?: string }>;
   deleteBankAccount: (id: number | string) => Promise<void>;
   quickMoneyAccount: (id: number | string, delta: number) => Promise<void>;
@@ -4760,7 +4775,12 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       }
 
       if (!chargedAccount) {
+        logAuditAction('FOUTE_PIN_POGING', `Mislukte WerkPay betaalpoging bij afrekenen (${mode}).`);
         return { success: false, message: 'Ongeldige kaart, gebruikersnaam of pincode! Niemand mag zonder geldige autorisatie op een rekening betalen.' };
+      }
+
+      if (chargedAccount.is_frozen) {
+        return { success: false, message: `Deze WerkPay pas (@${chargedAccount.username}) staat tijdelijk op pauze (bevroren). Depauzeer eerst in WerkPay Bank.` };
       }
 
       if (!chargedAccount.is_admin && chargedAccount.balance < finalTotal) {
@@ -5929,6 +5949,146 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     }
   };
 
+  const toggleOrderKitchenHold = async (orderNum: number, reason?: string) => {
+    const now = Date.now();
+    const targetOrder = ordersRef.current.find(o => o.no === orderNum);
+    if (!targetOrder) return;
+
+    const nextHold = !targetOrder.paymentMeta?.kitchenOnHold;
+    const updatedOrder: Order = {
+      ...targetOrder,
+      paymentMeta: {
+        ...(targetOrder.paymentMeta || {}),
+        kitchenOnHold: nextHold,
+        kitchenHoldReason: nextHold ? (reason?.trim() || 'Wacht op klant / ingrediënt') : undefined,
+        kitchenHoldAt: nextHold ? now : undefined
+      },
+      updatedAt: now
+    };
+
+    setOrders(prev => {
+      const next = prev.map(o => (o.no === orderNum ? updatedOrder : o));
+      try {
+        localStorage.setItem('wd_orders', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    recordLocalOrderMutation(orderNum, { paymentMeta: updatedOrder.paymentMeta });
+    broadcastSync('SYNC_ORDER_UPDATE', { order: updatedOrder, updatedAt: now });
+
+    try {
+      await saveOrderToFirestore(updatedOrder);
+    } catch (err) {
+      console.warn('Firestore toggleOrderKitchenHold queued offline:', err);
+      enqueueOfflineMutation({ type: 'order', payload: updatedOrder });
+    }
+  };
+
+  const archivePreviousDayOrders = async (): Promise<{
+    success: boolean;
+    message: string;
+    archivedCount: number;
+    daysCount: number;
+  }> => {
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const finishedStatuses = new Set(['afgehaald', 'archived', 'cancelled', 'geannuleerd', 'done']);
+    const toArchive = ordersRef.current.filter(o => {
+      const ts = Number(o.timestamp || 0);
+      if (!ts) return false;
+      const dKey = new Date(ts).toISOString().slice(0, 10);
+      return dKey < todayKey && finishedStatuses.has(String(o.status || ''));
+    });
+
+    if (toArchive.length === 0) {
+      return {
+        success: true,
+        message: 'Er zijn geen afgeronde bestellingen van eerdere dagen om te archiveren.',
+        archivedCount: 0,
+        daysCount: 0
+      };
+    }
+
+    const grouped = new Map<string, Order[]>();
+    for (const o of toArchive) {
+      const dKey = new Date(Number(o.timestamp || Date.now())).toISOString().slice(0, 10);
+      const list = grouped.get(dKey) || [];
+      list.push(o);
+      grouped.set(dKey, list);
+    }
+
+    try {
+      const archivedNos = new Set<number>();
+      for (const [dateKey, dayOrders] of grouped.entries()) {
+        const existing = await getOrderArchiveFromFirestore(dateKey).catch(() => null);
+        const mergedMap = new Map<number, Order>();
+        for (const o of existing?.orders || []) mergedMap.set(o.no, o);
+        for (const o of dayOrders) mergedMap.set(o.no, o);
+        const mergedOrders = Array.from(mergedMap.values()).sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+        const totalRevenue = mergedOrders
+          .filter(o => o.status !== 'cancelled' && o.status !== 'geannuleerd')
+          .reduce((sum, o) => sum + Number(o.total || 0), 0);
+
+        await saveOrderArchiveToFirestore({
+          dateKey,
+          ordersCount: mergedOrders.length,
+          totalRevenue: Math.round(totalRevenue * 100) / 100,
+          orders: mergedOrders,
+          archivedAt: Date.now(),
+          archivedBy: currentPosUser?.name || currentPosUser?.username || 'Manager'
+        });
+
+        for (const o of dayOrders) {
+          archivedNos.add(o.no);
+          deleteOrderFromFirestore(o.no).catch(() => {});
+        }
+      }
+
+      setOrders(prev => {
+        const next = prev.filter(o => !archivedNos.has(o.no));
+        try {
+          localStorage.setItem('wd_orders', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      logAuditAction(
+        'DAG_ARCHIEF_GEMAAKT',
+        `${archivedNos.size} afgeronde bestellingen uit ${grouped.size} dag(en) veilig verplaatst naar dag-archief.`
+      );
+
+      return {
+        success: true,
+        message: `${archivedNos.size} bestellingen uit ${grouped.size} dag(en) gearchiveerd! Alles blijft ophaalbaar per datum.`,
+        archivedCount: archivedNos.size,
+        daysCount: grouped.size
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Archiveren mislukt. Controleer je cloudverbinding.',
+        archivedCount: 0,
+        daysCount: 0
+      };
+    }
+  };
+
+  const loadOrderArchiveDay = async (dateKey: string): Promise<OrderArchiveDay | null> => {
+    try {
+      return await getOrderArchiveFromFirestore(dateKey);
+    } catch {
+      return null;
+    }
+  };
+
+  const loadAllOrderArchives = async (): Promise<OrderArchiveDay[]> => {
+    try {
+      return await listOrderArchivesFromFirestore();
+    } catch {
+      return [];
+    }
+  };
+
   const setAllOrderItemsDone = async (orderNum: number, done: boolean) => {
     const now = Date.now();
     const targetOrder = ordersRef.current.find(o => o.no === orderNum);
@@ -7030,6 +7190,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     note?: string
   ): Promise<{ success: boolean; message: string }> => {
     if (!currentBankAccount) return { success: false, message: 'Niet ingelogd bij WerkPay.' };
+    if (currentBankAccount.is_frozen) {
+      return { success: false, message: 'Je rekening/pas staat tijdelijk op pauze (bevroren). Depauzeer eerst om over te boeken.' };
+    }
     if (amount <= 0) return { success: false, message: 'Ongeldig bedrag.' };
 
     const cleanQuery = to.trim();
@@ -7158,6 +7321,97 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       showToast(`Kon pincode niet opslaan in Firebase: ${errMsg}`, 'error');
       return { success: false, message: `Fout bij opslaan in Firebase: ${errMsg}` };
     }
+  };
+
+  const toggleFreezeBankAccount = async (
+    username?: string
+  ): Promise<{ success: boolean; message: string; isFrozen?: boolean }> => {
+    const targetKey = String(username || currentBankAccount?.username || '').trim().toLowerCase();
+    if (!targetKey) return { success: false, message: 'Geen WerkPay account geselecteerd.' };
+
+    const target = bankAccountsRef.current.find(
+      a => String(a.username || '').trim().toLowerCase() === targetKey
+    ) || (currentBankAccount?.username?.toLowerCase() === targetKey ? currentBankAccount : undefined);
+
+    if (!target) return { success: false, message: 'WerkPay account niet gevonden.' };
+
+    const nextFrozen = !Boolean(target.is_frozen);
+    const updated: BankAccount = { ...target, is_frozen: nextFrozen };
+    const nextAccounts = bankAccountsRef.current.map(a =>
+      a.id === updated.id || String(a.username || '').trim().toLowerCase() === targetKey ? updated : a
+    );
+
+    if (currentBankAccount && currentBankAccount.username.toLowerCase() === targetKey) {
+      setCurrentBankAccount(updated);
+    }
+    setBankAccounts(nextAccounts);
+    try {
+      const snap = JSON.stringify(nextAccounts);
+      cloudSnapshotsRef.current.bank = snap;
+      localStorage.setItem('wd_bank_accounts', snap);
+    } catch {}
+    broadcastSync('SYNC_BANK_ACCOUNTS', nextAccounts);
+
+    try {
+      await saveBankAccountToFirestore(updated);
+    } catch (err) {
+      console.warn('Firestore toggleFreezeBankAccount warning:', err);
+    }
+
+    logAuditAction(
+      nextFrozen ? 'WERKPAY_PAS_GEPAUZEERD' : 'WERKPAY_PAS_HERVAT',
+      `WerkPay rekening/pas @${targetKey} is ${nextFrozen ? 'tijdelijk gepauzeerd (bevroren)' : 'weer gedepauzeerd'}.`
+    );
+
+    return {
+      success: true,
+      isFrozen: nextFrozen,
+      message: nextFrozen
+        ? `Pas & rekening @${targetKey} gepauzeerd. Betalingen en overschrijvingen zijn geblokkeerd.`
+        : `Pas & rekening @${targetKey} zijn weer actief!`
+    };
+  };
+
+  const regenerateBackupCodesForUser = async (
+    username: string
+  ): Promise<{ success: boolean; message: string; codes: string[] }> => {
+    const cleanU = String(username || '').trim().toLowerCase();
+    if (!cleanU) return { success: false, message: 'Ongeldige gebruikersnaam.', codes: [] };
+    if (cleanU === 'joas' && !isJoasUser(currentPosUser?.username)) {
+      return { success: false, message: 'Noodcodes van Joas kunnen alleen door Joas zelf worden vernieuwd.', codes: [] };
+    }
+
+    const newCodes = generateRecoveryCodes(6);
+    const posMatch = posUsersRef.current.find(u => u.username.toLowerCase() === cleanU);
+    if (posMatch) {
+      const updatedUser: PosUser = { ...posMatch, backup_codes: newCodes };
+      const nextUsers = posUsersRef.current.map(u => (u.id === updatedUser.id ? updatedUser : u));
+      setPosUsers(nextUsers);
+      try {
+        localStorage.setItem('wd_pos_users', JSON.stringify(nextUsers));
+      } catch {}
+      if (currentPosUser && currentPosUser.username.toLowerCase() === cleanU) {
+        setCurrentPosUser(updatedUser);
+      }
+      await savePosUserToFirestore(updatedUser, buildDbPermsForUser(updatedUser)).catch(() => {});
+    }
+
+    const bankMatch = bankAccountsRef.current.find(a => a.username.toLowerCase() === cleanU);
+    if (bankMatch) {
+      const updatedBank: BankAccount = { ...bankMatch, backup_codes: newCodes };
+      const nextBanks = bankAccountsRef.current.map(a => (a.id === updatedBank.id ? updatedBank : a));
+      setBankAccounts(nextBanks);
+      try {
+        localStorage.setItem('wd_bank_accounts', JSON.stringify(nextBanks));
+      } catch {}
+      if (currentBankAccount && currentBankAccount.username.toLowerCase() === cleanU) {
+        setCurrentBankAccount(updatedBank);
+      }
+      await saveBankAccountToFirestore(updatedBank).catch(() => {});
+    }
+
+    logAuditAction('2FA_NOODCODES_VERNIEUWD', `Nieuwe eenmalige noodcodes aangemaakt voor @${cleanU}.`);
+    return { success: true, message: '6 nieuwe eenmalige noodcodes aangemaakt!', codes: newCodes };
   };
 
   const saveBankAccount = async (
@@ -7589,11 +7843,21 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       return await finalizeOrChallengePosLogin(localUser);
     }
 
-    // 4. Try local Bank Accounts
+    // 4. Try local Bank Accounts (only if not banned/suspended/blocked)
     const bankAcc = findBankMatch(bankAccountsRef.current);
     if (bankAcc && (await verifyBankAccountSecretAsync(bankAcc, pass, 'both'))) {
       const matchedCleanU = String(bankAcc.username || '').trim().replace(/^@+/, '').toLowerCase();
       const matchingPosRecord = posUsersRef.current.find(u => u.username.toLowerCase() === matchedCleanU);
+      if (
+        bankAcc.is_banned ||
+        bankAcc.is_suspended ||
+        matchingPosRecord?.is_banned ||
+        matchingPosRecord?.is_suspended ||
+        blockedDevices.some(b => b.value.toLowerCase() === matchedCleanU)
+      ) {
+        logAuditAction('GEBLOKKEERDE_LOGIN_POGING', `Geblokkeerd account @${matchedCleanU} probeerde in te loggen.`);
+        return { success: false, message: '⛔ Dit account is geblokkeerd door de beheerder. Toegang geweigerd.' };
+      }
       const hasAdminRights = Boolean(
         bankAcc.is_admin || matchedCleanU === 'joas' || matchingPosRecord?.is_admin || matchingPosRecord?.perms?.includes('manager')
       );
@@ -7619,6 +7883,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       return await finalizeOrChallengePosLogin(bankUser);
     }
 
+    logAuditAction('FOUTE_LOGIN_POGING', `Mislukte inlogpoging voor @${cleanU || 'onbekend'}.`);
     return { success: false, message: 'Onjuiste gebruikersnaam of wachtwoord! Controleer je invoer.' };
   };
 
@@ -7808,12 +8073,23 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
   const updatePosUser = async (u: PosUser): Promise<{ success: boolean; message: string }> => {
     const userKey = String(u.username || '').trim().toLowerCase();
+    const actorIsJoas = isJoasUser(currentPosUser?.username);
+
     // Joas can only be edited by Joas
-    if (userKey === 'joas' && currentPosUser?.username.toLowerCase() !== 'joas') {
+    if (userKey === 'joas' && !actorIsJoas) {
       return { success: false, message: 'Joas kan alleen worden aangepast wanneer je als Joas bent ingelogd!' };
     }
 
     const existing = posUsersRef.current.find(x => x.id === u.id || String(x.username || '').trim().toLowerCase() === userKey);
+    const wasPrivileged = Boolean(existing?.is_admin || userHasManagerPerm(existing?.perms));
+    const willBePrivileged = Boolean(u.is_admin || userHasManagerPerm(u.perms));
+
+    // Only Joas may grant, revoke, or modify admin/manager privileges (fixes classmates elevating themselves or others)
+    if (!actorIsJoas && (wasPrivileged !== willBePrivileged || (willBePrivileged && existing && existing.username.toLowerCase() !== currentPosUser?.username?.toLowerCase()))) {
+      logAuditAction('RECHTEN_WIJZIGING_GEWEIGERD', `@${currentPosUser?.username || 'onbekend'} probeerde manager/admin rechten te wijzigen voor @${userKey}.`);
+      return { success: false, message: 'Alleen hoofdbeheerder Joas kan manager- of beheerdersrechten toekennen of wijzigen.' };
+    }
+
     const hasNewPass = Boolean(u.password && u.password.trim().length > 0);
     const hashedNew = hasNewPass ? await hashSecretPbkdf2(u.password!.trim()) : undefined;
 
@@ -7821,11 +8097,22 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       ...existing,
       ...u,
       username: (u.username || existing?.username || '').trim().toLowerCase(),
+      is_admin: actorIsJoas ? Boolean(u.is_admin) : Boolean(existing?.is_admin),
+      perms: actorIsJoas
+        ? (u.perms || [])
+        : (u.perms || []).filter(p => p !== 'manager' || userHasManagerPerm(existing?.perms)),
       password: undefined,
       password_hash: hashedNew?.hash ?? u.password_hash ?? existing?.password_hash,
       password_salt: hashedNew?.salt ?? u.password_salt ?? existing?.password_salt,
       hash_algo: (hashedNew || u.password_hash || existing?.password_hash) ? 'pbkdf2-sha256' : existing?.hash_algo,
     };
+
+    if (wasPrivileged !== Boolean(finalUser.is_admin || userHasManagerPerm(finalUser.perms))) {
+      logAuditAction(
+        'ROL_GEWIJZIGD',
+        `Manager/admin rechten voor @${finalUser.username} ${finalUser.is_admin || userHasManagerPerm(finalUser.perms) ? 'toegekend' : 'ingetrokken'} door @${currentPosUser?.username || 'joas'}.`
+      );
+    }
 
     const updated = posUsersRef.current.some(x => x.id === finalUser.id)
       ? posUsersRef.current.map(x => x.id === finalUser.id ? finalUser : x)
@@ -7870,8 +8157,19 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
   const createPosUser = async (u: Omit<PosUser, 'id'>): Promise<{ success: boolean; message: string }> => {
     const cleanUsername = String(u.username || '').trim().toLowerCase();
+    const actorIsJoas = isJoasUser(currentPosUser?.username);
+    if (!actorIsJoas && (u.is_admin || userHasManagerPerm(u.perms))) {
+      logAuditAction('RECHTEN_WIJZIGING_GEWEIGERD', `@${currentPosUser?.username || 'onbekend'} probeerde nieuw manager/admin account @${cleanUsername} aan te maken.`);
+      return { success: false, message: 'Alleen hoofdbeheerder Joas kan managers of beheerders aanmaken.' };
+    }
     const newId = Date.now();
-    const newUser: PosUser = { ...u, username: cleanUsername, id: newId };
+    const newUser: PosUser = {
+      ...u,
+      username: cleanUsername,
+      is_admin: actorIsJoas ? Boolean(u.is_admin) : false,
+      perms: actorIsJoas ? (u.perms || []) : (u.perms || []).filter(p => p !== 'manager'),
+      id: newId
+    };
     const updated = [...posUsersRef.current, newUser];
     setPosUsers(updated);
     try {
@@ -8785,6 +9083,10 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         toggleOrderItemDone,
         updateOrderItemStage,
         toggleOrderPrio,
+        toggleOrderKitchenHold,
+        archivePreviousDayOrders,
+        loadOrderArchiveDay,
+        loadAllOrderArchives,
         setAllOrderItemsDone,
         cancelOrder,
         deleteOrder,
@@ -8840,6 +9142,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         topUpWerkPay,
         transferWerkPay,
         changeWerkPayPin,
+        toggleFreezeBankAccount,
+        regenerateBackupCodesForUser,
         saveBankAccount,
         deleteBankAccount,
         quickMoneyAccount,

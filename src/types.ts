@@ -142,6 +142,9 @@ export interface Order {
     etaTargetAt?: number;
     dispatchedAt?: number;
     deliveredAt?: number;
+    kitchenOnHold?: boolean;
+    kitchenHoldReason?: string;
+    kitchenHoldAt?: number;
   };
   cashier: string;
   status: OrderStatus;
@@ -177,6 +180,7 @@ export interface BankAccount {
   is_suspended?: boolean;
   is_shadowbanned?: boolean;
   is_2fa_enabled?: boolean;
+  is_frozen?: boolean;
   totp_secret?: string;
   backup_codes?: string[];
   created_at?: string;
@@ -564,4 +568,27 @@ export interface WerkPayAccountRequest {
   updated_at?: string;
   device_id?: string;
 }
+
+export interface OrderArchiveDay {
+  dateKey: string; // YYYY-MM-DD
+  ordersCount: number;
+  totalRevenue: number;
+  orders: Order[];
+  archivedAt: number;
+  archivedBy?: string;
+}
+
+export interface RecurringTransfer {
+  id: string;
+  fromUsername: string;
+  toTarget: string;
+  amount: number;
+  note: string;
+  frequency: 'daily' | 'weekly' | 'monthly';
+  nextRunAt: number;
+  lastRunAt?: number;
+  paused: boolean;
+  createdAt: number;
+}
+
 

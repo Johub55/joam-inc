@@ -8,6 +8,7 @@ export const pendingOrderMutations = new Map<number, {
   status?: OrderStatus;
   items?: any[];
   isPrio?: boolean;
+  paymentMeta?: Order['paymentMeta'];
   timestamp: number;
 }>();
 
@@ -15,7 +16,7 @@ export const recentlyDeletedOrders = new Map<number, number>();
 
 export function recordLocalOrderMutation(
   orderNo: number,
-  mutation: { status?: OrderStatus; items?: any[]; isPrio?: boolean }
+  mutation: { status?: OrderStatus; items?: any[]; isPrio?: boolean; paymentMeta?: Order['paymentMeta'] }
 ) {
   const existing = pendingOrderMutations.get(orderNo);
   pendingOrderMutations.set(orderNo, {
@@ -162,12 +163,18 @@ export const mergeOrders = (
         ? localMutation.isPrio
         : (exist.isPrio ?? inc.isPrio ?? false);
 
+      // PaymentMeta resolution: protect freshly toggled kitchenOnHold against stale snapshots
+      const resolvedMeta = isMutationFresh && localMutation.paymentMeta !== undefined
+        ? localMutation.paymentMeta
+        : (inc.updatedAt && exist.updatedAt && inc.updatedAt > exist.updatedAt ? inc.paymentMeta : exist.paymentMeta ?? inc.paymentMeta);
+
       result.push({
         ...exist,
         ...inc,
         status: resolvedStatus,
         items: resolvedItems,
         isPrio: resolvedPrio,
+        paymentMeta: resolvedMeta,
         updatedAt: Math.max(exist.updatedAt || exist.timestamp || 0, inc.updatedAt || inc.timestamp || 0)
       });
     }

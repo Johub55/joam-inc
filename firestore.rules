@@ -205,7 +205,7 @@ service cloud.firestore {
           'id', 'username', 'password', 'password_hash', 'password_salt',
           'account_holder', 'card_uid', 'linked_uids', 'card_uids',
           'pin_code', 'pin_hash', 'pin_salt', 'hash_algo', 'balance', 'is_admin',
-          'is_banned', 'is_suspended', 'is_shadowbanned', 'is_2fa_enabled',
+          'is_banned', 'is_suspended', 'is_shadowbanned', 'is_2fa_enabled', 'is_frozen',
           'totp_secret', 'backup_codes', 'created_at', 'updated_at'
         ])
         && (data.id is number || isStrLen(data.id, 128))
@@ -227,6 +227,7 @@ service cloud.firestore {
         && (!('is_suspended' in data) || data.is_suspended is bool)
         && (!('is_shadowbanned' in data) || data.is_shadowbanned is bool)
         && (!('is_2fa_enabled' in data) || data.is_2fa_enabled is bool)
+        && (!('is_frozen' in data) || data.is_frozen is bool)
         && (!('totp_secret' in data) || isStrLen(data.totp_secret, 128))
         && (!('backup_codes' in data) || (data.backup_codes is list && data.backup_codes.size() <= 20 && (data.backup_codes.size() == 0 || data.backup_codes[0] is string)))
         && (!('created_at' in data) || isStrLen(data.created_at, 64))
@@ -739,6 +740,21 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isValidId(eventId) && isValidAudioEvent(incoming());
       allow update: if isValidId(eventId) && isValidAudioEvent(incoming());
+      allow delete: if false;
+    }
+
+    match /order_archives/{archiveId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(archiveId)
+        && incoming().keys().hasAll(['dateKey', 'ordersCount', 'totalRevenue', 'orders', 'archivedAt'])
+        && incoming().keys().hasOnly(['dateKey', 'ordersCount', 'totalRevenue', 'orders', 'archivedAt', 'archivedBy'])
+        && isStrLen(incoming().dateKey, 32)
+        && isNumRange(incoming().ordersCount, 0, 5000)
+        && isNumRange(incoming().totalRevenue, 0, 10000000)
+        && incoming().orders is list
+        && incoming().orders.size() <= 500
+        && incoming().archivedAt is number
+        && (!('archivedBy' in incoming()) || isStrLen(incoming().archivedBy, 120));
       allow delete: if false;
     }
   }

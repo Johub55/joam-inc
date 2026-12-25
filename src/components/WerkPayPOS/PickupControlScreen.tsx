@@ -111,9 +111,9 @@ const TV_WIDGET_ITEMS: WidgetMeta[] = [
   },
   {
     key: 'waitTime',
-    emoji: '⏱️',
-    label: 'Geschatte Bereidingstijd',
-    desc: 'Berekent live de wachttijd en wachtrij op basis van openstaande orders.',
+    emoji: '🛵',
+    label: 'Bezorg-ETA & Wachtrij',
+    desc: 'Toont alleen een wachttijd bij bezorgingen. Voor afhaal en restaurant zie je alleen het aantal in de wachtrij.',
     accentClass: 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200',
     badgeText: 'Bovenbalk'
   },
@@ -1420,7 +1420,7 @@ export const PickupControlScreen: React.FC = () => {
                     >
                       {currentWidgets.waitTime && (
                         <div className="px-2 py-1.5 rounded-lg bg-cyan-950/60 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 truncate">
-                          ⏱️ Wachttijd
+                          🛵 Bezorg-ETA / Rij
                         </div>
                       )}
                       {currentWidgets.deal && (
@@ -1591,7 +1591,7 @@ export const PickupControlScreen: React.FC = () => {
                     className="p-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-emerald-500/40 text-left transition"
                   >
                     <div className="text-xs font-black text-emerald-300">🔔 Express Afhaal</div>
-                    <div className="text-[10px] text-slate-400">Alleen orders, wachttijd &amp; stats</div>
+                    <div className="text-[10px] text-slate-400">Alleen orders, rij &amp; stats</div>
                   </button>
 
                   <button

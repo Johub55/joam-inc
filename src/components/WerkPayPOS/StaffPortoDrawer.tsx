@@ -19,7 +19,8 @@ import {
   Settings,
   AlertTriangle,
   Send,
-  KeyRound
+  KeyRound,
+  RotateCcw
 } from 'lucide-react';
 import { DEFAULT_PORTO_CHANNELS, useApp } from '../../context/AppContext';
 import { fsDeleteDoc, fsSetDoc, fsSubscribeCollection } from '../../services/firebase';
@@ -205,6 +206,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const [audioBlocked, setAudioBlocked] = useState<boolean>(false);
   const [micLevel, setMicLevel] = useState<number>(0);
   const [micActive, setMicActive] = useState<boolean>(false);
+  const [lastRxMeta, setLastRxMeta] = useState<{ speaker: string; durationSec: number } | null>(null);
+  const [replayingLast, setReplayingLast] = useState<boolean>(false);
 
   // Channel Password Unlock State
   const [unlockedPasswords, setUnlockedPasswords] = useState<Record<string, string>>(() => {
@@ -267,6 +270,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const rxIdleSuspendTimerRef = useRef<number | null>(null);
   const rxNextPlayTimeMapRef = useRef<Map<string, number>>(new Map());
   const rxLowPassStateRef = useRef<Map<string, number>>(new Map());
+  const lastRxClipRef = useRef<{ fromId: string; speaker: string; sampleRate: number; samples: number[]; updatedAt: number } | null>(null);
   const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastMediaToggleRef = useRef<number>(0);
   const micReleaseTimerRef = useRef<number | null>(null);
@@ -1055,6 +1059,35 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
             chData[i] = s;
           }
           rxLowPassStateRef.current.set(fromId, lp);
+
+          // Buffer last received voice message in RAM (max 15s, zero cloud reads) for 1-tap replay
+          const nowMs = Date.now();
+          const speakerName = String(data.fromName || peersRef.current.get(fromId)?.name || 'Collega');
+          const curClip = lastRxClipRef.current;
+          const shouldReset =
+            !curClip ||
+            curClip.fromId !== fromId ||
+            curClip.sampleRate !== sampleRate ||
+            nowMs - curClip.updatedAt > 1800;
+          const maxSamples = sampleRate * 15;
+          const target = shouldReset
+            ? { fromId, speaker: speakerName, sampleRate, samples: [] as number[], updatedAt: nowMs }
+            : curClip;
+          target.speaker = speakerName;
+          target.updatedAt = nowMs;
+          for (let i = 0; i < chData.length; i++) {
+            target.samples.push(chData[i]);
+          }
+          if (target.samples.length > maxSamples) {
+            target.samples.splice(0, target.samples.length - maxSamples);
+          }
+          lastRxClipRef.current = target;
+          if (target.samples.length >= sampleRate * 0.25) {
+            setLastRxMeta({
+              speaker: target.speaker,
+              durationSec: Math.max(1, Math.round(target.samples.length / sampleRate))
+            });
+          }
 
           const srcNode = ctx.createBufferSource();
           srcNode.buffer = buf;
@@ -2133,6 +2166,40 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                     <Headphones className="w-3.5 h-3.5" />
                     <span>{handsfreeOpenMic ? 'Handsfree Aan' : 'Handsfree Modus'}</span>
                   </button>
+                  {lastRxMeta && (
+                    <button
+                      type="button"
+                      disabled={replayingLast}
+                      onClick={() => {
+                        const clip = lastRxClipRef.current;
+                        if (!clip || clip.samples.length === 0) {
+                          showToast('Nog geen recent bericht om te herhalen.', 'info');
+                          return;
+                        }
+                        const ctx = ensureRxAudioEngine();
+                        const gain = rxGainRef.current;
+                        if (!ctx || !gain) return;
+                        try {
+                          const buf = ctx.createBuffer(1, clip.samples.length, clip.sampleRate);
+                          buf.getChannelData(0).set(clip.samples);
+                          const src = ctx.createBufferSource();
+                          src.buffer = buf;
+                          src.connect(gain);
+                          setReplayingLast(true);
+                          src.onended = () => setReplayingLast(false);
+                          src.start();
+                          showToast(`Herhaalt bericht van ${clip.speaker} (${lastRxMeta.durationSec}s)`, 'info');
+                        } catch {
+                          setReplayingLast(false);
+                        }
+                      }}
+                      className="py-2.5 px-3 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-60 text-cyan-200 font-black flex items-center justify-center gap-1.5 transition"
+                      title={`Herhaal laatste bericht van ${lastRxMeta.speaker}`}
+                    >
+                      <RotateCcw className={`w-3.5 h-3.5 ${replayingLast ? 'animate-spin' : ''}`} />
+                      <span className="truncate">Herhaal ({lastRxMeta.durationSec}s)</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

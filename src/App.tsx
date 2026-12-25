@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { ShieldAlert, Bluetooth, X, AlertTriangle, CheckCircle2, Database, RefreshCw, Lock } from 'lucide-react';
 import { Header } from './components/Header';
@@ -15,19 +15,7 @@ import { TwoFactorChallengeModal } from './components/TwoFactorChallengeModal';
 import { TwoFactorSetupModal } from './components/TwoFactorSetupModal';
 import { SystemLockScreen } from './components/WerkPayPOS/SystemLockScreen';
 import { FirstRunSetupModal } from './components/WerkPayPOS/FirstRunSetupModal';
-import { KitchenScreen } from './components/WerkPayPOS/KitchenScreen';
-import { DeliveryScreen } from './components/WerkPayPOS/DeliveryScreen';
-import { PickupScreen } from './components/WerkPayPOS/PickupScreen';
-import { PickupControlScreen } from './components/WerkPayPOS/PickupControlScreen';
-import { InventoryScreen } from './components/WerkPayPOS/InventoryScreen';
-import { ManagerScreen } from './components/WerkPayPOS/ManagerScreen';
-import { CustomReceiptScreen } from './components/WerkPayPOS/CustomReceiptScreen';
-import { OrderTrackingScreen } from './components/WerkPayPOS/OrderTrackingScreen';
-import { LoyaltyTerminalScreen } from './components/WerkPayPOS/LoyaltyTerminalScreen';
-import { SumUpTerminalScreen } from './components/WerkPayPOS/SumUpTerminalScreen';
 import { MobileTerminalLoginScreen } from './components/WerkPayPOS/MobileTerminalLoginScreen';
-import { WalletScreen } from './components/WerkPayBank/WalletScreen';
-import { ManagerAccountsScreen } from './components/WerkPayBank/ManagerAccountsScreen';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { GitHubExportModal } from './components/GitHubExportModal';
 import { DigitalPhone } from './components/DigitalPhone/DigitalPhone';
@@ -35,8 +23,31 @@ import { RemoteSpecialScreenOverlay } from './components/WerkPayPOS/RemoteSpecia
 import { RemoteDeviceLockOverlay } from './components/WerkPayPOS/RemoteDeviceLockOverlay';
 import { RemoteMonitorModal } from './components/WerkPayPOS/RemoteMonitorModal';
 import { StaffPortoDrawer } from './components/WerkPayPOS/StaffPortoDrawer';
-import { CounterCustomerDisplayScreen } from './components/WerkPayPOS/CounterCustomerDisplayScreen';
+import { is2FADeviceTrusted } from './services/securityPrefs';
+import { hasBiometricCredential } from './services/biometrics';
 import type { PortoHeaderStatus } from './components/Header';
+
+// On-demand lazy loading for heavy screens so older devices keep only the active screen in memory
+const KitchenScreen = lazy(() => import('./components/WerkPayPOS/KitchenScreen').then(m => ({ default: m.KitchenScreen })));
+const DeliveryScreen = lazy(() => import('./components/WerkPayPOS/DeliveryScreen').then(m => ({ default: m.DeliveryScreen })));
+const PickupScreen = lazy(() => import('./components/WerkPayPOS/PickupScreen').then(m => ({ default: m.PickupScreen })));
+const PickupControlScreen = lazy(() => import('./components/WerkPayPOS/PickupControlScreen').then(m => ({ default: m.PickupControlScreen })));
+const InventoryScreen = lazy(() => import('./components/WerkPayPOS/InventoryScreen').then(m => ({ default: m.InventoryScreen })));
+const ManagerScreen = lazy(() => import('./components/WerkPayPOS/ManagerScreen').then(m => ({ default: m.ManagerScreen })));
+const CustomReceiptScreen = lazy(() => import('./components/WerkPayPOS/CustomReceiptScreen').then(m => ({ default: m.CustomReceiptScreen })));
+const OrderTrackingScreen = lazy(() => import('./components/WerkPayPOS/OrderTrackingScreen').then(m => ({ default: m.OrderTrackingScreen })));
+const LoyaltyTerminalScreen = lazy(() => import('./components/WerkPayPOS/LoyaltyTerminalScreen').then(m => ({ default: m.LoyaltyTerminalScreen })));
+const SumUpTerminalScreen = lazy(() => import('./components/WerkPayPOS/SumUpTerminalScreen').then(m => ({ default: m.SumUpTerminalScreen })));
+const CounterCustomerDisplayScreen = lazy(() => import('./components/WerkPayPOS/CounterCustomerDisplayScreen').then(m => ({ default: m.CounterCustomerDisplayScreen })));
+const WalletScreen = lazy(() => import('./components/WerkPayBank/WalletScreen').then(m => ({ default: m.WalletScreen })));
+const ManagerAccountsScreen = lazy(() => import('./components/WerkPayBank/ManagerAccountsScreen').then(m => ({ default: m.ManagerAccountsScreen })));
+
+const ScreenLoadingFallback: React.FC = () => (
+  <div className="flex-1 flex items-center justify-center bg-slate-950 text-slate-400 text-xs font-bold gap-2">
+    <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
+    <span>Scherm wordt geladen...</span>
+  </div>
+);
 
 const MainLayout: React.FC = () => {
   const { 
@@ -197,6 +208,9 @@ const MainLayout: React.FC = () => {
   const manager2FARequired = React.useMemo(() => {
     if (!currentPosUser) return false;
     const cleanU = currentPosUser.username.toLowerCase();
+    // If fingerprint/Face ID is registered on this device, ALWAYS verify the person (protects unlocked laptops!)
+    if (hasBiometricCredential(cleanU)) return true;
+    if (is2FADeviceTrusted(cleanU, deviceId)) return false;
     const posMatch = posUsers.find(u => u.username.toLowerCase() === cleanU);
     const bankMatch = bankAccounts.find(a => a.username.toLowerCase() === cleanU);
     return Boolean(
@@ -204,7 +218,7 @@ const MainLayout: React.FC = () => {
       (posMatch?.is_2fa_enabled && posMatch?.totp_secret) ||
       (bankMatch?.is_2fa_enabled && bankMatch?.totp_secret)
     );
-  }, [currentPosUser, posUsers, bankAccounts]);
+  }, [currentPosUser, posUsers, bankAccounts, deviceId]);
 
   const [managerAutoLockNotice, setManagerAutoLockNotice] = useState<string>('');
 
@@ -390,10 +404,12 @@ const MainLayout: React.FC = () => {
       {/* Main Content Area */}
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {showMobileWerkPayShell ? (
-            <WalletScreen
-              compactMobile
-              onBack={() => setMobileWerkPayMode(false)}
-            />
+            <Suspense fallback={<ScreenLoadingFallback />}>
+              <WalletScreen
+                compactMobile
+                onBack={() => setMobileWerkPayMode(false)}
+              />
+            </Suspense>
           ) : showMobilePhonePortal ? (
             <MobileTerminalLoginScreen
               initialTab="order"
@@ -404,6 +420,7 @@ const MainLayout: React.FC = () => {
           ) : (
           <>
           {/* Werkdonalds POS screens */}
+          <Suspense fallback={<ScreenLoadingFallback />}>
           {appMode === 'pos' && (
             <>
               {posScreen === 'kassa' && (
@@ -534,6 +551,7 @@ const MainLayout: React.FC = () => {
               </div>
             </div>
           )}
+          </Suspense>
           </>
           )}
       </main>

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro, formatCardUid } from '../../services/store';
+import type { RecurringTransfer } from '../../types';
 import { 
   CreditCard, 
   ArrowUpRight, 
@@ -28,7 +29,12 @@ import {
   CheckCircle2,
   XCircle,
   ArrowLeft,
-  Wallet
+  Wallet,
+  Snowflake,
+  Play,
+  Pause,
+  Repeat,
+  Trash2
 } from 'lucide-react';
 import { getStatusMeta, isOrderReady } from '../../services/orderStatus';
 import { PicoCardLoginPanel } from '../PicoCardLoginPanel';
@@ -50,6 +56,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
     topUpWerkPay,
     transferWerkPay,
     changeWerkPayPin,
+    toggleFreezeBankAccount,
     loginWerkPay,
     logoutWerkPay,
     orders,
@@ -106,6 +113,136 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
 
   // Copied UID state
   const [isCopied, setIsCopied] = useState<boolean>(false);
+  const [freezeBusy, setFreezeBusy] = useState<boolean>(false);
+
+  // Recurring Transfers (stored locally per user to avoid extra cloud reads)
+  const [recurringTransfers, setRecurringTransfers] = useState<RecurringTransfer[]>(() => {
+    try {
+      const raw = localStorage.getItem('wd_recurring_transfers_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recTarget, setRecTarget] = useState<string>('');
+  const [recAmount, setRecAmount] = useState<string>('');
+  const [recNote, setRecNote] = useState<string>('');
+  const [recFreq, setRecFreq] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
+
+  const saveRecurring = (list: RecurringTransfer[]) => {
+    setRecurringTransfers(list);
+    try {
+      localStorage.setItem('wd_recurring_transfers_v1', JSON.stringify(list));
+    } catch {}
+  };
+
+  const nextIntervalMs = (freq: 'daily' | 'weekly' | 'monthly'): number => {
+    if (freq === 'daily') return 24 * 60 * 60 * 1000;
+    if (freq === 'weekly') return 7 * 24 * 60 * 60 * 1000;
+    return 30 * 24 * 60 * 60 * 1000;
+  };
+
+  // Prefill transfer form when opened via Counter Customer Display payment QR
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const payAmt = params.get('pay_amount');
+      const payOrder = params.get('pay_order');
+      const payTo = params.get('pay_to') || 'werkdonalds';
+      if (payAmt && Number(payAmt) > 0) {
+        setTransferAmount(Number(payAmt).toFixed(2));
+        setTransferTarget(payTo);
+        setTransferNote(payOrder ? `Betaling bon #${payOrder}` : 'WerkPay QR-betaling');
+        setMobileTab('transfer');
+        showToast(`Betaalverzoek (€${Number(payAmt).toFixed(2)}) klaargezet vanuit QR!`, 'info');
+      }
+    } catch {}
+  }, []);
+
+  // Process due recurring transfers automatically when logged in (skipped when account is frozen)
+  useEffect(() => {
+    if (!currentBankAccount || currentBankAccount.is_frozen) return;
+    const me = String(currentBankAccount.username || '').toLowerCase();
+    const now = Date.now();
+    const due = recurringTransfers.filter(
+      r => !r.paused && r.fromUsername.toLowerCase() === me && r.nextRunAt <= now
+    );
+    if (due.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      let changed = false;
+      const updated = [...recurringTransfers];
+      for (const item of due) {
+        const res = await transferWerkPay(
+          item.toTarget,
+          item.amount,
+          item.note ? `${item.note} (automatisch)` : 'Terugkerende overschrijving'
+        );
+        const idx = updated.findIndex(x => x.id === item.id);
+        if (idx >= 0) {
+          if (res.success) {
+            updated[idx] = {
+              ...updated[idx],
+              lastRunAt: Date.now(),
+              nextRunAt: Date.now() + nextIntervalMs(updated[idx].frequency)
+            };
+            showToast(`Automatische overschrijving €${item.amount.toFixed(2)} naar ${item.toTarget} uitgevoerd!`, 'success');
+          } else {
+            updated[idx] = { ...updated[idx], paused: true };
+            showToast(`Terugkerende overschrijving gepauzeerd: ${res.message}`, 'warning');
+          }
+          changed = true;
+        }
+      }
+      if (!cancelled && changed) {
+        saveRecurring(updated);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentBankAccount?.username, currentBankAccount?.is_frozen]);
+
+  const handleToggleFreeze = async () => {
+    if (!currentBankAccount || freezeBusy) return;
+    setFreezeBusy(true);
+    try {
+      const res = await toggleFreezeBankAccount(currentBankAccount.username);
+      showToast(res.message, res.success ? (res.isFrozen ? 'warning' : 'success') : 'error');
+    } finally {
+      setFreezeBusy(false);
+    }
+  };
+
+  const handleAddRecurring = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentBankAccount) return;
+    const amt = parseFloat(recAmount);
+    if (!recTarget.trim() || !Number.isFinite(amt) || amt <= 0) return;
+    const entry: RecurringTransfer = {
+      id: `rec_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      fromUsername: currentBankAccount.username.toLowerCase(),
+      toTarget: recTarget.trim(),
+      amount: Math.round(amt * 100) / 100,
+      note: recNote.trim().slice(0, 80),
+      frequency: recFreq,
+      nextRunAt: Date.now() + nextIntervalMs(recFreq),
+      paused: false,
+      createdAt: Date.now()
+    };
+    saveRecurring([entry, ...recurringTransfers]);
+    setRecTarget('');
+    setRecAmount('');
+    setRecNote('');
+    showToast(`Terugkerende overschrijving ingesteld (${recFreq === 'daily' ? 'dagelijks' : recFreq === 'weekly' ? 'wekelijks' : 'maandelijks'}).`, 'success');
+  };
+
+  const myRecurringTransfers = currentBankAccount
+    ? recurringTransfers.filter(r => r.fromUsername.toLowerCase() === currentBankAccount.username.toLowerCase())
+    : [];
 
   const normalizedReqUsername = reqUsername.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
   const usernameTaken = Boolean(
@@ -638,14 +775,23 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
             
             {/* The Holographic Bank Card */}
             {showSection('card') && (
+            <div className="space-y-3">
             <div
               onClick={handleCopyUid}
               className={`relative rounded-3xl ${compactMobile ? 'p-5' : 'p-6'} shadow-2xl cursor-pointer transition-all hover:scale-[1.01] overflow-hidden select-none border ${
-                currentBankAccount.is_admin
+                currentBankAccount.is_frozen
+                  ? 'bg-gradient-to-tr from-slate-950 via-sky-950 to-slate-900 border-sky-400/70 shadow-sky-500/15 opacity-90'
+                  : currentBankAccount.is_admin
                   ? 'bg-gradient-to-tr from-slate-950 via-blue-950 to-amber-950/80 border-amber-400/60 shadow-amber-500/10'
                   : 'bg-gradient-to-tr from-slate-950 via-slate-900 to-blue-900/60 border-cyan-500/40 shadow-cyan-500/10'
               }`}
             >
+              {currentBankAccount.is_frozen && (
+                <div className="mb-3 px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 text-sky-200 text-xs font-black flex items-center gap-2">
+                  <Snowflake className="w-4 h-4 text-sky-300 shrink-0" />
+                  <span>Pas &amp; rekening tijdelijk gepauzeerd (betalingen geblokkeerd)</span>
+                </div>
+              )}
               {/* Card Ambient Glow / Watermark */}
               <div className="absolute top-0 right-0 w-64 h-64 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
               {currentBankAccount.is_admin && (
@@ -732,6 +878,30 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={freezeBusy}
+              onClick={handleToggleFreeze}
+              className={`w-full py-2.5 px-4 rounded-2xl border font-black text-xs flex items-center justify-center gap-2 transition ${
+                currentBankAccount.is_frozen
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
+                  : 'bg-sky-500/10 hover:bg-sky-500/20 border-sky-500/40 text-sky-300'
+              }`}
+            >
+              {currentBankAccount.is_frozen ? (
+                <>
+                  <Play className="w-4 h-4" />
+                  <span>Pas &amp; rekening weer activeren (depauzeren)</span>
+                </>
+              ) : (
+                <>
+                  <Snowflake className="w-4 h-4" />
+                  <span>Pas &amp; rekening tijdelijk pauzeren (beveiliging)</span>
+                </>
+              )}
+            </button>
             </div>
             )}
 
@@ -1110,13 +1280,133 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
                   </p>
                 )}
 
+                {currentBankAccount.is_frozen && (
+                  <div className="p-2.5 rounded-xl bg-sky-500/15 border border-sky-400/40 text-sky-200 text-xs font-bold flex items-center gap-2">
+                    <Snowflake className="w-4 h-4 text-sky-300 shrink-0" />
+                    <span>Je pas staat op pauze. Depauzeer je rekening om over te boeken.</span>
+                  </div>
+                )}
+
                 <button
                   type="submit"
-                  className="w-full py-2.5 rounded-xl font-black text-xs bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-lg shadow-cyan-500/10 transition"
+                  disabled={Boolean(currentBankAccount.is_frozen)}
+                  className="w-full py-2.5 rounded-xl font-black text-xs bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 disabled:cursor-not-allowed text-slate-950 shadow-lg shadow-cyan-500/10 transition"
                 >
                   Overboeken Naar Ontvanger
                 </button>
               </form>
+            </div>
+            )}
+
+            {/* Terugkerende Overschrijvingen */}
+            {showSection('transfer') && (
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                  <Repeat className="w-4 h-4 text-indigo-400" />
+                  <span>Terugkerende Overschrijvingen</span>
+                </h3>
+                <span className="text-[11px] text-slate-400 font-bold">
+                  {myRecurringTransfers.length} ingesteld
+                </span>
+              </div>
+
+              <form onSubmit={handleAddRecurring} className="space-y-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={recTarget}
+                    onChange={e => setRecTarget(e.target.value)}
+                    placeholder="Ontvanger (@naam of UID)"
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-indigo-400"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={recAmount}
+                    onChange={e => setRecAmount(e.target.value)}
+                    placeholder="Bedrag (€)"
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={recFreq}
+                    onChange={e => setRecFreq(e.target.value as 'daily' | 'weekly' | 'monthly')}
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-bold focus:outline-none focus:border-indigo-400"
+                  >
+                    <option value="daily">Dagelijks</option>
+                    <option value="weekly">Wekelijks</option>
+                    <option value="monthly">Maandelijks</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={recNote}
+                    onChange={e => setRecNote(e.target.value)}
+                    placeholder="Omschrijving (optioneel)"
+                    className="sm:col-span-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 font-black text-xs transition"
+                >
+                  + Automatische overschrijving toevoegen
+                </button>
+              </form>
+
+              {myRecurringTransfers.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  {myRecurringTransfers.map(r => (
+                    <div
+                      key={r.id}
+                      className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs ${
+                        r.paused
+                          ? 'bg-slate-950/60 border-slate-800 text-slate-400'
+                          : 'bg-slate-950 border-indigo-500/30 text-white'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">
+                          {euro(r.amount)} → <span className="font-mono text-cyan-300">{r.toTarget}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {r.frequency === 'daily' ? 'Dagelijks' : r.frequency === 'weekly' ? 'Wekelijks' : 'Maandelijks'}
+                          {' · '}volgende: {new Date(r.nextRunAt).toLocaleDateString('nl-NL')}
+                          {r.note ? ` · ${r.note}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveRecurring(
+                              recurringTransfers.map(item =>
+                                item.id === r.id ? { ...item, paused: !item.paused } : item
+                              )
+                            );
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+                          title={r.paused ? 'Hervatten' : 'Pauzeren'}
+                        >
+                          {r.paused ? <Play className="w-3.5 h-3.5 text-emerald-400" /> : <Pause className="w-3.5 h-3.5 text-amber-400" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => saveRecurring(recurringTransfers.filter(item => item.id !== r.id))}
+                          className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300"
+                          title="Verwijderen"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             )}
 

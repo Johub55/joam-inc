@@ -19,6 +19,9 @@ import {
 } from '../../services/productImages';
 import { DiyTerminalModal } from './DiyTerminalModal';
 import { SecurityOtaTab } from './SecurityOtaTab';
+import { CustomerRatingsPanel, SecurityOverviewPanel, OrderArchivePanel } from './ManagerInsightsPanels';
+import { OpsTrustedDevicesPanel } from './OpsTrustedDevicesPanel';
+import { isJoasUser, userHasManagerPerm } from '../../services/securityPrefs';
 import { RemoteMonitorModal } from './RemoteMonitorModal';
 import { LinkCardModal } from './LinkCardModal';
 import { LoyaltyNfcModal } from './LoyaltyNfcModal';
@@ -96,7 +99,9 @@ import {
   Globe,
   Barcode,
   Monitor,
-  Eye
+  Eye,
+  Star,
+  Archive
 } from 'lucide-react';
 
 const COMMON_POS_EMOJIS = ['🍔', '🍟', '🥤', '🍦', '🍩', '🧇', '🍕', '🌮', '🥩', '🍱', '☕', '🧁', '🍪', '🍎', '🥗', '🥘', '🥡', '🍴', '🍳', '🛑', '⚠️', '🚨', '🚫', '⛔', '🔧', '⚙️', '💻', '📢', '🔥', '✨', '💎', '👑', '✅', '❌'];
@@ -522,7 +527,16 @@ export const ManagerScreen: React.FC = () => {
   ];
 
   // Active Manager Tab: 'dashboard' | 'ops' | 'branding' | 'security'
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'ops' | 'branding' | 'security'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'ratings' | 'archive' | 'ops' | 'branding' | 'security'>('dashboard');
+  const actorIsJoas = isJoasUser(currentPosUser?.username);
+
+  const jumpToSection = (sectionId: string, tab: 'dashboard' | 'ops' = 'dashboard') => {
+    setActiveTab(tab);
+    setTimeout(() => {
+      const el = document.getElementById(sectionId);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   // Z-Report Modal
   const [showZReport, setShowZReport] = useState<boolean>(false);
@@ -1023,13 +1037,13 @@ export const ManagerScreen: React.FC = () => {
       showToast('Vul alle velden in.', 'warning');
       return;
     }
-    if (newUserIsAdmin && currentPosUser?.username?.toLowerCase() !== 'joas') {
-      showToast('Alleen hoofdbeheerder Joas kan beheerders (admins) aanmaken.', 'error');
+    if ((newUserIsAdmin || userHasManagerPerm(newUserPerms)) && !isJoasUser(currentPosUser?.username)) {
+      showToast('Alleen hoofdbeheerder Joas kan iemand Manager of Admin maken.', 'error');
       return;
     }
     const effectivePerms = newUserIsAdmin 
       ? ['pos', 'kitchen', 'pickup', 'voorraad', 'manager', 'medewerkers', 'producten', 'coupons_giftcards', 'cash_pay']
-      : newUserPerms;
+      : (isJoasUser(currentPosUser?.username) ? newUserPerms : newUserPerms.filter(p => p !== 'manager'));
 
     const res = await createPosUser({
       name: newUserName.trim(),
@@ -1065,12 +1079,13 @@ export const ManagerScreen: React.FC = () => {
       showToast('Joas kan je alleen aanpassen als je zelf als Joas bent ingelogd.', 'warning');
       return;
     }
-    if (editingUser.is_admin && currentPosUser?.username?.toLowerCase() !== 'joas') {
-      const orig = posUsers.find(u => u.id === editingUser.id);
-      if (!orig?.is_admin) {
-        showToast('Alleen hoofdbeheerder Joas kan beheerdersrechten toekennen.', 'error');
-        return;
-      }
+    const orig = posUsers.find(u => u.id === editingUser.id);
+    const changesAdminOrManager =
+      Boolean(editingUser.is_admin) !== Boolean(orig?.is_admin) ||
+      userHasManagerPerm(editingUser.perms) !== userHasManagerPerm(orig?.perms);
+    if (changesAdminOrManager && !isJoasUser(currentPosUser?.username)) {
+      showToast('Alleen hoofdbeheerder Joas kan Manager- of Adminrechten wijzigen.', 'error');
+      return;
     }
 
     const effectivePerms = editingUser.is_admin
@@ -1212,7 +1227,121 @@ export const ManagerScreen: React.FC = () => {
   }
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-y-auto custom-scroll bg-slate-950 p-4 sm:p-6 space-y-6">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden bg-slate-950">
+      {/* Persistent Left Sidebar (scrollable quick-jump & tabs) */}
+      <aside className="lg:w-60 shrink-0 bg-slate-900/90 border-b lg:border-b-0 lg:border-r border-slate-800 p-3 flex flex-row lg:flex-col gap-1.5 overflow-x-auto lg:overflow-y-auto custom-scroll">
+        <div className="hidden lg:block px-2 pb-2 mb-1 border-b border-slate-800">
+          <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">Manager Navigatie</div>
+          <div className="text-[11px] text-slate-400 truncate">{currentPosUser?.name || 'Manager'}</div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('dashboard')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+            activeTab === 'dashboard'
+              ? 'bg-amber-400 text-slate-950 shadow-sm font-black'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4 shrink-0" />
+          <span>Algemeen Overzicht</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('ratings')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+            activeTab === 'ratings'
+              ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <Star className="w-4 h-4 shrink-0" />
+          <span>Klantbeoordelingen</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('archive')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+            activeTab === 'archive'
+              ? 'bg-cyan-500 text-slate-950 shadow-sm font-black'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <Archive className="w-4 h-4 shrink-0" />
+          <span>Dag-archief</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('branding')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+            activeTab === 'branding'
+              ? 'bg-blue-600 text-white shadow-sm font-black'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 shrink-0" />
+          <span>Branding</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('security')}
+          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+            activeTab === 'security'
+              ? 'bg-emerald-600 text-white shadow-sm font-black'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4 shrink-0" />
+          <span>Beveiliging &amp; OTA</span>
+        </button>
+
+        {actorIsJoas && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('ops')}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+              activeTab === 'ops'
+                ? 'bg-purple-600 text-white shadow-sm font-black'
+                : 'text-purple-200 hover:bg-purple-500/20 hover:text-white'
+            }`}
+          >
+            <Sliders className="w-4 h-4 shrink-0" />
+            <span>Ops Beheer (Joas)</span>
+          </button>
+        )}
+
+        {/* Quick-jump scroll links for the scrollable dashboard */}
+        <div className="hidden lg:flex flex-col gap-1 pt-3 mt-2 border-t border-slate-800">
+          <div className="px-2 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500">
+            Snel naar sectie
+          </div>
+          {[
+            { id: 'sec-omzet', label: 'Omzet & KPI\'s', tab: 'dashboard' as const },
+            { id: 'sec-giftcards', label: 'Cadeaukaarten', tab: 'dashboard' as const },
+            { id: 'sec-loyalty', label: 'Loyalty & VIP', tab: 'dashboard' as const },
+            { id: 'sec-menu', label: 'Menulijst', tab: 'dashboard' as const },
+            { id: 'sec-coupons', label: 'Kortingscoupons', tab: 'dashboard' as const },
+            ...(actorIsJoas ? [{ id: 'sec-personeel', label: 'Account instellingen (Ops)', tab: 'ops' as const }] : [])
+          ].map(item => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => jumpToSection(item.id, item.tab)}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 text-left transition"
+            >
+              ↳ {item.label}
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      {/* Main Scrollable Area */}
+      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto custom-scroll p-4 sm:p-6 space-y-6">
       
       {/* Top Header & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
@@ -1222,66 +1351,11 @@ export const ManagerScreen: React.FC = () => {
             <span>Manager Dashboard &amp; Instellingen</span>
           </h1>
           <p className="text-xs text-slate-400">
-            Beheer omzet, kassa instellingen, menuprijzen, cadeaubonnen, kortingen en personeel.
+            Beheer omzet, klantbeoordelingen, dag-archief, menuprijzen, cadeaubonnen, kortingen en personeel.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Subtabs within Manager: Algemeen vs Ops */}
-          <div className="flex bg-slate-900 border border-slate-800 p-1 rounded-xl">
-            <button
-              onClick={() => setActiveTab('dashboard')}
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition ${
-                activeTab === 'dashboard'
-                  ? 'bg-amber-400 text-slate-950 shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>Algemeen Overzicht</span>
-            </button>
-
-            {(currentPosUser?.username.toLowerCase() === 'joas') && (
-              <button
-                onClick={() => setActiveTab('ops')}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition ${
-                  activeTab === 'ops'
-                    ? 'bg-purple-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Sliders className="w-3.5 h-3.5 text-purple-300" />
-                <span>Ops Beheer</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-950 border border-purple-500/40 text-purple-300 font-mono">
-                  Joas Exclusief
-                </span>
-              </button>
-            )}
-
-            <button
-              onClick={() => setActiveTab('branding')}
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition ${
-                activeTab === 'branding'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-blue-300" />
-              <span>Branding</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('security')}
-              className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition ${
-                activeTab === 'security'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Beveiliging &amp; OTA</span>
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
 
           <button
             onClick={() => {
@@ -2077,6 +2151,430 @@ export const ManagerScreen: React.FC = () => {
               </button>
             </div>
           </div>
+
+      {/* Account Instellingen & Rechten (verplaatst naar Ops) */}
+      <div id="sec-personeel" className="bg-slate-900 border border-purple-500/35 rounded-2xl p-5 shadow space-y-4 scroll-mt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-bold text-sm text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-purple-400" />
+              <span>Account Instellingen, Rollen &amp; 2FA (Ops) ({posUsers.length})</span>
+            </h2>
+            <p className="text-xs text-slate-400">
+              Beheer alle accounts, rollen, toegangsrechten en 2FA QR-codes op één veilige plek in Ops. Klik op 2FA bij een account om (na de 2FA-code) de QR-code te bekijken.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* User List */}
+          <div className="lg:col-span-7 space-y-2.5">
+            {posUsers.map(u => {
+              const isJoas = u.username.toLowerCase() === 'joas';
+              const canEditThisUser = !isJoas || currentPosUser?.username.toLowerCase() === 'joas';
+
+              return (
+                <div key={u.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col gap-2.5 text-xs transition hover:border-slate-700">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-extrabold text-white text-sm flex items-center gap-2 flex-wrap">
+                        <span>{u.name}</span>
+                        {isJoas && (
+                          <span className="text-[10px] px-2 py-0.2 rounded-full font-black bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                            Eigenaar
+                          </span>
+                        )}
+                        {u.is_banned && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                            ⛔ Account Geblokkeerd (Rechten Zichtbaar)
+                          </span>
+                        )}
+                        {u.is_shadowbanned && (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                            👻 Nep-Rechten (Shadowban Sandbox)
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">@{u.username}</div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      {(() => {
+                        const badge = getUserRoleBadge(u);
+                        return (
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${badge.className}`}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
+
+                      {(u.is_admin || u.username === 'joas' || (u.perms && u.perms.includes('manager'))) && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSetup2FAUser(u.username)}
+                            className={`px-2 py-1 rounded-lg font-extrabold text-[11px] border flex items-center gap-1 transition ${
+                              u.is_2fa_enabled
+                                ? 'bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 border-emerald-500/40 shadow-sm'
+                                : 'bg-purple-950/50 hover:bg-purple-900/70 text-purple-300 border-purple-500/40'
+                            }`}
+                            title="Stel 2FA Tweestapsverificatie in (QR Code & Authenticator)"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>{u.is_2fa_enabled ? '🔐 2FA Actief' : '🔐 2FA Instellen'}</span>
+                          </button>
+
+                          {u.is_2fa_enabled && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                executeWithMasterPin(`2FA Tweestapsverificatie Verwijderen voor @${u.username}`, async () => {
+                                  const res = await disable2FAForUser(u.username);
+                                  showToast(res.message, res.success ? 'success' : 'error');
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 font-extrabold text-[11px] border border-rose-500/40 flex items-center gap-1 transition"
+                              title={`Verwijder 2FA voor @${u.username} (vereist Master Security PIN)`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                              <span>2FA Verwijderen</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {canEditThisUser ? (
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditUser(u)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 flex items-center gap-1 transition"
+                        >
+                          <Edit3 className="w-3 h-3 text-blue-400" />
+                          <span>Bewerken</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => showToast('Joas kan je alleen aanpassen als je zelf als Joas bent ingelogd.', 'warning')}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 text-slate-400 font-medium text-xs border border-slate-800 flex items-center gap-1 cursor-not-allowed"
+                          title="Alleen Joas kan het account van Joas bewerken"
+                        >
+                          <Lock className="w-3 h-3 text-amber-400" />
+                          <span>Alleen Joas</span>
+                        </button>
+                      )}
+
+                      {!isJoas && u.username !== 'bestel_kassa' && (
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              executeWithMasterPin(
+                                u.is_shadowbanned
+                                  ? `Nep-Rechten (Shadowban) Uitzetten voor @${u.username}`
+                                  : `👻 Nep-Rechten (Shadowban) Aanzetten voor @${u.username}`,
+                                async () => {
+                                  const res = await toggleShadowbanUser(u.username);
+                                  showToast(res.message, 'success');
+                                }
+                              );
+                            }}
+                            className={`px-2 py-1 rounded-lg font-extrabold text-[11px] border flex items-center gap-1 transition ${
+                              u.is_shadowbanned
+                                ? 'bg-purple-600 text-white border-purple-400 shadow-sm'
+                                : 'bg-purple-950/50 hover:bg-purple-900/70 text-purple-300 border-purple-500/40'
+                            }`}
+                            title="Geef hem zichtbaar alle rechten waar hij om vraagt, maar negeer op de achtergrond alles wat hij probeert te wissen of slopen!"
+                          >
+                            <span>{u.is_shadowbanned ? '👻 Nep-Rechten AAN' : '👻 Nep-Rechten'}</span>
+                          </button>
+
+                          {u.is_banned ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                executeWithMasterPin(`Account @${u.username} Deblokkeren`, async () => {
+                                  const res = await unbanUser(u.username);
+                                  showToast(res.message, 'success');
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 font-extrabold text-[11px] border border-emerald-500/40 flex items-center gap-1 transition"
+                              title="Hef blokkade voor dit account op"
+                            >
+                              <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>🔓 Deblokkeer</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                executeWithMasterPin(`Account @${u.username} Schorsen & Blokkeren (Toestemmingen blijven zichtbaar staan)`, async () => {
+                                  const res = await banAndSuspendUser(u.username, 'Account geblokkeerd met behoud van zichtbare rechten');
+                                  showToast(res.message, res.success ? 'success' : 'error');
+                                });
+                              }}
+                              className="px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 font-extrabold text-[11px] border border-rose-500/40 flex items-center gap-1 transition"
+                              title="Blokkeer account direct terwijl zijn aangevinkte toestemmingen gewoon zichtbaar blijven staan"
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
+                              <span>🚷 Schors &amp; Blokkeer</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              executeWithMasterPin(`Medewerker ${u.name} Verwijderen`, () => {
+                                handleDeleteUser(u);
+                              });
+                            }}
+                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition"
+                            title="Medewerker verwijderen"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Permissions pills & Manager 3 Dienst-Timer Inkloksysteem */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-900">
+                    <div className="flex flex-wrap gap-1">
+                      <span className="text-[10px] text-slate-500 font-bold self-center mr-1">Toegang:</span>
+                      {u.perms && u.perms.length > 0 ? (
+                        u.perms.map(p => {
+                          const opt = PERMISSION_OPTIONS.find(o => o.id === p);
+                          return (
+                            <span
+                              key={p}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-900 border border-slate-800 text-slate-300"
+                            >
+                              {opt ? opt.label.split(' ')[0] : p}
+                            </span>
+                          );
+                        })
+                      ) : (
+                        <span className="text-[10px] text-slate-500 italic">Geen extra rechten</span>
+                      )}
+                    </div>
+
+                    {/* Manager 3: Live Inklok & Dienst-Timer Button */}
+                    {u.username !== 'bestel_kassa' && u.username !== 'klant' && (() => {
+                      const clockRecord = clockedInStaff.find(c => c.username.toLowerCase() === u.username.toLowerCase());
+                      const isClockedIn = !!clockRecord;
+
+                      return (
+                        <div className="flex items-center gap-2">
+                          {isClockedIn && clockRecord && (
+                            <ShiftElapsedBadge clockInTime={clockRecord.clockInTime} />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleClockIn(u.username)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 transition ${
+                              isClockedIn 
+                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30' 
+                                : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
+                            }`}
+                            title={isClockedIn ? 'Meld medewerker af (Uitklokken)' : 'Meld medewerker aan voor dienst (Inklokken)'}
+                          >
+                            <span>{isClockedIn ? '🔴 Uitklokken' : '🟢 Inklokken'}</span>
+                          </button>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* New Employee Form with Granular Permissions */}
+          <div className="lg:col-span-5">
+            <form onSubmit={handleCreateUser} className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
+              <h3 className="font-extrabold text-sm text-slate-200 flex items-center gap-2">
+                <Plus className="w-4 h-4 text-blue-400" />
+                <span>Nieuwe Medewerker Aanmaken</span>
+              </h3>
+
+              <div>
+                <label className="text-slate-400 block mb-1">Volledige Naam</label>
+                <input
+                  type="text"
+                  required
+                  value={newUserName}
+                  onChange={e => setNewUserName(e.target.value)}
+                  placeholder="Volledige Naam"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-slate-400 block mb-1">Gebruikersnaam</label>
+                <input
+                  type="text"
+                  required
+                  value={newUserUsername}
+                  onChange={e => setNewUserUsername(e.target.value)}
+                  placeholder="Gebruikersnaam"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-slate-400 block mb-1">Wachtwoord of Pincode</label>
+                <input
+                  type="password"
+                  required
+                  value={newUserPass}
+                  onChange={e => setNewUserPass(e.target.value)}
+                  placeholder="Wachtwoord"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="font-bold text-slate-300 block">Accounttype snel kiezen:</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewUserIsAdmin(false);
+                      setNewUserPerms(['pos', 'kitchen', 'pickup']);
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !newUserIsAdmin && !newUserPerms.includes('bezorger')
+                        ? 'bg-blue-600/20 border-blue-500/50 text-blue-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Medewerker
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewUserIsAdmin(false);
+                      setNewUserPerms(['bezorger', 'pickup']);
+                    }}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !newUserIsAdmin && newUserPerms.includes('bezorger') && !newUserPerms.includes('pos')
+                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Bezorger
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!actorIsJoas}
+                    onClick={() => {
+                      if (!actorIsJoas) return;
+                      setNewUserIsAdmin(true);
+                    }}
+                    title={!actorIsJoas ? 'Alleen Joas mag iemand Manager maken' : undefined}
+                    className={`py-2 px-2 rounded-lg font-bold border transition ${
+                      !actorIsJoas
+                        ? 'opacity-40 cursor-not-allowed bg-slate-950 border-slate-800 text-slate-500'
+                        : newUserIsAdmin
+                        ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Manager
+                  </button>
+                </div>
+              </div>
+
+              <label className={`flex items-center gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800 ${actorIsJoas ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
+                <input
+                  type="checkbox"
+                  disabled={!actorIsJoas}
+                  checked={newUserIsAdmin}
+                  onChange={e => setNewUserIsAdmin(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-950 text-blue-500"
+                />
+                <span className="font-bold text-slate-200">
+                  Is Manager / Beheerder {!actorIsJoas ? '(alleen Joas)' : '(alle rechten)'}
+                </span>
+              </label>
+
+              {/* Granular Permissions Checkboxes */}
+              <div className="space-y-1.5 pt-1">
+                <span className="font-bold text-slate-300 block">Kies Schermen &amp; Bevoegdheden:</span>
+                <div className="grid grid-cols-1 gap-1 max-h-48 overflow-y-auto pr-1">
+                  {PERMISSION_OPTIONS.map(opt => {
+                    const isChecked = newUserIsAdmin || newUserPerms.includes(opt.id);
+                    const lockedByJoas = opt.id === 'manager' && !actorIsJoas;
+                    return (
+                      <label
+                        key={opt.id}
+                        className={`flex items-center gap-2 p-2 rounded-lg border text-xs transition ${
+                          lockedByJoas ? 'opacity-50 cursor-not-allowed bg-slate-950 border-slate-800 text-slate-500' :
+                          isChecked 
+                            ? 'cursor-pointer bg-blue-500/10 border-blue-500/30 text-white' 
+                            : 'cursor-pointer bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={newUserIsAdmin || lockedByJoas}
+                          checked={isChecked}
+                          onChange={e => {
+                            if (lockedByJoas) return;
+                            if (e.target.checked) {
+                              setNewUserPerms(prev => [...prev, opt.id]);
+                            } else {
+                              setNewUserPerms(prev => prev.filter(p => p !== opt.id));
+                            }
+                          }}
+                          className="rounded border-slate-700 bg-slate-950 text-blue-500"
+                        />
+                        <div className="flex-1">
+                          <span className="font-bold block text-slate-200">
+                            {opt.label}{lockedByJoas ? ' (alleen Joas)' : ''}
+                          </span>
+                          <span className="text-[10px] text-slate-400 block">{opt.desc}</span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                <span className="font-bold text-slate-300 block">🎨 Persoonlijk Thema (achtergrond):</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {USER_THEME_OPTIONS.map(t => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setNewUserTheme(t.id)}
+                      className={`flex items-center gap-2 p-2 rounded-lg border text-[11px] font-bold transition ${
+                        newUserTheme === t.id
+                          ? 'bg-blue-500/15 border-blue-500/40 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <span className={`w-3 h-3 rounded-full border ${t.swatch}`} />
+                      <span className="truncate">{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl font-black bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20 transition"
+              >
+                + Medewerker Opslaan
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+          <OpsTrustedDevicesPanel />
         </div>
       ) : activeTab === 'branding' ? (
         /* Branding & Layout Customization Tab */
@@ -2490,14 +2988,21 @@ export const ManagerScreen: React.FC = () => {
             </div>
           </div>
         </div>
+      ) : activeTab === 'ratings' ? (
+        <CustomerRatingsPanel />
+      ) : activeTab === 'archive' ? (
+        <OrderArchivePanel />
       ) : activeTab === 'security' ? (
-        <SecurityOtaTab />
+        <div className="space-y-6">
+          <SecurityOverviewPanel />
+          <SecurityOtaTab />
+        </div>
       ) : (
         /* Algemeen Dashboard Tab */
         <>
 
       {/* Financial KPIs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+      <div id="sec-omzet" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 scroll-mt-4">
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 shadow">
           <span className="text-[11px] font-bold uppercase text-slate-400">Totale Omzet</span>
           <div className="text-xl font-black text-emerald-400 mt-1">{euro(totalRevenue)}</div>
@@ -4418,7 +4923,7 @@ export const ManagerScreen: React.FC = () => {
       )}
 
       {/* Cadeaubonnen & Privé Cards Beheer */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4">
+      <div id="sec-giftcards" className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4 scroll-mt-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="font-bold text-sm text-white flex items-center gap-2">
@@ -4692,7 +5197,7 @@ export const ManagerScreen: React.FC = () => {
       </div>
 
       {/* 👑 WerkLoyalty Klantaccounts & VIP Leden Beheer */}
-      <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-5 shadow space-y-4">
+      <div id="sec-loyalty" className="bg-slate-900 border border-amber-500/30 rounded-2xl p-5 shadow space-y-4 scroll-mt-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
             <h2 className="font-black text-base text-white flex items-center gap-2">
@@ -4910,7 +5415,7 @@ export const ManagerScreen: React.FC = () => {
       </div>
 
       {/* Menu & Product Management */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4">
+      <div id="sec-menu" className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4 scroll-mt-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-bold text-sm text-white flex items-center gap-2 flex-wrap">
@@ -5399,7 +5904,7 @@ export const ManagerScreen: React.FC = () => {
       </div>
 
       {/* Kortingscoupons Beheer */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4">
+      <div id="sec-coupons" className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4 scroll-mt-4">
         <h2 className="font-bold text-sm text-white flex items-center gap-2">
           <Tag className="w-4 h-4 text-emerald-400" />
           <span>🏷️ Kortingscoupons Beheren</span>
@@ -5466,416 +5971,9 @@ export const ManagerScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Werknemers & Rechten */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-bold text-sm text-white flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-blue-400" />
-              <span>👥 Werknemers, Rollen &amp; Toegangsrechten ({posUsers.length})</span>
-            </h2>
-            <p className="text-xs text-slate-400">
-              Beheer bestaande gebruikers, pas schermen en rechten aan. Let op: Joas kan alleen door Joas worden aangepast.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* User List */}
-          <div className="lg:col-span-7 space-y-2.5">
-            {posUsers.map(u => {
-              const isJoas = u.username.toLowerCase() === 'joas';
-              const canEditThisUser = !isJoas || currentPosUser?.username.toLowerCase() === 'joas';
-
-              return (
-                <div key={u.id} className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col gap-2.5 text-xs transition hover:border-slate-700">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-extrabold text-white text-sm flex items-center gap-2 flex-wrap">
-                        <span>{u.name}</span>
-                        {isJoas && (
-                          <span className="text-[10px] px-2 py-0.2 rounded-full font-black bg-purple-500/20 text-purple-300 border border-purple-500/40">
-                            Eigenaar
-                          </span>
-                        )}
-                        {u.is_banned && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                            ⛔ Account Geblokkeerd (Rechten Zichtbaar)
-                          </span>
-                        )}
-                        {u.is_shadowbanned && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-purple-500/20 text-purple-300 border border-purple-500/40">
-                            👻 Nep-Rechten (Shadowban Sandbox)
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-mono">@{u.username}</div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                      {(() => {
-                        const badge = getUserRoleBadge(u);
-                        return (
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${badge.className}`}>
-                            {badge.label}
-                          </span>
-                        );
-                      })()}
-
-                      {(u.is_admin || u.username === 'joas' || (u.perms && u.perms.includes('manager'))) && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setSetup2FAUser(u.username)}
-                            className={`px-2 py-1 rounded-lg font-extrabold text-[11px] border flex items-center gap-1 transition ${
-                              u.is_2fa_enabled
-                                ? 'bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 border-emerald-500/40 shadow-sm'
-                                : 'bg-purple-950/50 hover:bg-purple-900/70 text-purple-300 border-purple-500/40'
-                            }`}
-                            title="Stel 2FA Tweestapsverificatie in (QR Code & Authenticator)"
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            <span>{u.is_2fa_enabled ? '🔐 2FA Actief' : '🔐 2FA Instellen'}</span>
-                          </button>
-
-                          {u.is_2fa_enabled && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                executeWithMasterPin(`2FA Tweestapsverificatie Verwijderen voor @${u.username}`, async () => {
-                                  const res = await disable2FAForUser(u.username);
-                                  showToast(res.message, res.success ? 'success' : 'error');
-                                });
-                              }}
-                              className="px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 font-extrabold text-[11px] border border-rose-500/40 flex items-center gap-1 transition"
-                              title={`Verwijder 2FA voor @${u.username} (vereist Master Security PIN)`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                              <span>2FA Verwijderen</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {canEditThisUser ? (
-                        <button
-                          type="button"
-                          onClick={() => handleStartEditUser(u)}
-                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs border border-slate-700 flex items-center gap-1 transition"
-                        >
-                          <Edit3 className="w-3 h-3 text-blue-400" />
-                          <span>Bewerken</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => showToast('Joas kan je alleen aanpassen als je zelf als Joas bent ingelogd.', 'warning')}
-                          className="px-2.5 py-1 rounded-lg bg-slate-900 text-slate-400 font-medium text-xs border border-slate-800 flex items-center gap-1 cursor-not-allowed"
-                          title="Alleen Joas kan het account van Joas bewerken"
-                        >
-                          <Lock className="w-3 h-3 text-amber-400" />
-                          <span>Alleen Joas</span>
-                        </button>
-                      )}
-
-                      {!isJoas && u.username !== 'bestel_kassa' && (
-                        <div className="flex items-center gap-1 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              executeWithMasterPin(
-                                u.is_shadowbanned
-                                  ? `Nep-Rechten (Shadowban) Uitzetten voor @${u.username}`
-                                  : `👻 Nep-Rechten (Shadowban) Aanzetten voor @${u.username}`,
-                                async () => {
-                                  const res = await toggleShadowbanUser(u.username);
-                                  showToast(res.message, 'success');
-                                }
-                              );
-                            }}
-                            className={`px-2 py-1 rounded-lg font-extrabold text-[11px] border flex items-center gap-1 transition ${
-                              u.is_shadowbanned
-                                ? 'bg-purple-600 text-white border-purple-400 shadow-sm'
-                                : 'bg-purple-950/50 hover:bg-purple-900/70 text-purple-300 border-purple-500/40'
-                            }`}
-                            title="Geef hem zichtbaar alle rechten waar hij om vraagt, maar negeer op de achtergrond alles wat hij probeert te wissen of slopen!"
-                          >
-                            <span>{u.is_shadowbanned ? '👻 Nep-Rechten AAN' : '👻 Nep-Rechten'}</span>
-                          </button>
-
-                          {u.is_banned ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                executeWithMasterPin(`Account @${u.username} Deblokkeren`, async () => {
-                                  const res = await unbanUser(u.username);
-                                  showToast(res.message, 'success');
-                                });
-                              }}
-                              className="px-2 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/80 text-emerald-300 font-extrabold text-[11px] border border-emerald-500/40 flex items-center gap-1 transition"
-                              title="Hef blokkade voor dit account op"
-                            >
-                              <Unlock className="w-3.5 h-3.5 text-emerald-400" />
-                              <span>🔓 Deblokkeer</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                executeWithMasterPin(`Account @${u.username} Schorsen & Blokkeren (Toestemmingen blijven zichtbaar staan)`, async () => {
-                                  const res = await banAndSuspendUser(u.username, 'Account geblokkeerd met behoud van zichtbare rechten');
-                                  showToast(res.message, res.success ? 'success' : 'error');
-                                });
-                              }}
-                              className="px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 font-extrabold text-[11px] border border-rose-500/40 flex items-center gap-1 transition"
-                              title="Blokkeer account direct terwijl zijn aangevinkte toestemmingen gewoon zichtbaar blijven staan"
-                            >
-                              <ShieldAlert className="w-3.5 h-3.5 text-rose-400" />
-                              <span>🚷 Schors &amp; Blokkeer</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              executeWithMasterPin(`Medewerker ${u.name} Verwijderen`, () => {
-                                handleDeleteUser(u);
-                              });
-                            }}
-                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition"
-                            title="Medewerker verwijderen"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Permissions pills & Manager 3 Dienst-Timer Inkloksysteem */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-900">
-                    <div className="flex flex-wrap gap-1">
-                      <span className="text-[10px] text-slate-500 font-bold self-center mr-1">Toegang:</span>
-                      {u.perms && u.perms.length > 0 ? (
-                        u.perms.map(p => {
-                          const opt = PERMISSION_OPTIONS.find(o => o.id === p);
-                          return (
-                            <span
-                              key={p}
-                              className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-900 border border-slate-800 text-slate-300"
-                            >
-                              {opt ? opt.label.split(' ')[0] : p}
-                            </span>
-                          );
-                        })
-                      ) : (
-                        <span className="text-[10px] text-slate-500 italic">Geen extra rechten</span>
-                      )}
-                    </div>
-
-                    {/* Manager 3: Live Inklok & Dienst-Timer Button */}
-                    {u.username !== 'bestel_kassa' && u.username !== 'klant' && (() => {
-                      const clockRecord = clockedInStaff.find(c => c.username.toLowerCase() === u.username.toLowerCase());
-                      const isClockedIn = !!clockRecord;
-
-                      return (
-                        <div className="flex items-center gap-2">
-                          {isClockedIn && clockRecord && (
-                            <ShiftElapsedBadge clockInTime={clockRecord.clockInTime} />
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => toggleClockIn(u.username)}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 transition ${
-                              isClockedIn 
-                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30' 
-                                : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
-                            }`}
-                            title={isClockedIn ? 'Meld medewerker af (Uitklokken)' : 'Meld medewerker aan voor dienst (Inklokken)'}
-                          >
-                            <span>{isClockedIn ? '🔴 Uitklokken' : '🟢 Inklokken'}</span>
-                          </button>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* New Employee Form with Granular Permissions */}
-          <div className="lg:col-span-5">
-            <form onSubmit={handleCreateUser} className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
-              <h3 className="font-extrabold text-sm text-slate-200 flex items-center gap-2">
-                <Plus className="w-4 h-4 text-blue-400" />
-                <span>Nieuwe Medewerker Aanmaken</span>
-              </h3>
-
-              <div>
-                <label className="text-slate-400 block mb-1">Volledige Naam</label>
-                <input
-                  type="text"
-                  required
-                  value={newUserName}
-                  onChange={e => setNewUserName(e.target.value)}
-                  placeholder="Volledige Naam"
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-slate-400 block mb-1">Gebruikersnaam</label>
-                <input
-                  type="text"
-                  required
-                  value={newUserUsername}
-                  onChange={e => setNewUserUsername(e.target.value)}
-                  placeholder="Gebruikersnaam"
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-slate-400 block mb-1">Wachtwoord of Pincode</label>
-                <input
-                  type="password"
-                  required
-                  value={newUserPass}
-                  onChange={e => setNewUserPass(e.target.value)}
-                  placeholder="Wachtwoord"
-                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="font-bold text-slate-300 block">Accounttype snel kiezen:</span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewUserIsAdmin(false);
-                      setNewUserPerms(['pos', 'kitchen', 'pickup']);
-                    }}
-                    className={`py-2 px-2 rounded-lg font-bold border transition ${
-                      !newUserIsAdmin && !newUserPerms.includes('bezorger')
-                        ? 'bg-blue-600/20 border-blue-500/50 text-blue-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Medewerker
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewUserIsAdmin(false);
-                      setNewUserPerms(['bezorger', 'pickup']);
-                    }}
-                    className={`py-2 px-2 rounded-lg font-bold border transition ${
-                      !newUserIsAdmin && newUserPerms.includes('bezorger') && !newUserPerms.includes('pos')
-                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Bezorger
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewUserIsAdmin(true);
-                    }}
-                    className={`py-2 px-2 rounded-lg font-bold border transition ${
-                      newUserIsAdmin
-                        ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Manager
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={newUserIsAdmin}
-                  onChange={e => setNewUserIsAdmin(e.target.checked)}
-                  className="rounded border-slate-700 bg-slate-950 text-blue-500"
-                />
-                <span className="font-bold text-slate-200">Is Manager / Beheerder (alle rechten)</span>
-              </label>
-
-              {/* Granular Permissions Checkboxes */}
-              <div className="space-y-1.5 pt-1">
-                <span className="font-bold text-slate-300 block">Kies Schermen &amp; Bevoegdheden:</span>
-                <div className="grid grid-cols-1 gap-1 max-h-48 overflow-y-auto pr-1">
-                  {PERMISSION_OPTIONS.map(opt => {
-                    const isChecked = newUserIsAdmin || newUserPerms.includes(opt.id);
-                    return (
-                      <label
-                        key={opt.id}
-                        className={`flex items-center gap-2 p-2 rounded-lg border text-xs cursor-pointer transition ${
-                          isChecked 
-                            ? 'bg-blue-500/10 border-blue-500/30 text-white' 
-                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-300'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={newUserIsAdmin}
-                          checked={isChecked}
-                          onChange={e => {
-                            if (e.target.checked) {
-                              setNewUserPerms(prev => [...prev, opt.id]);
-                            } else {
-                              setNewUserPerms(prev => prev.filter(p => p !== opt.id));
-                            }
-                          }}
-                          className="rounded border-slate-700 bg-slate-950 text-blue-500"
-                        />
-                        <div className="flex-1">
-                          <span className="font-bold block text-slate-200">{opt.label}</span>
-                          <span className="text-[10px] text-slate-400 block">{opt.desc}</span>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5 pt-1">
-                <span className="font-bold text-slate-300 block">🎨 Persoonlijk Thema (achtergrond):</span>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {USER_THEME_OPTIONS.map(t => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setNewUserTheme(t.id)}
-                      className={`flex items-center gap-2 p-2 rounded-lg border text-[11px] font-bold transition ${
-                        newUserTheme === t.id
-                          ? 'bg-blue-500/15 border-blue-500/40 text-white'
-                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <span className={`w-3 h-3 rounded-full border ${t.swatch}`} />
-                      <span className="truncate">{t.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl font-black bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/20 transition"
-              >
-                + Medewerker Opslaan
-              </button>
-            </form>
-          </div>
-        </div>
-      </div>
       </>
       )}
+      </main>
 
       {/* Edit User Modal */}
       {editingUser && (
@@ -5970,11 +6068,16 @@ export const ManagerScreen: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    disabled={!actorIsJoas}
                     onClick={() => {
+                      if (!actorIsJoas) return;
                       setEditingUser({ ...editingUser, is_admin: true });
                     }}
+                    title={!actorIsJoas ? 'Alleen Joas mag iemand Manager maken' : undefined}
                     className={`py-2 px-2 rounded-lg font-bold border transition ${
-                      editingUser.is_admin
+                      !actorIsJoas
+                        ? 'opacity-40 cursor-not-allowed bg-slate-950 border-slate-800 text-slate-500'
+                        : editingUser.is_admin
                         ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
                         : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
                     }`}
@@ -5984,14 +6087,17 @@ export const ManagerScreen: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+              <label className={`flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 ${actorIsJoas ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
                 <input
                   type="checkbox"
+                  disabled={!actorIsJoas}
                   checked={Boolean(editingUser.is_admin)}
                   onChange={e => setEditingUser({ ...editingUser, is_admin: e.target.checked })}
                   className="rounded border-slate-700 bg-slate-900 text-blue-500"
                 />
-                <span className="font-bold text-slate-200">Manager / Beheerder Status (geeft volledige admin rechten)</span>
+                <span className="font-bold text-slate-200">
+                  Manager / Beheerder Status {!actorIsJoas ? '(alleen Joas)' : '(geeft volledige admin rechten)'}
+                </span>
               </label>
 
               {/* Granular Permissions Selection */}
@@ -6000,20 +6106,23 @@ export const ManagerScreen: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {PERMISSION_OPTIONS.map(opt => {
                     const isChecked = Boolean(editingUser.is_admin || editingUser.perms?.includes(opt.id));
+                    const lockedByJoas = opt.id === 'manager' && !actorIsJoas;
                     return (
                       <label
                         key={opt.id}
-                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition ${
+                          lockedByJoas ? 'opacity-50 cursor-not-allowed bg-slate-950 border-slate-800 text-slate-500' :
                           isChecked
-                            ? 'bg-blue-500/10 border-blue-500/30 text-white'
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-300'
+                            ? 'cursor-pointer bg-blue-500/10 border-blue-500/30 text-white'
+                            : 'cursor-pointer bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-300'
                         }`}
                       >
                         <input
                           type="checkbox"
-                          disabled={Boolean(editingUser.is_admin)}
+                          disabled={Boolean(editingUser.is_admin) || lockedByJoas}
                           checked={isChecked}
                           onChange={e => {
+                            if (lockedByJoas) return;
                             const current = editingUser.perms || [];
                             if (e.target.checked) {
                               setEditingUser({ ...editingUser, perms: [...current, opt.id] });
@@ -6024,7 +6133,9 @@ export const ManagerScreen: React.FC = () => {
                           className="mt-0.5 rounded border-slate-700 bg-slate-900 text-blue-500"
                         />
                         <div>
-                          <span className="font-bold text-slate-200 block text-xs">{opt.label}</span>
+                          <span className="font-bold text-slate-200 block text-xs">
+                            {opt.label}{lockedByJoas ? ' (alleen Joas)' : ''}
+                          </span>
                           <span className="text-[10px] text-slate-400 block leading-tight">{opt.desc}</span>
                         </div>
                       </label>

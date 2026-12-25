@@ -37,10 +37,12 @@ export const TwoFactorSetupModal: React.FC<TwoFactorSetupModalProps> = ({
   onClose,
   onSuccess
 }) => {
-  const { enable2FAForUser, disable2FAForUser, verify2FACodeForUser, verifyMasterPin, posUsers, currentPosUser } = useApp();
+  const { enable2FAForUser, disable2FAForUser, verify2FACodeForUser, verifyMasterPin, posUsers, bankAccounts, currentPosUser } = useApp();
 
   const user = posUsers.find(u => u.username.toLowerCase() === username.toLowerCase());
-  const isAlreadyEnabled = Boolean(user?.is_2fa_enabled);
+  const bankMatch = bankAccounts.find(a => a.username.toLowerCase() === username.toLowerCase());
+  const isAlreadyEnabled = Boolean(user?.is_2fa_enabled || bankMatch?.is_2fa_enabled);
+  const existingSecret = user?.totp_secret || bankMatch?.totp_secret || '';
 
   const [step, setStep] = useState<number>(isAlreadyEnabled ? 3 : 1);
   const [secret, setSecret] = useState<string>('');
@@ -51,6 +53,14 @@ export const TwoFactorSetupModal: React.FC<TwoFactorSetupModalProps> = ({
   const [copiedBackup, setCopiedBackup] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
+
+  // Reveal Existing 2FA Manager QR Code State (requires current 2FA code first)
+  const [showQrVerify, setShowQrVerify] = useState<boolean>(isAlreadyEnabled);
+  const [qrVerifyInput, setQrVerifyInput] = useState<string>('');
+  const [qrRevealed, setQrRevealed] = useState<boolean>(false);
+  const [qrVerifyError, setQrVerifyError] = useState<string | null>(null);
+  const [qrVerifying, setQrVerifying] = useState<boolean>(false);
+  const [copiedExistingSecret, setCopiedExistingSecret] = useState<boolean>(false);
 
   // Disable 2FA Verification State
   const [showDisableConfirm, setShowDisableConfirm] = useState<boolean>(false);
@@ -81,6 +91,35 @@ export const TwoFactorSetupModal: React.FC<TwoFactorSetupModalProps> = ({
     navigator.clipboard?.writeText(backupCodes.join('\n'));
     setCopiedBackup(true);
     setTimeout(() => setCopiedBackup(false), 2000);
+  };
+
+  const handleRevealExistingQr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = qrVerifyInput.trim();
+    if (!clean) {
+      setQrVerifyError('Voer eerst de huidige 2FA-code of noodcode van dit account in.');
+      return;
+    }
+    setQrVerifying(true);
+    setQrVerifyError(null);
+    try {
+      const ok = await verify2FACodeForUser(username, clean);
+      if (!ok) {
+        setQrVerifyError('Ongeldige 2FA-code of noodcode. QR-code blijft verborgen.');
+        return;
+      }
+      if (!existingSecret) {
+        setQrVerifyError('Geen 2FA-sleutel gevonden voor dit account.');
+        return;
+      }
+      setQrRevealed(true);
+      setQrVerifyInput('');
+      showToast('2FA-code gecontroleerd! Je QR-code wordt getoond.', 'success');
+    } catch (err: any) {
+      setQrVerifyError(err?.message || 'Kon 2FA-code niet controleren.');
+    } finally {
+      setQrVerifying(false);
+    }
   };
 
   const handleConfirmEnable = async (e: React.FormEvent) => {
@@ -352,6 +391,110 @@ export const TwoFactorSetupModal: React.FC<TwoFactorSetupModalProps> = ({
 
               {!showDisableConfirm ? (
                 <>
+                  {/* Existing 2FA QR Reveal (gated by current 2FA code) */}
+                  {isAlreadyEnabled && existingSecret && (
+                    <div className="p-4 bg-slate-950 border border-purple-500/40 rounded-2xl text-left space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-extrabold text-xs text-purple-200 flex items-center gap-1.5">
+                          <QrCode className="w-4 h-4 text-purple-400" />
+                          <span>2FA Manager QR-code bekijken</span>
+                        </span>
+                        {qrRevealed ? (
+                          <button
+                            type="button"
+                            onClick={() => setQrRevealed(false)}
+                            className="text-[11px] font-bold text-slate-400 hover:text-white underline"
+                          >
+                            Verbergen
+                          </button>
+                        ) : (
+                          !showQrVerify && (
+                            <button
+                              type="button"
+                              onClick={() => setShowQrVerify(true)}
+                              className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-bold transition"
+                            >
+                              Toon QR-code
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      {!qrRevealed && showQrVerify && (
+                        <form onSubmit={handleRevealExistingQr} className="space-y-2.5">
+                          <p className="text-[11px] text-slate-400">
+                            Vul eerst de huidige 6-cijferige 2FA-code (of noodcode) van <strong className="text-purple-300">@{username}</strong> in om de QR-code te zien:
+                          </p>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={qrVerifyInput}
+                              onChange={e => setQrVerifyInput(e.target.value.toUpperCase())}
+                              placeholder="123456 of noodcode"
+                              maxLength={12}
+                              autoFocus
+                              className="flex-1 bg-slate-900 border border-purple-500/40 rounded-xl px-3 py-2 text-center font-mono text-sm tracking-widest text-white focus:outline-none focus:border-purple-400"
+                            />
+                            <button
+                              type="submit"
+                              disabled={qrVerifying || !qrVerifyInput.trim()}
+                              className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-black text-xs transition shrink-0"
+                            >
+                              {qrVerifying ? 'Check...' : 'Toon QR'}
+                            </button>
+                          </div>
+                          {qrVerifyError && (
+                            <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-[11px] font-bold flex items-center gap-1.5">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>{qrVerifyError}</span>
+                            </div>
+                          )}
+                        </form>
+                      )}
+
+                      {qrRevealed && (
+                        <div className="flex flex-col sm:flex-row items-center gap-4 pt-1">
+                          <img
+                            src={getTotpQrCodeUrl(username, existingSecret)}
+                            alt="2FA Manager QR Code"
+                            className="w-40 h-40 rounded-xl border border-white/10 bg-white p-2 shrink-0"
+                          />
+                          <div className="space-y-2 text-center sm:text-left flex-1 min-w-0">
+                            <p className="text-[11px] text-slate-300">
+                              Scan deze QR-code in je 2FA-manager of Authenticator-app (alleen voor <strong className="text-purple-300">@{username}</strong>).
+                            </p>
+                            <div className="p-2 bg-slate-900 border border-slate-800 rounded-xl font-mono text-purple-300 font-extrabold text-xs tracking-widest break-all flex items-center justify-between gap-2">
+                              <span>{existingSecret}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(existingSecret);
+                                  setCopiedExistingSecret(true);
+                                  setTimeout(() => setCopiedExistingSecret(false), 2000);
+                                }}
+                                className="p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
+                                title="Kopieer sleutel"
+                              >
+                                {copiedExistingSecret ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(getTotpUri(username, existingSecret));
+                                showToast('otpauth:// link gekopieerd!', 'success');
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-purple-950/60 hover:bg-purple-900 text-purple-200 border border-purple-500/30 text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                            >
+                              <Laptop className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>Kopieer otpauth:// link</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-2xl text-left text-xs space-y-1.5">
                     <span className="font-bold text-emerald-300 block">Wat betekent dit?</span>
                     <ul className="list-disc pl-5 space-y-1 text-slate-400 text-[11px]">
