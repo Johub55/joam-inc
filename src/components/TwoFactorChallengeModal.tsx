@@ -51,31 +51,42 @@ export const TwoFactorChallengeModal: React.FC<TwoFactorChallengeModalProps> = (
   const [bioSupported, setBioSupported] = useState<boolean>(false);
   const [bioRegistered, setBioRegistered] = useState<boolean>(() => hasBiometricCredential(username));
   const [bioBusy, setBioBusy] = useState<boolean>(false);
+  const [bioAutoFailed, setBioAutoFailed] = useState<boolean>(false);
+  const autoBioTriggeredRef = React.useRef<string>('');
 
-  React.useEffect(() => {
-    let active = true;
-    isBiometricsSupported().then(ok => {
-      if (active) setBioSupported(ok);
-    });
-    setBioRegistered(hasBiometricCredential(username));
-    return () => { active = false; };
-  }, [username]);
-
-  const handleBiometricUnlock = async () => {
+  const handleBiometricUnlock = React.useCallback(async () => {
     setBioBusy(true);
     setErrorMsg(null);
+    setBioAutoFailed(false);
     try {
       const res = await verifyBiometricForUser(username);
       if (res.success) {
         showToast(res.message, 'success');
         onSuccess();
       } else {
+        setBioAutoFailed(true);
         setErrorMsg(res.message);
       }
     } finally {
       setBioBusy(false);
     }
-  };
+  }, [username, onSuccess]);
+
+  React.useEffect(() => {
+    let active = true;
+    const registered = hasBiometricCredential(username);
+    setBioRegistered(registered);
+    isBiometricsSupported().then(ok => {
+      if (!active) return;
+      setBioSupported(ok);
+      if (ok && registered && !pending2FALogin && autoBioTriggeredRef.current !== username.toLowerCase()) {
+        autoBioTriggeredRef.current = username.toLowerCase();
+        // Automatically launch passkey/biometric prompt instead of asking for code
+        handleBiometricUnlock();
+      }
+    });
+    return () => { active = false; };
+  }, [username, pending2FALogin, handleBiometricUnlock]);
 
   const handleSetupBiometric = async () => {
     setBioBusy(true);
@@ -309,8 +320,14 @@ export const TwoFactorChallengeModal: React.FC<TwoFactorChallengeModalProps> = (
               onClick={handleBiometricUnlock}
               className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 disabled:opacity-60 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition"
             >
-              <Fingerprint className="w-5 h-5" />
-              <span>{bioBusy ? 'Scan je vinger / gezicht...' : 'Ontgrendel met Vingerafdruk / Face ID'}</span>
+              <Fingerprint className={`w-5 h-5 ${bioBusy ? 'animate-pulse' : ''}`} />
+              <span>
+                {bioBusy
+                  ? 'Passkey wordt gecontroleerd...'
+                  : bioAutoFailed
+                  ? 'Probeer Passkey / Vingerafdruk opnieuw'
+                  : 'Ontgrendel met Passkey / Vingerafdruk'}
+              </span>
             </button>
             <div className="flex items-center gap-2.5">
               <div className="flex-1 h-px bg-slate-800" />

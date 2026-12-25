@@ -23,8 +23,14 @@ import {
   CheckCircle2,
   Trash2,
   Laptop,
-  Zap
+  Zap,
+  Fingerprint
 } from 'lucide-react';
+import {
+  hasBiometricCredential,
+  isBiometricsSupported,
+  verifyBiometricForUser
+} from '../services/biometrics';
 
 interface TwoFactorSetupModalProps {
   username: string;
@@ -61,6 +67,45 @@ export const TwoFactorSetupModal: React.FC<TwoFactorSetupModalProps> = ({
   const [qrVerifyError, setQrVerifyError] = useState<string | null>(null);
   const [qrVerifying, setQrVerifying] = useState<boolean>(false);
   const [copiedExistingSecret, setCopiedExistingSecret] = useState<boolean>(false);
+  const [bioSupported, setBioSupported] = useState<boolean>(false);
+  const [bioRegistered, setBioRegistered] = useState<boolean>(() => hasBiometricCredential(username));
+  const [bioBusy, setBioBusy] = useState<boolean>(false);
+  const autoQrBioRef = React.useRef<string>('');
+
+  const handleRevealQrWithPasskey = React.useCallback(async () => {
+    setBioBusy(true);
+    setQrVerifyError(null);
+    try {
+      const res = await verifyBiometricForUser(username);
+      if (!res.success) {
+        setQrVerifyError(res.message);
+        return;
+      }
+      if (!existingSecret) {
+        setQrVerifyError('Geen 2FA-sleutel gevonden voor dit account.');
+        return;
+      }
+      setQrRevealed(true);
+      showToast('Passkey gecontroleerd! Je QR-code wordt getoond.', 'success');
+    } finally {
+      setBioBusy(false);
+    }
+  }, [username, existingSecret]);
+
+  useEffect(() => {
+    let active = true;
+    const reg = hasBiometricCredential(username);
+    setBioRegistered(reg);
+    isBiometricsSupported().then(ok => {
+      if (!active) return;
+      setBioSupported(ok);
+      if (ok && reg && isAlreadyEnabled && !qrRevealed && existingSecret && autoQrBioRef.current !== username.toLowerCase()) {
+        autoQrBioRef.current = username.toLowerCase();
+        handleRevealQrWithPasskey();
+      }
+    });
+    return () => { active = false; };
+  }, [username, isAlreadyEnabled, qrRevealed, existingSecret, handleRevealQrWithPasskey]);
 
   // Disable 2FA Verification State
   const [showDisableConfirm, setShowDisableConfirm] = useState<boolean>(false);
@@ -422,8 +467,21 @@ export const TwoFactorSetupModal: React.FC<TwoFactorSetupModalProps> = ({
 
                       {!qrRevealed && showQrVerify && (
                         <form onSubmit={handleRevealExistingQr} className="space-y-2.5">
+                          {bioSupported && bioRegistered && (
+                            <button
+                              type="button"
+                              disabled={bioBusy}
+                              onClick={handleRevealQrWithPasskey}
+                              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 disabled:opacity-60 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
+                            >
+                              <Fingerprint className={`w-4 h-4 ${bioBusy ? 'animate-pulse' : ''}`} />
+                              <span>{bioBusy ? 'Passkey controleren...' : 'Toon QR met Passkey / Vingerafdruk'}</span>
+                            </button>
+                          )}
                           <p className="text-[11px] text-slate-400">
-                            Vul eerst de huidige 6-cijferige 2FA-code (of noodcode) van <strong className="text-purple-300">@{username}</strong> in om de QR-code te zien:
+                            {bioSupported && bioRegistered
+                              ? 'Of vul de huidige 6-cijferige 2FA-code (of noodcode) in:'
+                              : <>Vul eerst de huidige 6-cijferige 2FA-code (of noodcode) van <strong className="text-purple-300">@{username}</strong> in om de QR-code te zien:</>}
                           </p>
                           <div className="flex gap-2">
                             <input
