@@ -1243,9 +1243,9 @@ export const ManagerScreen: React.FC = () => {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden bg-slate-950">
-      {/* Persistent Left Sidebar (compact quick-jump & tabs) */}
-      <aside className="lg:w-48 shrink-0 bg-slate-900/90 border-b lg:border-b-0 lg:border-r border-slate-800 p-2 flex flex-row lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto custom-scroll">
-        <div className="hidden lg:block px-2 pb-1.5 mb-0.5 border-b border-slate-800">
+      {/* Persistent Left Sidebar (slim tabs & quick-jump) */}
+      <aside className="lg:w-40 shrink-0 bg-slate-900/90 border-b lg:border-b-0 lg:border-r border-slate-800 p-1.5 flex flex-row lg:flex-col gap-0.5 overflow-x-auto lg:overflow-x-hidden lg:overflow-y-auto custom-scroll">
+        <div className="hidden lg:block px-2 pb-1 mb-0.5 border-b border-slate-800">
           <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">Manager</div>
           <div className="text-[10px] text-slate-400 truncate">{currentPosUser?.name || 'Manager'}</div>
         </div>
@@ -1253,107 +1253,105 @@ export const ManagerScreen: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('dashboard')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left min-w-0 ${
             activeTab === 'dashboard'
               ? 'bg-amber-400 text-slate-950 shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
           <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-          <span>Overzicht</span>
+          <span className="truncate">Overzicht</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('ratings')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left min-w-0 ${
             activeTab === 'ratings'
               ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
           <Star className="w-3.5 h-3.5 shrink-0" />
-          <span>Reviews</span>
+          <span className="truncate">Reviews</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('archive')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left min-w-0 ${
             activeTab === 'archive'
               ? 'bg-cyan-500 text-slate-950 shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
           <Archive className="w-3.5 h-3.5 shrink-0" />
-          <span>Archief</span>
+          <span className="truncate">Archief</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('branding')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left min-w-0 ${
             activeTab === 'branding'
               ? 'bg-blue-600 text-white shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span>Branding</span>
+          <span className="truncate">Branding</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('security')}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left min-w-0 ${
             activeTab === 'security'
               ? 'bg-emerald-600 text-white shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-          <span>Beveiliging &amp; OTA</span>
+          <span className="truncate">Beveiliging &amp; OTA</span>
         </button>
 
         {actorIsJoas && (
           <button
             type="button"
             onClick={() => setActiveTab('ops')}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
+            className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left min-w-0 ${
               activeTab === 'ops'
                 ? 'bg-purple-600 text-white shadow-sm font-black'
                 : 'text-purple-200 hover:bg-purple-500/20 hover:text-white'
             }`}
           >
             <Sliders className="w-3.5 h-3.5 shrink-0" />
-            <span>Ops (Joas)</span>
+            <span className="truncate">Ops (Joas)</span>
           </button>
         )}
 
-        {/* Compact quick-jump links */}
+        {/* Slim vertical quick-jump links (no wrapping/clipping) */}
         <div className="hidden lg:flex flex-col gap-0.5 pt-2 mt-1.5 border-t border-slate-800">
           <div className="px-2 pb-0.5 text-[9px] font-black uppercase tracking-wider text-slate-500">
             Snel naar
           </div>
-          <div className="flex flex-wrap gap-1 px-1">
-            {[
-              { id: 'sec-omzet', label: 'Omzet', tab: 'dashboard' as const },
-              { id: 'sec-giftcards', label: 'Cadeaukaarten', tab: 'dashboard' as const },
-              { id: 'sec-loyalty', label: 'Loyalty', tab: 'dashboard' as const },
-              { id: 'sec-menu', label: 'Menu', tab: 'dashboard' as const },
-              { id: 'sec-coupons', label: 'Coupons', tab: 'dashboard' as const },
-              ...(actorIsJoas ? [{ id: 'sec-personeel', label: 'Accounts', tab: 'ops' as const }] : [])
-            ].map(item => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => jumpToSection(item.id, item.tab)}
-                className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-slate-400 bg-slate-800/50 hover:text-amber-300 hover:bg-slate-800 transition"
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+          {[
+            { id: 'sec-omzet', label: 'Omzet', tab: 'dashboard' as const },
+            { id: 'sec-giftcards', label: 'Cadeaukaarten', tab: 'dashboard' as const },
+            { id: 'sec-loyalty', label: 'Loyalty', tab: 'dashboard' as const },
+            { id: 'sec-menu', label: 'Menu', tab: 'dashboard' as const },
+            { id: 'sec-coupons', label: 'Coupons', tab: 'dashboard' as const },
+            ...(actorIsJoas ? [{ id: 'sec-personeel', label: 'Accounts', tab: 'ops' as const }] : [])
+          ].map(item => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => jumpToSection(item.id, item.tab)}
+              className="w-full px-2 py-1 rounded-md text-left text-[10px] font-semibold text-slate-400 hover:text-amber-300 hover:bg-slate-800/70 transition truncate"
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       </aside>
 

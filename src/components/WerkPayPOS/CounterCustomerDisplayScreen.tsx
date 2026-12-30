@@ -21,7 +21,9 @@ import {
   Sparkles
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
-import type { CartItem } from '../../types';
+import { fsSubscribeDoc } from '../../services/firebase';
+import { sessionDocId } from '../../services/firestoreSync';
+import type { CartItem, CustomerDisplayProductPreview, PosSession } from '../../types';
 
 interface DisplayDiscount {
   type: string;
@@ -38,6 +40,7 @@ interface DisplaySnapshot {
   cart: CartItem[];
   orderNo: number;
   appliedDiscount?: DisplayDiscount;
+  activePreview?: CustomerDisplayProductPreview | null;
   lastPaidOrder?: { no: number; total: number; ts: number };
   ts: number;
 }
@@ -49,6 +52,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     appliedDiscount,
     deviceId,
     myPairingCode,
+    activeCustomerPreview,
     activeSessions,
     setPosScreen,
     customBranding,
@@ -198,61 +202,86 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Listen to BroadcastChannel + localStorage for paired terminal updates
+  // Resolve linked terminal ID (also handles 4-digit pairing code against live activeSessions)
+  const resolvedTerminalId = useMemo(() => {
+    const target = (linkedTerminalId || '').trim();
+    if (!target) return deviceId;
+    if (/^\d{4}$/.test(target)) {
+      const matchByCode = (activeSessions || []).find(
+        (s: PosSession) =>
+          s?.device_id &&
+          String(s.pairing_code || '').replace(/\D/g, '').slice(-4) === target
+      );
+      if (matchByCode?.device_id) return matchByCode.device_id;
+    }
+    return target;
+  }, [linkedTerminalId, activeSessions, deviceId]);
+
+  const applyIncomingSnapshot = (snap: DisplaySnapshot | null | undefined) => {
+    if (!snap || typeof snap !== 'object') return;
+    const matches =
+      snap.terminalId === resolvedTerminalId ||
+      snap.deviceId === resolvedTerminalId ||
+      snap.terminalId === linkedTerminalId ||
+      snap.deviceId === linkedTerminalId ||
+      (snap.pairCode && (snap.pairCode === linkedTerminalId || snap.pairCode === resolvedTerminalId));
+    if (!matches) return;
+    setRemoteSnapshot((prev) => {
+      if (prev && Number(prev.ts || 0) > Number(snap.ts || 0)) return prev;
+      return snap;
+    });
+    if (snap.lastPaidOrder && Date.now() - snap.lastPaidOrder.ts < 8500) {
+      setThankYouOrder(snap.lastPaidOrder);
+    }
+  };
+
+  // Auto-resolve URL ?kassa=1234 code to device_id when activeSessions arrives
+  useEffect(() => {
+    if (!/^\d{4}$/.test(linkedTerminalId)) return;
+    if (resolvedTerminalId !== linkedTerminalId) {
+      setLinkedTerminalId(resolvedTerminalId);
+      setPairingInput(resolvedTerminalId);
+      try {
+        localStorage.setItem('wd_customer_display_terminal', resolvedTerminalId);
+      } catch {}
+    }
+  }, [linkedTerminalId, resolvedTerminalId]);
+
+  // Listen to BroadcastChannel + localStorage for instant 0ms same-device updates
   useEffect(() => {
     const readStored = () => {
       try {
-        const direct = localStorage.getItem(`wd_cdisplay_state_${linkedTerminalId}`);
+        const direct = localStorage.getItem(`wd_cdisplay_state_${resolvedTerminalId}`);
         if (direct) {
-          const parsed = JSON.parse(direct) as DisplaySnapshot;
-          setRemoteSnapshot(parsed);
+          applyIncomingSnapshot(JSON.parse(direct) as DisplaySnapshot);
           return;
         }
         const latest = localStorage.getItem('wd_cdisplay_latest');
         if (latest) {
-          const parsed = JSON.parse(latest) as DisplaySnapshot;
-          if (
-            parsed.terminalId === linkedTerminalId ||
-            parsed.deviceId === linkedTerminalId ||
-            parsed.pairCode === linkedTerminalId
-          ) {
-            setRemoteSnapshot(parsed);
-          }
+          applyIncomingSnapshot(JSON.parse(latest) as DisplaySnapshot);
         }
       } catch {}
     };
 
     readStored();
 
-    const applySnapshot = (snap: DisplaySnapshot | null | undefined) => {
-      if (!snap || typeof snap !== 'object') return;
-      const matches =
-        snap.terminalId === linkedTerminalId ||
-        snap.deviceId === linkedTerminalId ||
-        (snap.pairCode && snap.pairCode === linkedTerminalId);
-      if (!matches) return;
-      setRemoteSnapshot(snap);
-      if (snap.lastPaidOrder && Date.now() - snap.lastPaidOrder.ts < 8500) {
-        setThankYouOrder(snap.lastPaidOrder);
-      }
-    };
-
     let ch: BroadcastChannel | null = null;
     try {
       if ('BroadcastChannel' in window) {
         ch = new BroadcastChannel('wd_customer_display_sync');
-        ch.onmessage = (ev) => applySnapshot(ev.data as DisplaySnapshot);
+        ch.onmessage = (ev) => applyIncomingSnapshot(ev.data as DisplaySnapshot);
       }
     } catch {}
 
     const onStorage = (ev: StorageEvent) => {
       if (
+        ev.key === `wd_cdisplay_state_${resolvedTerminalId}` ||
         ev.key === `wd_cdisplay_state_${linkedTerminalId}` ||
         ev.key === 'wd_cdisplay_latest'
       ) {
         if (!ev.newValue) return;
         try {
-          applySnapshot(JSON.parse(ev.newValue) as DisplaySnapshot);
+          applyIncomingSnapshot(JSON.parse(ev.newValue) as DisplaySnapshot);
         } catch {}
       }
     };
@@ -262,7 +291,58 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
       if (ch) ch.close();
       window.removeEventListener('storage', onStorage);
     };
-  }, [linkedTerminalId]);
+  }, [linkedTerminalId, resolvedTerminalId]);
+
+  // Cross-device realtime sync via Firestore pos_sessions doc (works across Wi-Fi/4G/tablets!)
+  useEffect(() => {
+    if (!resolvedTerminalId || /^\d{4}$/.test(resolvedTerminalId)) return;
+    const isSelf = resolvedTerminalId === deviceId;
+    if (isSelf) return;
+    let active = true;
+    const docId = sessionDocId(resolvedTerminalId);
+    const unsub = fsSubscribeDoc<Record<string, any>>(
+      'pos_sessions',
+      docId,
+      (docData) => {
+        if (!active || !docData) return;
+        const cloudSnap = docData?.live_summary?.customer_display as DisplaySnapshot | undefined;
+        if (cloudSnap && typeof cloudSnap === 'object') {
+          applyIncomingSnapshot({
+            ...cloudSnap,
+            terminalId: cloudSnap.terminalId || docData.device_id || resolvedTerminalId,
+            deviceId: cloudSnap.deviceId || docData.device_id || resolvedTerminalId,
+            terminalName: cloudSnap.terminalName || docData.device_label || docData.user_name || 'Kassa',
+            pairCode: cloudSnap.pairCode || String(docData.pairing_code || '').slice(-4)
+          });
+        }
+      },
+      () => {}
+    );
+    return () => {
+      active = false;
+      try { unsub(); } catch {}
+    };
+  }, [resolvedTerminalId, deviceId]);
+
+  // Also check activeSessions list (covers pairing right before direct doc listener fires)
+  useEffect(() => {
+    if (!resolvedTerminalId || resolvedTerminalId === deviceId) return;
+    const matched = (activeSessions || []).find(
+      (s: PosSession) =>
+        s?.device_id === resolvedTerminalId ||
+        (s?.pairing_code && String(s.pairing_code).slice(-4) === linkedTerminalId)
+    );
+    const cloudSnap = matched?.live_summary?.customer_display as DisplaySnapshot | undefined;
+    if (cloudSnap && typeof cloudSnap === 'object') {
+      applyIncomingSnapshot({
+        ...cloudSnap,
+        terminalId: cloudSnap.terminalId || matched?.device_id || resolvedTerminalId,
+        deviceId: cloudSnap.deviceId || matched?.device_id || resolvedTerminalId,
+        terminalName: cloudSnap.terminalName || matched?.device_label || matched?.user_name || 'Kassa',
+        pairCode: cloudSnap.pairCode || String(matched?.pairing_code || '').slice(-4)
+      });
+    }
+  }, [activeSessions, resolvedTerminalId, linkedTerminalId, deviceId]);
 
   // Auto-dismiss thank-you screen (10s on touchscreen so customer can rate, 8s otherwise)
   useEffect(() => {
@@ -305,8 +385,14 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
   };
 
   const isPairedToSelf =
+    resolvedTerminalId === deviceId ||
     linkedTerminalId === deviceId ||
     linkedTerminalId === myPairingCode?.slice(-4);
+
+  const isLiveConnected = Boolean(
+    isPairedToSelf ||
+    (remoteSnapshot && Date.now() - Number(remoteSnapshot.ts || 0) < 180000)
+  );
 
   const displayCart: CartItem[] = remoteSnapshot && !isPairedToSelf
     ? remoteSnapshot.cart || []
@@ -321,6 +407,15 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
   const displayDiscount: DisplayDiscount = (remoteSnapshot && !isPairedToSelf
     ? remoteSnapshot.appliedDiscount
     : appliedDiscount) || { type: 'none', val: 0, label: 'Geen' };
+
+  const displayActivePreview: CustomerDisplayProductPreview | null = useMemo(() => {
+    const candidate = isPairedToSelf
+      ? activeCustomerPreview || remoteSnapshot?.activePreview || null
+      : remoteSnapshot?.activePreview || null;
+    if (!candidate || typeof candidate !== 'object') return null;
+    if (Date.now() - Number(candidate.ts || 0) > 120000) return null;
+    return candidate;
+  }, [isPairedToSelf, activeCustomerPreview, remoteSnapshot?.activePreview, now]);
 
   const subtotal = useMemo(
     () => displayCart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1), 0),
@@ -342,12 +437,11 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
 
   const liveKassaSessions = useMemo(() => {
     const list = (activeSessions || []).filter(
-      (s: any) => s?.deviceId && s?.posScreen !== 'kassa_klanten_scherm'
+      (s: PosSession) => s?.device_id && s?.pos_screen !== 'kassa_klanten_scherm'
     );
-    // Prioritize POS/kassa terminals
-    return [...list].sort((a: any, b: any) => {
-      const aK = a?.posScreen === 'kassa' ? 0 : 1;
-      const bK = b?.posScreen === 'kassa' ? 0 : 1;
+    return [...list].sort((a: PosSession, b: PosSession) => {
+      const aK = a?.pos_screen === 'kassa' ? 0 : 1;
+      const bK = b?.pos_screen === 'kassa' ? 0 : 1;
       return aK - bK;
     });
   }, [activeSessions]);
@@ -391,6 +485,22 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
       showToast('Voer een geldige 4-cijferige koppelcode in.', 'warning');
       return;
     }
+    // 1. Check live Firestore activeSessions (cross-device!)
+    const cloudMatch = (activeSessions || []).find(
+      (s: PosSession) =>
+        s?.device_id &&
+        String(s.pairing_code || '').replace(/\D/g, '').slice(-4) === code
+    );
+    if (cloudMatch?.device_id) {
+      setRemoteSnapshot(null);
+      applyPairing(
+        cloudMatch.device_id,
+        cloudMatch.device_label || cloudMatch.user_name || `Kassa (${code})`
+      );
+      setPairCodeInput('');
+      return;
+    }
+    // 2. Fallback to same-device localStorage snapshot
     try {
       const latestRaw = localStorage.getItem('wd_cdisplay_latest');
       if (latestRaw) {
@@ -402,6 +512,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
         }
       }
     } catch {}
+    setRemoteSnapshot(null);
     applyPairing(code, `Koppelcode ${code}`);
     setPairCodeInput('');
   };
@@ -502,8 +613,11 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                   </span>
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-400 flex items-center gap-2 mt-1 flex-wrap">
-                  <Monitor className="w-4 h-4 text-emerald-400" />
-                  <span>Gekoppeld aan: <strong className="text-emerald-300">{remoteSnapshot?.terminalName || linkedTerminalId}</strong></span>
+                  <Monitor className={`w-4 h-4 ${isLiveConnected ? 'text-emerald-400' : 'text-amber-400'}`} />
+                  <span>Gekoppeld aan: <strong className="text-emerald-300">{remoteSnapshot?.terminalName || resolvedTerminalId}</strong></span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${isLiveConnected ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-amber-500/15 text-amber-300 border-amber-500/40'}`}>
+                    {isLiveConnected ? 'Live' : 'Wachten...'}
+                  </span>
                   <span>·</span>
                   <span>Code: <strong className="text-cyan-300 font-mono">{myPairingCode?.slice(-4)}</strong></span>
                 </p>
@@ -580,24 +694,34 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                       </button>
 
                       {liveKassaSessions
-                        .filter((s: any) => s.deviceId !== deviceId)
-                        .map((s: any) => (
-                          <button
-                            key={s.deviceId}
-                            type="button"
-                            onClick={() => applyPairing(s.deviceId, s.deviceName || s.userName || s.deviceId)}
-                            className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold border flex items-center justify-between transition ${
-                              linkedTerminalId === s.deviceId
-                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-600'
-                            }`}
-                          >
-                            <span className="truncate">{s.deviceName || s.userName || 'Kassa'}</span>
-                            <span className="text-[10px] font-mono text-emerald-400 shrink-0 ml-2">
-                              {s.posScreen === 'kassa' ? 'Kassa' : s.posScreen}
-                            </span>
-                          </button>
-                        ))}
+                        .filter((s: PosSession) => s.device_id !== deviceId)
+                        .map((s: PosSession) => {
+                          const code4 = String(s.pairing_code || '').slice(-4);
+                          const isLinked = resolvedTerminalId === s.device_id || linkedTerminalId === s.device_id;
+                          return (
+                            <button
+                              key={s.device_id}
+                              type="button"
+                              onClick={() => {
+                                setRemoteSnapshot(null);
+                                applyPairing(s.device_id, s.device_label || s.user_name || 'Kassa');
+                              }}
+                              className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold border flex items-center justify-between gap-2 transition ${
+                                isLinked
+                                  ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                  : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-600'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate">{s.device_label || s.user_name || 'Kassa'}</div>
+                                {code4 && <div className="text-[10px] text-slate-400 font-mono">Code: {code4}</div>}
+                              </div>
+                              <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                                {s.pos_screen === 'kassa' ? 'Kassa' : s.pos_screen}
+                              </span>
+                            </button>
+                          );
+                        })}
                     </div>
                   </div>
 
@@ -737,7 +861,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
               </span>
             </div>
           </div>
-        ) : displayCart.length === 0 ? (
+        ) : displayCart.length === 0 && !displayActivePreview ? (
           /* Idle Welcome Screen with Live Clock + Auto-Rotating Deals & Loyalty Carousel */
           <div className="max-w-4xl mx-auto w-full space-y-6">
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 sm:p-12 shadow-2xl text-center space-y-5">
@@ -851,25 +975,73 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
               </span>
             </div>
 
-            <div className="space-y-3 max-h-[52vh] overflow-y-auto custom-scroll pr-1">
-              {displayCart.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-5 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-4 text-sm sm:text-base"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="font-extrabold text-white text-base sm:text-xl">
-                      {item.qty}× {item.name}
+            <div className="space-y-3 max-h-[54vh] overflow-y-auto custom-scroll pr-1">
+              {displayActivePreview && (
+                <div className="p-4 sm:p-5 rounded-2xl bg-cyan-500/10 border-2 border-cyan-400/60 space-y-2.5 transition-all">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider font-black text-cyan-300 mb-0.5">
+                        Wordt nu toegevoegd
+                      </div>
+                      <div className="font-black text-white text-base sm:text-xl flex items-center gap-2">
+                        <span>{displayActivePreview.emoji}</span>
+                        <span>{displayActivePreview.qty}× {displayActivePreview.name}</span>
+                      </div>
                     </div>
-                    {item.itemNote && (
-                      <div className="text-xs text-amber-300 font-mono truncate">{item.itemNote}</div>
+                    <div className="font-black text-lg sm:text-xl text-cyan-300 tabular-nums shrink-0">
+                      {euro(Number(displayActivePreview.unitPrice || 0) * Number(displayActivePreview.qty || 1))}
+                    </div>
+                  </div>
+                  {Array.isArray(displayActivePreview.options) && displayActivePreview.options.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {displayActivePreview.options.map((opt, idx) => (
+                        <span
+                          key={`${opt}-${idx}`}
+                          className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-cyan-500/40 text-xs sm:text-sm font-bold text-cyan-100"
+                        >
+                          {opt}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {displayCart.map((item) => {
+                const optionParts = item.itemNote
+                  ? item.itemNote
+                      .split(/\s*[•·|]\s*/)
+                      .map((part) => part.trim())
+                      .filter(Boolean)
+                  : [];
+                return (
+                  <div
+                    key={item.id}
+                    className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-sm sm:text-base"
+                  >
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="font-extrabold text-white text-base sm:text-xl min-w-0">
+                        {item.qty}× {item.name}
+                      </div>
+                      <div className="font-black text-lg sm:text-xl text-cyan-400 tabular-nums shrink-0">
+                        {euro(item.price * item.qty)}
+                      </div>
+                    </div>
+                    {optionParts.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {optionParts.map((part, idx) => (
+                          <span
+                            key={`${item.id}-opt-${idx}`}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-500/30 text-xs sm:text-sm font-semibold text-amber-200 whitespace-normal break-words"
+                          >
+                            {part}
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
-                  <div className="font-black text-lg sm:text-xl text-cyan-400 tabular-nums shrink-0">
-                    {euro(item.price * item.qty)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="pt-5 border-t border-slate-800 space-y-2.5">

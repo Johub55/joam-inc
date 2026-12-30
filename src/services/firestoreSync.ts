@@ -765,7 +765,33 @@ export async function sendRemoteSessionUpdateToFirestore(
   if (rest.remote_lock !== undefined) {
     baseFields.remote_lock = rest.remote_lock ? sanitizeForFirestore(rest.remote_lock) : null;
   }
+  if (rest.live_summary !== undefined) {
+    baseFields.live_summary = rest.live_summary ? sanitizeForFirestore(rest.live_summary) : null;
+  }
   await fsSetDoc('pos_sessions', safeId, baseFields, { merge: true });
+}
+
+export async function updateCustomerDisplayInSession(params: {
+  deviceId: string;
+  userName: string;
+  pairingCode?: string;
+  posScreen?: string;
+  snapshot: Record<string, any>;
+}): Promise<void> {
+  const safeId = sessionDocId(params.deviceId);
+  const payload: Record<string, any> = {
+    device_id: clampStr(params.deviceId, 128),
+    user_name: clampStr(params.userName, 120, 'Kassa'),
+    pos_screen: clampStr(params.posScreen, 64, 'kassa'),
+    last_seen: new Date().toISOString(),
+    live_summary: {
+      customer_display: sanitizeForFirestore(params.snapshot)
+    }
+  };
+  if (params.pairingCode) {
+    payload.pairing_code = clampStr(params.pairingCode, 16);
+  }
+  await fsSetDoc('pos_sessions', safeId, payload, { merge: true });
 }
 
 // ===============================================================

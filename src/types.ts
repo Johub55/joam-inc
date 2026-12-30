@@ -528,6 +528,16 @@ export interface PosSession {
   live_summary?: Record<string, any> | null;
 }
 
+export interface CustomerDisplayProductPreview {
+  productId: number;
+  name: string;
+  emoji: string;
+  qty: number;
+  unitPrice: number;
+  options: string[];
+  ts: number;
+}
+
 export interface PortoChannel {
   id: string;
   label: string;

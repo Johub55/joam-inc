@@ -218,7 +218,8 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     coupons,
     giftCards,
     currentPosUser,
-    verifyMasterPin
+    verifyMasterPin,
+    setActiveCustomerPreview
   } = useApp();
 
   const isKoekploeg = activeBrand === 'koekploeg';
@@ -740,8 +741,11 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       if (kioskSnackExtraSauce) base += 0.80;
     }
 
-    // 3. Koude Dranken & WerkShakes or Warme Dranken & Koffie
-    else if (cat === 'Koude Dranken & WerkShakes' || cat === 'Warme Dranken & Koffie') {
+    // 3. Koude Dranken & WerkShakes or Warme Dranken & Koffie (only legacy fallback when product has no custom options)
+    else if (
+      (cat === 'Koude Dranken & WerkShakes' || cat === 'Warme Dranken & Koffie') &&
+      !(selectedProduct.options && selectedProduct.options.length > 0)
+    ) {
       if (directDrinkSize === 'medium') base += 0.60;
       if (directDrinkSize === 'groot') base += 1.10;
       if (directDrinkLemon) base += 0.15;
@@ -807,6 +811,171 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
   ]);
 
   const totalKioskPrice = singleKioskPrice * kioskQty;
+
+  const liveKioskPreviewOptions = useMemo<string[]>(() => {
+    if (!selectedProduct) return [];
+    const notesArr: string[] = [];
+    const cat = selectedProduct.cat;
+
+    if (cat === 'Burgers & Wraps') {
+      if (kioskMenuSize !== 'single') {
+        let drinkSpec = kioskDrink.name;
+        if (kioskDrinkLemon) drinkSpec += ' (citroen)';
+        else {
+          if (kioskDrinkIce === 'zonder') drinkSpec += ' (zonder ijs)';
+          if (kioskDrinkIce === 'extra') drinkSpec += ' (extra ijs)';
+        }
+        if (!kioskDrinkStraw) drinkSpec += ' (geen rietje)';
+        notesArr.push(`${kioskMenuSize === 'medium' ? 'Medium' : 'Groot'} Menu`);
+        notesArr.push(kioskSide.name);
+        notesArr.push(drinkSpec);
+        notesArr.push(`Saus: ${kioskMenuSauce.name}`);
+        if (kioskMenuSecondSauce) notesArr.push(`Extra saus: ${kioskMenuSecondSauce.name}`);
+      }
+      if (kioskBurgerBun === 'brioche') notesArr.push('Brioche Bun');
+      if (kioskBurgerBun === 'glutenvrij') notesArr.push('Glutenvrij Bun');
+      if (kioskBurgerSauce === 'zonder') notesArr.push('Zonder saus');
+      if (kioskBurgerSauce === 'extra') notesArr.push('Extra saus');
+      if (kioskBurgerSauce === 'dubbel') notesArr.push('Dubbele saus');
+      if (kioskBurgerSauce === 'apart') notesArr.push('Saus apart');
+      if (kioskCustoms.onion === 'zonder') notesArr.push('Zonder ui');
+      if (kioskCustoms.onion === 'extra') notesArr.push('Extra ui');
+      if (kioskCustoms.onion === 'gebakken') notesArr.push('Gebakken ui');
+      if (kioskCustoms.pickle === 'zonder') notesArr.push('Zonder augurk');
+      if (kioskCustoms.pickle === 'extra') notesArr.push('Extra augurk');
+      if (kioskCustoms.cheese === 'zonder') notesArr.push('Zonder kaas');
+      if (kioskCustoms.cheese === 'extra') notesArr.push('Extra cheddar');
+      if (kioskCustoms.cheese === 'dubbel') notesArr.push('Dubbel cheddar');
+      if (kioskCustoms.lettuce === 'zonder') notesArr.push('Zonder sla');
+      if (kioskCustoms.lettuce === 'extra') notesArr.push('Extra sla');
+      if (kioskCustoms.tomato === 'zonder') notesArr.push('Zonder tomaat');
+      if (kioskCustoms.tomato === 'extra') notesArr.push('Extra tomaat');
+      if (kioskCustoms.bacon === 'toevoegen') notesArr.push('Crispy Bacon');
+      if (kioskCustoms.bacon === 'dubbel') notesArr.push('Dubbel Bacon');
+      if (kioskCustoms.jalapenos === 'toevoegen') notesArr.push('Jalapeños');
+      if (kioskCustoms.extraPatty === 'rundvlees') notesArr.push('Extra rundvlees patty');
+      if (kioskCustoms.extraPatty === 'kip') notesArr.push('Extra kip patty');
+    } else if (cat === 'Chicken & Snacks') {
+      if (kioskMenuSize !== 'single') {
+        notesArr.push(`${kioskMenuSize === 'medium' ? 'Medium' : 'Groot'} Menu`);
+        notesArr.push(kioskSide.name);
+        notesArr.push(kioskDrink.name);
+        notesArr.push(`Frietsaus: ${kioskMenuSauce.name}`);
+        if (kioskMenuSecondSauce) notesArr.push(`Extra frietsaus: ${kioskMenuSecondSauce.name}`);
+      }
+      const chosenSauces = [kioskSnackSauce1.name];
+      if (snackFreeSauceCount >= 2) chosenSauces.push(kioskSnackSauce2.name);
+      if (snackFreeSauceCount >= 3) chosenSauces.push(kioskSnackSauce3.name);
+      if (snackFreeSauceCount >= 4) chosenSauces.push(kioskSnackSauce4.name);
+      notesArr.push(`Sauzen: ${chosenSauces.join(', ')}`);
+      if (kioskSnackExtraSauce) notesArr.push(`Extra dip: ${kioskSnackExtraSauce.name}`);
+      if (kioskSnackPreparation === 'krokant') notesArr.push('Extra krokant');
+    } else if (
+      (cat === 'Koude Dranken & WerkShakes' || cat === 'Warme Dranken & Koffie') &&
+      !(selectedProduct.options && selectedProduct.options.length > 0)
+    ) {
+      notesArr.push(`Formaat: ${directDrinkSize}`);
+      if (cat === 'Koude Dranken & WerkShakes') {
+        if (directDrinkLemon) notesArr.push('Met citroen');
+        else if (directDrinkIce !== 'normaal') notesArr.push(directDrinkIce === 'zonder' ? 'Zonder ijs' : 'Extra ijs');
+        if (!directDrinkStraw) notesArr.push('Zonder rietje');
+      }
+      if (directDrinkSyrup !== 'geen') notesArr.push(`Extra: ${directDrinkSyrup}`);
+    } else if (cat === 'Friet & Sides') {
+      const lowerName = selectedProduct.name.toLowerCase();
+      if (lowerName.includes('friet') && !lowerName.includes('klein') && !lowerName.includes('medium') && !lowerName.includes('groot')) {
+        notesArr.push(`Formaat: ${directSideSize}`);
+      }
+      notesArr.push(directSideSauce ? `Saus: ${directSideSauce.name}` : 'Zonder saus');
+      if (directSideSecondSauce) notesArr.push(`2e Saus: ${directSideSecondSauce.name}`);
+      if (directSideSalt === 'zoutloos') notesArr.push('Zoutloos');
+      if (directSideSalt === 'extra') notesArr.push('Extra zout');
+    } else if (cat === 'WerkMeal Kids') {
+      notesArr.push(`Speeltje: ${kioskToy}`);
+      notesArr.push(`Bijgerecht: ${kioskKidsSide}`);
+      notesArr.push(`Drankje: ${kioskKidsDrink}`);
+      notesArr.push(`Saus: ${kioskKidsSauce}`);
+    } else if (cat === 'Desserts & IJs') {
+      if (kioskDessertSauce === 'warme_choco') notesArr.push('Warme Chocoladesaus');
+      if (kioskDessertSauce === 'warme_karamel') notesArr.push('Warme Karamelsaus');
+      if (kioskDessertSauce === 'aardbei') notesArr.push('Aardbeiensaus');
+      if (kioskDessertExtra === 'oreo') notesArr.push('Oreo Crunch');
+      if (kioskDessertExtra === 'mm') notesArr.push('M&M Crunch');
+      if (kioskDessertExtra === 'stroopwafel') notesArr.push('Stroopwafel Crunch');
+      if (kioskDessertExtra === 'slagroom') notesArr.push('Slagroom');
+    }
+
+    if (selectedProduct.options && selectedProduct.options.length > 0) {
+      selectedProduct.options.forEach(opt => {
+        const chosenNames = kioskSelectedOptions[opt.id] || [];
+        if (chosenNames.length > 0) {
+          notesArr.push(`${opt.name}: ${chosenNames.join(', ')}`);
+        }
+      });
+    }
+
+    if (kioskSpecialNote.trim()) {
+      notesArr.push(`Wens: ${kioskSpecialNote.trim()}`);
+    }
+    return notesArr;
+  }, [
+    selectedProduct,
+    kioskMenuSize,
+    kioskSide,
+    kioskDrink,
+    kioskDrinkLemon,
+    kioskDrinkIce,
+    kioskDrinkStraw,
+    kioskMenuSauce,
+    kioskMenuSecondSauce,
+    kioskBurgerBun,
+    kioskBurgerSauce,
+    kioskCustoms,
+    kioskSnackSauce1,
+    kioskSnackSauce2,
+    kioskSnackSauce3,
+    kioskSnackSauce4,
+    snackFreeSauceCount,
+    kioskSnackExtraSauce,
+    kioskSnackPreparation,
+    directDrinkSize,
+    directDrinkLemon,
+    directDrinkIce,
+    directDrinkStraw,
+    directDrinkSyrup,
+    directSideSize,
+    directSideSauce,
+    directSideSecondSauce,
+    directSideSalt,
+    kioskToy,
+    kioskKidsSide,
+    kioskKidsDrink,
+    kioskKidsSauce,
+    kioskDessertSauce,
+    kioskDessertExtra,
+    kioskSelectedOptions,
+    kioskSpecialNote
+  ]);
+
+  useEffect(() => {
+    if (!selectedProduct) {
+      setActiveCustomerPreview(null);
+      return;
+    }
+    setActiveCustomerPreview({
+      productId: selectedProduct.id,
+      name: `${selectedProduct.name}${kioskMenuSize !== 'single' ? ' Menu' : ''}`,
+      emoji: selectedProduct.emoji || '🍽️',
+      qty: kioskQty,
+      unitPrice: singleKioskPrice,
+      options: liveKioskPreviewOptions,
+      ts: Date.now()
+    });
+  }, [selectedProduct, kioskMenuSize, kioskQty, singleKioskPrice, liveKioskPreviewOptions, setActiveCustomerPreview]);
+
+  useEffect(() => {
+    return () => setActiveCustomerPreview(null);
+  }, [setActiveCustomerPreview]);
 
   const handleAddKioskToCart = () => {
     if (!selectedProduct) return;
@@ -896,8 +1065,11 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       }
     }
 
-    // 3. Koude Dranken & WerkShakes / Warme Dranken
-    else if (cat === 'Koude Dranken & WerkShakes' || cat === 'Warme Dranken & Koffie') {
+    // 3. Koude Dranken & WerkShakes / Warme Dranken (only legacy fallback when product has no custom options)
+    else if (
+      (cat === 'Koude Dranken & WerkShakes' || cat === 'Warme Dranken & Koffie') &&
+      !(selectedProduct.options && selectedProduct.options.length > 0)
+    ) {
       notesArr.push(`Formaat: ${directDrinkSize.toUpperCase()}`);
       if (cat === 'Koude Dranken & WerkShakes') {
         if (directDrinkLemon) {
@@ -2215,8 +2387,9 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
                 </div>
               )}
 
-              {/* Standalone Drinks Customization */}
-              {(selectedProduct.cat === 'Koude Dranken & WerkShakes' || selectedProduct.cat === 'Warme Dranken & Koffie') && (
+              {/* Standalone Drinks Customization (fallback only when product has no custom options) */}
+              {(selectedProduct.cat === 'Koude Dranken & WerkShakes' || selectedProduct.cat === 'Warme Dranken & Koffie') &&
+                !(selectedProduct.options && selectedProduct.options.length > 0) && (
                 <div className="space-y-3">
                   <div>
                     <h4 className="font-bold text-slate-300 mb-2">Formaat Drankje</h4>

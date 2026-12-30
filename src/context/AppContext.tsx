@@ -33,7 +33,8 @@ import type {
   RemotePairingRequest,
   PortoChannel,
   PortoEmergencyAlert,
-  WerkPayAccountRequest
+  WerkPayAccountRequest,
+  CustomerDisplayProductPreview
 } from '../types';
 import { showToast } from '../services/appToast';
 import {
@@ -154,6 +155,7 @@ import {
   saveAuditLogToFirestore,
   savePosSessionToFirestore,
   sendRemoteSessionUpdateToFirestore,
+  updateCustomerDisplayInSession,
   fromFirestoreAccountRequest,
   saveAccountRequestToFirestore,
   deleteAccountRequestFromFirestore,
@@ -503,6 +505,8 @@ interface AppContextType {
   activeSessions: PosSession[];
   myLiveSession: PosSession | null;
   myPairingCode: string;
+  activeCustomerPreview: CustomerDisplayProductPreview | null;
+  setActiveCustomerPreview: (preview: CustomerDisplayProductPreview | null) => void;
   currentSessionSpecialScreen: RemoteSpecialScreen | null;
   currentSessionRemoteLock: RemoteDeviceLock | null;
   sendRemoteSessionCommand: (targetDeviceId: string, cmd: Omit<RemoteSessionCommand, 'command_id' | 'issued_at' | 'issued_by'>) => Promise<{ success: boolean; message: string }>;
@@ -1552,14 +1556,29 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const defaultById = new Map<number, Product>(
       ALL_DEFAULT_PRODUCTS.map((d) => [Number(d.id), d])
     );
-    const existingIds = new Set(existing.map((p) => Number(p.id)));
-    const synced = existing.map((p) => {
+    const deduped = existing.filter(
+      (p) =>
+        !(
+          p.cat === 'Koude Dranken & WerkShakes' &&
+          Number(p.id) !== 92 &&
+          /^werkshake\b/i.test(String(p.name || '').trim())
+        )
+    );
+    const existingIds = new Set(deduped.map((p) => Number(p.id)));
+    const synced = deduped.map((p) => {
       const defP = defaultById.get(Number(p.id));
       if (!defP) return p;
+      const isUnifiedWerkShake = Number(p.id) === 92;
+      const hasWerkShakeSizeAndFlavor =
+        isUnifiedWerkShake &&
+        Array.isArray(p.options) &&
+        p.options.some((o) => o.id === 'werkshake_size') &&
+        p.options.some((o) => o.id === 'werkshake_flavor');
       const shouldPatchOptions =
-        (!Array.isArray(p.options) || p.options.length === 0) &&
-        Array.isArray(defP.options) &&
-        defP.options.length > 0;
+        ((!Array.isArray(p.options) || p.options.length === 0) &&
+          Array.isArray(defP.options) &&
+          defP.options.length > 0) ||
+        (isUnifiedWerkShake && !hasWerkShakeSizeAndFlavor);
       const isShortenedDefault = p.name !== defP.name && defP.name.length < p.name.length;
       if (!shouldPatchOptions && !isShortenedDefault) return p;
       return {
@@ -1570,16 +1589,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     });
     const newDefaults = ALL_DEFAULT_PRODUCTS.filter(
       (defP) =>
-        defP.cat === "Voordeelmenu's" &&
+        (defP.cat === "Voordeelmenu's" || Number(defP.id) === 92) &&
         !existingIds.has(Number(defP.id)) &&
-        !deletedProductIdsRef.current.has(Number(defP.id))
+        (Number(defP.id) === 92 || !deletedProductIdsRef.current.has(Number(defP.id)))
     );
     const combined = newDefaults.length > 0 ? [...synced, ...newDefaults] : synced;
     return combined.sort((a, b) => Number(a.id) - Number(b.id));
   }, []);
 
   // POS State
-  const PRODUCTS_CATALOG_VERSION = 'v10_short_names_drink_options';
+  const PRODUCTS_CATALOG_VERSION = 'v11_single_werkshake';
   const [products, setProducts] = useState<Product[]>(() => {
     const version = localStorage.getItem('wd_products_version');
     const saved = localStorage.getItem('wd_products');
@@ -1590,9 +1609,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const defaultById = new Map<number, Product>(
             ALL_DEFAULT_PRODUCTS.map((d) => [Number(d.id), d])
           );
-          const existingIds = new Set(parsed.map((p: Product) => Number(p.id)));
+          const deduped = parsed.filter(
+            (p: Product) =>
+              !(
+                p.cat === 'Koude Dranken & WerkShakes' &&
+                Number(p.id) !== 92 &&
+                /^werkshake\b/i.test(String(p.name || '').trim())
+              )
+          );
+          const existingIds = new Set(deduped.map((p: Product) => Number(p.id)));
           const upgraded = version !== PRODUCTS_CATALOG_VERSION
-            ? parsed.map((p: Product) => {
+            ? deduped.map((p: Product) => {
                 const defP = defaultById.get(Number(p.id));
                 if (!defP) return p;
                 return {
@@ -1601,14 +1628,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
                   options: defP.options && defP.options.length > 0 ? defP.options : p.options
                 };
               })
-            : parsed;
+            : deduped;
           const missing = ALL_DEFAULT_PRODUCTS.filter(
-            (defP) => defP.cat === "Voordeelmenu's" && !existingIds.has(Number(defP.id))
+            (defP) =>
+              (defP.cat === "Voordeelmenu's" || Number(defP.id) === 92) &&
+              !existingIds.has(Number(defP.id))
           );
           const merged = missing.length > 0
             ? [...upgraded, ...missing].sort((a: Product, b: Product) => Number(a.id) - Number(b.id))
             : upgraded;
-          if (missing.length > 0 || version !== PRODUCTS_CATALOG_VERSION) {
+          if (missing.length > 0 || deduped.length !== parsed.length || version !== PRODUCTS_CATALOG_VERSION) {
             localStorage.setItem('wd_products', JSON.stringify(merged));
             localStorage.setItem('wd_products_version', PRODUCTS_CATALOG_VERSION);
           }
@@ -2581,12 +2610,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     label: 'Geen'
   });
 
-  // Broadcast live cart state for paired Kassa Klanten Scherm (zero Firestore reads)
+  const [activeCustomerPreview, setActiveCustomerPreview] = useState<CustomerDisplayProductPreview | null>(null);
+  const lastCustomerDisplaySnapshotRef = useRef<Record<string, any> | null>(null);
+  const lastCustomerDisplayCloudSigRef = useRef<string>('');
+  const customerDisplayCloudTimerRef = useRef<number | null>(null);
+
+  // Broadcast live cart & active product options for paired Kassa Klanten Scherm (local 0ms + cross-device Firestore)
   const publishCustomerDisplaySnapshot = useCallback((lastPaidOrder?: { no: number; total: number; ts: number } | null) => {
     if (typeof window === 'undefined') return;
     if (posScreen === 'kassa_klanten_scherm') return;
     const activeTermId = deviceId;
     const pairCode = myPairingCode.slice(-4);
+    const activePreview =
+      activeCustomerPreview && Date.now() - activeCustomerPreview.ts < 120000
+        ? activeCustomerPreview
+        : null;
     const snapshot = {
       terminalId: activeTermId,
       deviceId,
@@ -2595,9 +2633,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       cart,
       orderNo,
       appliedDiscount,
+      activePreview,
       ...(lastPaidOrder ? { lastPaidOrder } : {}),
       ts: Date.now()
     };
+    lastCustomerDisplaySnapshotRef.current = snapshot;
     try {
       localStorage.setItem(`wd_cdisplay_state_${activeTermId}`, JSON.stringify(snapshot));
       localStorage.setItem('wd_cdisplay_latest', JSON.stringify(snapshot));
@@ -2607,11 +2647,70 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         ch.close();
       }
     } catch {}
-  }, [cart, orderNo, appliedDiscount, deviceId, myPairingCode, posScreen]);
+
+    // Cross-device cloud sync (only when staff is active on POS, not customer browsing)
+    const user = currentPosUserRef.current;
+    const uname = String(user?.username || '').trim().toLowerCase();
+    const isStaffActive = Boolean(
+      user &&
+      uname !== 'bestel_kassa' &&
+      uname !== 'klant' &&
+      uname !== 'rpi' &&
+      !user.is_terminal_locked
+    );
+    if (!isStaffActive || (appMode !== 'pos' && appMode !== 'split') || firestoreQuotaBlocked) return;
+
+    const cloudSig = JSON.stringify({
+      cart,
+      orderNo,
+      appliedDiscount,
+      activePreview: activePreview
+        ? {
+            productId: activePreview.productId,
+            name: activePreview.name,
+            qty: activePreview.qty,
+            unitPrice: activePreview.unitPrice,
+            options: activePreview.options
+          }
+        : null,
+      lastPaidOrder: lastPaidOrder || null
+    });
+    if (!lastPaidOrder && cloudSig === lastCustomerDisplayCloudSigRef.current) return;
+
+    const pushToCloud = () => {
+      lastCustomerDisplayCloudSigRef.current = cloudSig;
+      updateCustomerDisplayInSession({
+        deviceId: activeTermId,
+        userName: user?.name || user?.username || 'Kassa',
+        pairingCode: myPairingCode,
+        posScreen,
+        snapshot
+      }).catch(() => {});
+    };
+
+    if (customerDisplayCloudTimerRef.current) {
+      window.clearTimeout(customerDisplayCloudTimerRef.current);
+      customerDisplayCloudTimerRef.current = null;
+    }
+
+    if (lastPaidOrder) {
+      pushToCloud();
+    } else {
+      customerDisplayCloudTimerRef.current = window.setTimeout(pushToCloud, 320);
+    }
+  }, [cart, orderNo, appliedDiscount, activeCustomerPreview, deviceId, myPairingCode, posScreen, appMode, firestoreQuotaBlocked]);
 
   useEffect(() => {
     publishCustomerDisplaySnapshot();
   }, [publishCustomerDisplaySnapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (customerDisplayCloudTimerRef.current) {
+        window.clearTimeout(customerDisplayCloudTimerRef.current);
+      }
+    };
+  }, []);
 
   // Cash Payment Requests State (Cross-terminal sync)
   const [cashRequests, setCashRequests] = useState<CashPaymentRequest[]>(() => {
@@ -3773,7 +3872,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           inventoryCount: allInv.length,
           werkpayHolder: currentBankAccount?.account_holder || null,
           werkpayBalance: currentBankAccount ? (currentBankAccount.is_admin ? 999999 : Number(currentBankAccount.balance || 0)) : null,
-          werkpayScreen
+          werkpayScreen,
+          ...(lastCustomerDisplaySnapshotRef.current ? { customer_display: lastCustomerDisplaySnapshotRef.current } : {})
         };
 
         const sig = JSON.stringify({
@@ -9296,6 +9396,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         activeSessions,
         myLiveSession,
         myPairingCode,
+        activeCustomerPreview,
+        setActiveCustomerPreview,
         currentSessionSpecialScreen,
         currentSessionRemoteLock,
         sendRemoteSessionCommand,

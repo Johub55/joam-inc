@@ -139,6 +139,16 @@ const HOT_CHOCO_OPTIONS: ProductOption[] = [
 
 const WERKSHAKE_SIZE_AND_CREAM: ProductOption[] = [
   {
+    id: 'werkshake_size',
+    name: 'Formaat',
+    multipleSelection: false,
+    choices: [
+      { name: 'Medium', priceAdjustment: 0 },
+      { name: 'Klein', priceAdjustment: -0.50 },
+      { name: 'Groot', priceAdjustment: 0.70 }
+    ]
+  },
+  {
     id: 'werkshake_flavor',
     name: 'Smaak',
     multipleSelection: false,
@@ -151,16 +161,6 @@ const WERKSHAKE_SIZE_AND_CREAM: ProductOption[] = [
       { name: '🥭 Mango Passie', priceAdjustment: 0.25 },
       { name: '🍪 Oreo', priceAdjustment: 0.40 },
       { name: '🫐 Wit & Bosbes', priceAdjustment: 0.40 }
-    ]
-  },
-  {
-    id: 'werkshake_size',
-    name: 'Formaat',
-    multipleSelection: false,
-    choices: [
-      { name: 'Klein', priceAdjustment: -0.50 },
-      { name: 'Medium', priceAdjustment: 0 },
-      { name: 'Groot', priceAdjustment: 0.70 }
     ]
   },
   {
