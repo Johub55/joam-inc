@@ -26,8 +26,10 @@ import {
   subscribeHardwareTerminal,
   toPicoShortReason,
   unregisterInTabClaimToken,
+  fsSubscribeDoc,
 } from '../../services/firebase';
-import { CashPaymentRequest } from '../../types';
+import { sessionDocId, sendCustomerPaymentInputToSession } from '../../services/firestoreSync';
+import { CashPaymentRequest, CustomerDisplayPaymentInput } from '../../types';
 import { 
   LoyaltyCustomer, 
   LOYALTY_REWARDS, 
@@ -93,7 +95,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     authorizeCashStaffUser,
     verifyMasterPin,
     verifyPosUserSecretAsync,
-    isCashStaffAvailable
+    isCashStaffAvailable,
+    deviceId,
+    setActiveCustomerPayment
   } = useApp();
 
   const [paymentMethod, setPaymentMethod] = useState<'workpay' | 'cash' | 'giftcard'>('workpay');
@@ -245,6 +249,113 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     discountAmount = Math.min(rawSubtotal, appliedDiscount.val);
   }
   const finalTotal = Math.max(0, rawSubtotal - discountAmount);
+
+  const lastHandledCustomerInputIdRef = useRef<string>('');
+  const [filledByCustomerScreen, setFilledByCustomerScreen] = useState<boolean>(false);
+
+  // Sync live payment state to paired Kassa Klanten Scherm
+  useEffect(() => {
+    setActiveCustomerPayment({
+      active: true,
+      orderNo,
+      subtotal: rawSubtotal,
+      discount: discountAmount,
+      total: finalTotal,
+      orderType,
+      identifier: buildEffectiveIdentifier(),
+      paymentMethod,
+      werkpayMode,
+      wpUsername: wpUsername.trim() || undefined,
+      giftCardCode: giftCardCode.trim() || undefined,
+      isProcessing,
+      ts: Date.now()
+    });
+  }, [
+    setActiveCustomerPayment,
+    orderNo,
+    rawSubtotal,
+    discountAmount,
+    finalTotal,
+    orderType,
+    identifier,
+    deliveryName,
+    deliveryStreet,
+    deliveryHouseNumber,
+    deliveryCity,
+    paymentMethod,
+    werkpayMode,
+    wpUsername,
+    giftCardCode,
+    isProcessing
+  ]);
+
+  useEffect(() => {
+    return () => setActiveCustomerPayment(null);
+  }, [setActiveCustomerPayment]);
+
+  // Listen for touchscreen payment details filled in by the customer on the paired customer display
+  useEffect(() => {
+    const applyCustomerInput = (input: CustomerDisplayPaymentInput | null | undefined, fromCloud: boolean) => {
+      if (!input || !input.id || input.id === lastHandledCustomerInputIdRef.current) return;
+      lastHandledCustomerInputIdRef.current = input.id;
+      if (input.orderType) setOrderType(input.orderType);
+      if (typeof input.identifier === 'string') {
+        setIdentifier(input.identifier);
+        setIdentifierError(false);
+      }
+      if (input.paymentMethod) setPaymentMethod(input.paymentMethod);
+      if (input.werkpayMode) setWerkpayMode(input.werkpayMode);
+      if (typeof input.wpUsername === 'string') setWpUsername(input.wpUsername);
+      if (typeof input.wpPassword === 'string' && input.wpPassword.length > 0) setWpPassword(input.wpPassword);
+      if (typeof input.wpCardUid === 'string') setWpCardUid(input.wpCardUid);
+      if (typeof input.wpPin === 'string' && input.wpPin.length > 0) setWpPin(input.wpPin);
+      if (typeof input.giftCardCode === 'string') setGiftCardCode(input.giftCardCode);
+      setFilledByCustomerScreen(true);
+      showToast('Gegevens ontvangen van klantenscherm!', 'info');
+      if (fromCloud && deviceId) {
+        // Immediately wipe transient payment input (incl. any password/PIN) from Firestore
+        sendCustomerPaymentInputToSession(deviceId, null).catch(() => {});
+      }
+    };
+
+    let ch: BroadcastChannel | null = null;
+    try {
+      if ('BroadcastChannel' in window) {
+        ch = new BroadcastChannel('wd_customer_display_sync');
+        ch.onmessage = (ev) => {
+          const data = ev.data;
+          if (data?.type === 'CUSTOMER_PAYMENT_INPUT' && data?.input) {
+            if (!data.targetTerminalId || data.targetTerminalId === deviceId) {
+              applyCustomerInput(data.input as CustomerDisplayPaymentInput, false);
+            }
+          }
+        };
+      }
+    } catch {}
+
+    let active = true;
+    let unsub: (() => void) | null = null;
+    if (deviceId) {
+      unsub = fsSubscribeDoc<Record<string, any>>(
+        'pos_sessions',
+        sessionDocId(deviceId),
+        (docData) => {
+          if (!active || !docData) return;
+          const incomingInput = docData?.live_summary?.customer_payment_input as CustomerDisplayPaymentInput | undefined;
+          if (incomingInput) applyCustomerInput(incomingInput, true);
+        },
+        () => {}
+      );
+    }
+
+    return () => {
+      active = false;
+      if (ch) ch.close();
+      if (unsub) {
+        try { unsub(); } catch {}
+      }
+    };
+  }, [deviceId]);
 
   // Split calculations
   useEffect(() => {
@@ -814,8 +925,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/80 shrink-0">
           <div>
-            <h2 className="text-lg sm:text-xl font-black text-white flex items-center gap-2.5">
+            <h2 className="text-lg sm:text-xl font-black text-white flex items-center gap-2.5 flex-wrap">
               <span>Bestelling Afrekenen</span>
+              {filledByCustomerScreen && (
+                <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-[10px] text-cyan-300 border border-cyan-500/40 font-black">
+                  Klantenscherm ingevuld
+                </span>
+              )}
               {managerOverride && (
                 <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-[10px] text-emerald-400 border border-emerald-500/30 font-black">
                   <ShieldCheck className="w-3 h-3" />

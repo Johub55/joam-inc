@@ -18,12 +18,22 @@ import {
   Tag,
   Clock,
   Star,
-  Sparkles
+  Sparkles,
+  CreditCard,
+  Banknote,
+  Gift,
+  Send
 } from 'lucide-react';
 import { showToast } from '../../services/appToast';
 import { fsSubscribeDoc } from '../../services/firebase';
-import { sessionDocId } from '../../services/firestoreSync';
-import type { CartItem, CustomerDisplayProductPreview, PosSession } from '../../types';
+import { sessionDocId, sendCustomerPaymentInputToSession } from '../../services/firestoreSync';
+import type {
+  CartItem,
+  CustomerDisplayProductPreview,
+  CustomerDisplayPaymentState,
+  CustomerDisplayPaymentInput,
+  PosSession
+} from '../../types';
 
 interface DisplayDiscount {
   type: string;
@@ -41,6 +51,7 @@ interface DisplaySnapshot {
   orderNo: number;
   appliedDiscount?: DisplayDiscount;
   activePreview?: CustomerDisplayProductPreview | null;
+  activePayment?: CustomerDisplayPaymentState | null;
   lastPaidOrder?: { no: number; total: number; ts: number };
   ts: number;
 }
@@ -53,6 +64,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     deviceId,
     myPairingCode,
     activeCustomerPreview,
+    activeCustomerPayment,
     activeSessions,
     setPosScreen,
     customBranding,
@@ -100,6 +112,18 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     }
   });
   const [selectedRating, setSelectedRating] = useState<number>(0);
+
+  // Touchscreen customer self-input state during checkout
+  const [custOrderType, setCustOrderType] = useState<'dine_in' | 'takeaway' | 'delivery'>('dine_in');
+  const [custIdentifier, setCustIdentifier] = useState<string>('');
+  const [custMethod, setCustMethod] = useState<'workpay' | 'cash' | 'giftcard'>('workpay');
+  const [custWpMode, setCustWpMode] = useState<'login' | 'card'>('login');
+  const [custWpUser, setCustWpUser] = useState<string>('');
+  const [custWpPass, setCustWpPass] = useState<string>('');
+  const [custWpPin, setCustWpPin] = useState<string>('');
+  const [custGiftCode, setCustGiftCode] = useState<string>('');
+  const [custSentOk, setCustSentOk] = useState<boolean>(false);
+  const [custSending, setCustSending] = useState<boolean>(false);
 
   // Idle welcome promo carousel (reuses live TV Beheer deals + loyalty promo slide)
   const [newsDeals, setNewsDeals] = useState<TvDealItem[]>(() => {
@@ -416,6 +440,88 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     if (Date.now() - Number(candidate.ts || 0) > 120000) return null;
     return candidate;
   }, [isPairedToSelf, activeCustomerPreview, remoteSnapshot?.activePreview, now]);
+
+  const displayActivePayment: CustomerDisplayPaymentState | null = useMemo(() => {
+    const candidate = isPairedToSelf
+      ? activeCustomerPayment || remoteSnapshot?.activePayment || null
+      : remoteSnapshot?.activePayment || null;
+    if (!candidate || !candidate.active) return null;
+    if (Date.now() - Number(candidate.ts || 0) > 300000) return null;
+    return candidate;
+  }, [isPairedToSelf, activeCustomerPayment, remoteSnapshot?.activePayment, now]);
+
+  // Seed touchscreen payment inputs when a new checkout starts
+  useEffect(() => {
+    if (!displayActivePayment?.active) {
+      setCustSentOk(false);
+      setCustWpPass('');
+      setCustWpPin('');
+      return;
+    }
+    setCustOrderType(displayActivePayment.orderType || 'dine_in');
+    setCustMethod(displayActivePayment.paymentMethod || 'workpay');
+    if (displayActivePayment.identifier && !custIdentifier) {
+      setCustIdentifier(displayActivePayment.identifier);
+    }
+    if (displayActivePayment.wpUsername && !custWpUser) {
+      setCustWpUser(displayActivePayment.wpUsername);
+    }
+    if (displayActivePayment.giftCardCode && !custGiftCode) {
+      setCustGiftCode(displayActivePayment.giftCardCode);
+    }
+  }, [displayActivePayment?.active, displayActivePayment?.orderNo]);
+
+  const handleSendCustomerPaymentInput = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!displayActivePayment) return;
+    setCustSending(true);
+    const inputPayload: CustomerDisplayPaymentInput = {
+      id: `cpi_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      orderType: custOrderType,
+      identifier: custIdentifier.trim(),
+      paymentMethod: custMethod,
+      ...(custMethod === 'workpay'
+        ? {
+            werkpayMode: custWpMode,
+            ...(custWpMode === 'login'
+              ? {
+                  wpUsername: custWpUser.trim(),
+                  wpPassword: custWpPass
+                }
+              : {
+                  wpPin: custWpPin
+                })
+          }
+        : {}),
+      ...(custMethod === 'giftcard' ? { giftCardCode: custGiftCode.trim().toUpperCase() } : {}),
+      ts: Date.now()
+    };
+
+    try {
+      // 1. Instant 0ms local BroadcastChannel
+      if ('BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('wd_customer_display_sync');
+        ch.postMessage({
+          type: 'CUSTOMER_PAYMENT_INPUT',
+          targetTerminalId: resolvedTerminalId,
+          input: inputPayload
+        });
+        ch.close();
+      }
+      // 2. Cross-device Firestore relay (immediately wiped by PaymentModal upon read!)
+      if (resolvedTerminalId && !/^\d{4}$/.test(resolvedTerminalId)) {
+        await sendCustomerPaymentInputToSession(resolvedTerminalId, inputPayload);
+      }
+      setCustSentOk(true);
+      setCustWpPass('');
+      setCustWpPin('');
+      showToast('Gegevens doorgestuurd naar de kassa!', 'success');
+    } catch {
+      showToast('Kon gegevens niet doorsturen. Probeer opnieuw.', 'error');
+    } finally {
+      setCustSending(false);
+    }
+  };
 
   const subtotal = useMemo(
     () => displayCart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 1), 0),
@@ -861,6 +967,251 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
               </span>
             </div>
           </div>
+        ) : displayActivePayment?.active ? (
+          /* Dedicated Live Payment Screen (with Touchscreen Self-Input!) */
+          <div className="max-w-3xl mx-auto w-full bg-slate-900 border-2 border-emerald-500/40 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-800">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider font-black text-emerald-400">
+                  Afrekenen · Bon #{displayActivePayment.orderNo}
+                </div>
+                <h2 className="text-2xl sm:text-3xl font-black text-white mt-0.5">
+                  {displayActivePayment.isProcessing ? 'Betaling wordt verwerkt...' : 'Totaal te betalen'}
+                </h2>
+              </div>
+              <div className="text-right">
+                {displayActivePayment.discount > 0 && (
+                  <div className="text-xs font-bold text-emerald-400 mb-0.5">
+                    Korting: -{euro(displayActivePayment.discount)}
+                  </div>
+                )}
+                <div className="text-4xl sm:text-5xl font-black text-emerald-400 tabular-nums">
+                  {euro(displayActivePayment.total)}
+                </div>
+              </div>
+            </div>
+
+            {isTouchscreen ? (
+              <form onSubmit={handleSendCustomerPaymentInput} className="space-y-5">
+                {custSentOk && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs sm:text-sm font-bold flex items-center gap-2">
+                    <CheckCircle2 className="w-5 h-5 shrink-0" />
+                    <span>Doorgestuurd! Je kunt zo afrekenen bij de kassa of nog iets aanpassen.</span>
+                  </div>
+                )}
+
+                {/* Order type */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-slate-400">Waar wil je het?</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      { id: 'dine_in' as const, label: 'Hier opeten' },
+                      { id: 'takeaway' as const, label: 'Meenemen' },
+                      { id: 'delivery' as const, label: 'Bezorgen' }
+                    ].map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => { setCustOrderType(opt.id); setCustSentOk(false); }}
+                        className={`py-3 px-2 rounded-2xl border font-bold text-xs sm:text-sm transition ${
+                          custOrderType === opt.id
+                            ? 'bg-amber-400 text-slate-950 border-amber-300 font-black shadow'
+                            : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Identifier */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-400 block">
+                    {custOrderType === 'dine_in' ? 'Tafelnummer' : custOrderType === 'takeaway' ? 'Je naam' : 'Naam & bezorgadres'}
+                  </label>
+                  <input
+                    type="text"
+                    value={custIdentifier}
+                    onChange={(e) => { setCustIdentifier(e.target.value); setCustSentOk(false); }}
+                    placeholder={custOrderType === 'dine_in' ? 'bijv. Tafel 4' : custOrderType === 'takeaway' ? 'bijv. Joas' : 'bijv. Joas, Kerkstraat 12'}
+                    className="w-full px-4 py-3.5 rounded-2xl bg-slate-950 border border-slate-700 text-white font-bold text-sm sm:text-base focus:border-amber-400 outline-none"
+                  />
+                </div>
+
+                {/* Payment Method */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold text-slate-400">Hoe wil je betalen?</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { setCustMethod('workpay'); setCustSentOk(false); }}
+                      className={`py-3 px-2 rounded-2xl border font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition ${
+                        custMethod === 'workpay'
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 ring-1 ring-cyan-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <CreditCard className="w-5 h-5" />
+                      <span>WerkPay</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setCustMethod('giftcard'); setCustSentOk(false); }}
+                      className={`py-3 px-2 rounded-2xl border font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition ${
+                        custMethod === 'giftcard'
+                          ? 'bg-purple-500/20 border-purple-400 text-purple-200 ring-1 ring-purple-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <Gift className="w-5 h-5" />
+                      <span>Cadeaukaart</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setCustMethod('cash'); setCustSentOk(false); }}
+                      className={`py-3 px-2 rounded-2xl border font-bold text-xs sm:text-sm flex flex-col items-center gap-1 transition ${
+                        custMethod === 'cash'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 ring-1 ring-emerald-400/40'
+                          : 'bg-slate-950 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <Banknote className="w-5 h-5" />
+                      <span>Contant</span>
+                    </button>
+                  </div>
+                </div>
+
+                {custMethod === 'workpay' && (
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-cyan-500/30 space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCustWpMode('login')}
+                        className={`py-2 rounded-xl text-xs font-bold border ${custWpMode === 'login' ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-black' : 'bg-slate-900 text-slate-300 border-slate-800'}`}
+                      >
+                        Inloggen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustWpMode('card')}
+                        className={`py-2 rounded-xl text-xs font-bold border ${custWpMode === 'card' ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-black' : 'bg-slate-900 text-slate-300 border-slate-800'}`}
+                      >
+                        Pasje + PIN
+                      </button>
+                    </div>
+                    {custWpMode === 'login' ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          value={custWpUser}
+                          onChange={(e) => { setCustWpUser(e.target.value); setCustSentOk(false); }}
+                          placeholder="Gebruikersnaam"
+                          className="w-full px-3.5 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-bold focus:border-cyan-400 outline-none"
+                        />
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={custWpPass}
+                          onChange={(e) => { setCustWpPass(e.target.value); setCustSentOk(false); }}
+                          placeholder="Wachtwoord"
+                          className="w-full px-3.5 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-bold focus:border-cyan-400 outline-none"
+                        />
+                      </div>
+                    ) : (
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={8}
+                        value={custWpPin}
+                        onChange={(e) => { setCustWpPin(e.target.value.replace(/\D/g, '')); setCustSentOk(false); }}
+                        placeholder="Pincode (wordt direct gewist na ontvangen)"
+                        className="w-full px-3.5 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-mono tracking-widest text-center focus:border-cyan-400 outline-none"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {custMethod === 'giftcard' && (
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-purple-500/30">
+                    <input
+                      type="text"
+                      value={custGiftCode}
+                      onChange={(e) => { setCustGiftCode(e.target.value.toUpperCase()); setCustSentOk(false); }}
+                      placeholder="Cadeaukaart-code"
+                      className="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono text-sm tracking-wider uppercase text-center focus:border-purple-400 outline-none"
+                    />
+                  </div>
+                )}
+
+                {custMethod === 'cash' && (
+                  <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-center text-sm font-bold text-emerald-200">
+                    Je kunt {euro(displayActivePayment.total)} contant afrekenen bij de medewerker.
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={custSending}
+                  className="w-full py-4 rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-black text-base flex items-center justify-center gap-2 shadow-lg transition"
+                >
+                  <Send className="w-5 h-5" />
+                  <span>{custSending ? 'Doorsturen...' : 'Doorsturen naar kassa'}</span>
+                </button>
+              </form>
+            ) : (
+              /* Read-only customer payment overview (non-touchscreen) */
+              <div className="space-y-5">
+                <div className="grid grid-cols-3 gap-3 text-center">
+                  <div className={`p-4 rounded-2xl border ${displayActivePayment.paymentMethod === 'workpay' ? 'bg-cyan-500/15 border-cyan-400 text-cyan-200' : 'bg-slate-950 border-slate-800 text-slate-500'}`}>
+                    <CreditCard className="w-6 h-6 mx-auto mb-1" />
+                    <div className="text-xs font-black">WerkPay</div>
+                  </div>
+                  <div className={`p-4 rounded-2xl border ${displayActivePayment.paymentMethod === 'giftcard' ? 'bg-purple-500/15 border-purple-400 text-purple-200' : 'bg-slate-950 border-slate-800 text-slate-500'}`}>
+                    <Gift className="w-6 h-6 mx-auto mb-1" />
+                    <div className="text-xs font-black">Cadeaukaart</div>
+                  </div>
+                  <div className={`p-4 rounded-2xl border ${displayActivePayment.paymentMethod === 'cash' ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200' : 'bg-slate-950 border-slate-800 text-slate-500'}`}>
+                    <Banknote className="w-6 h-6 mx-auto mb-1" />
+                    <div className="text-xs font-black">Contant</div>
+                  </div>
+                </div>
+                <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 flex items-center justify-between text-sm">
+                  <span className="text-slate-400 font-bold">Bestelling</span>
+                  <span className="text-white font-black">
+                    {displayActivePayment.orderType === 'dine_in' ? 'Hier opeten' : displayActivePayment.orderType === 'takeaway' ? 'Meenemen' : 'Bezorgen'}
+                    {displayActivePayment.identifier ? ` · ${displayActivePayment.identifier}` : ''}
+                  </span>
+                </div>
+                {displayActivePayment.total > 0 && (() => {
+                  let payUrl = '';
+                  try {
+                    const u = new URL(window.location.href);
+                    u.search = '';
+                    u.searchParams.set('mode', 'werkpay');
+                    u.searchParams.set('pay_amount', displayActivePayment.total.toFixed(2));
+                    u.searchParams.set('pay_order', String(displayActivePayment.orderNo));
+                    u.searchParams.set('pay_kassa', resolvedTerminalId || deviceId);
+                    payUrl = u.toString();
+                  } catch {}
+                  return payUrl ? (
+                    <div className="flex flex-col sm:flex-row items-center justify-center gap-4 p-4 rounded-2xl bg-slate-950 border border-cyan-500/40">
+                      <div className="p-2.5 bg-white rounded-xl">
+                        <QrCodeGraphic data={payUrl} size={112} align="center" />
+                      </div>
+                      <div className="text-center sm:text-left space-y-1 max-w-xs">
+                        <div className="text-sm font-black text-cyan-300">Betaal met WerkPay QR</div>
+                        <p className="text-xs text-slate-400">
+                          Scan met je telefoon om {euro(displayActivePayment.total)} direct te betalen.
+                        </p>
+                      </div>
+                    </div>
+                  ) : null;
+                })()}
+              </div>
+            )}
+          </div>
         ) : displayCart.length === 0 && !displayActivePreview ? (
           /* Idle Welcome Screen with Live Clock + Auto-Rotating Deals & Loyalty Carousel */
           <div className="max-w-4xl mx-auto w-full space-y-6">
@@ -977,33 +1328,93 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
 
             <div className="space-y-3 max-h-[54vh] overflow-y-auto custom-scroll pr-1">
               {displayActivePreview && (
-                <div className="p-4 sm:p-5 rounded-2xl bg-cyan-500/10 border-2 border-cyan-400/60 space-y-2.5 transition-all">
-                  <div className="flex items-start justify-between gap-4">
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border-2 border-amber-400/50 space-y-3 shadow-xl">
+                  <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-800">
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider font-black text-cyan-300 mb-0.5">
-                        Wordt nu toegevoegd
+                      <div className="text-[10px] uppercase tracking-wider font-black text-amber-400 mb-0.5">
+                        Wordt nu ingesteld
                       </div>
                       <div className="font-black text-white text-base sm:text-xl flex items-center gap-2">
                         <span>{displayActivePreview.emoji}</span>
                         <span>{displayActivePreview.qty}× {displayActivePreview.name}</span>
                       </div>
                     </div>
-                    <div className="font-black text-lg sm:text-xl text-cyan-300 tabular-nums shrink-0">
+                    <div className="font-black text-lg sm:text-xl text-amber-400 tabular-nums shrink-0">
                       {euro(Number(displayActivePreview.unitPrice || 0) * Number(displayActivePreview.qty || 1))}
                     </div>
                   </div>
-                  {Array.isArray(displayActivePreview.options) && displayActivePreview.options.length > 0 && (
+
+                  {Array.isArray(displayActivePreview.groups) && displayActivePreview.groups.length > 0 ? (
+                    <div className="space-y-2">
+                      {displayActivePreview.groups.map((grp) => (
+                        grp.inline ? (
+                          <div
+                            key={grp.id}
+                            className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 flex-wrap"
+                          >
+                            <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5 shrink-0">
+                              {grp.emoji && <span>{grp.emoji}</span>}
+                              <span>{grp.title}</span>
+                            </span>
+                            <div className="flex flex-wrap gap-1 p-0.5 rounded-lg bg-slate-900 border border-slate-800">
+                              {grp.choices.map((c, idx) => (
+                                <span
+                                  key={`${grp.id}-${idx}`}
+                                  className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                                    c.selected
+                                      ? 'bg-amber-400 text-slate-950 font-black shadow-sm'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {c.label}{c.priceText ? ` ${c.priceText}` : ''}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            key={grp.id}
+                            className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5"
+                          >
+                            <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                              {grp.emoji && <span>{grp.emoji}</span>}
+                              <span>{grp.title}</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {grp.choices.map((c, idx) => (
+                                <span
+                                  key={`${grp.id}-${idx}`}
+                                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition ${
+                                    c.selected
+                                      ? 'border-amber-400 bg-amber-400/20 text-amber-300 font-black'
+                                      : 'border-slate-800 bg-slate-900 text-slate-400'
+                                  }`}
+                                >
+                                  <span>{c.label}</span>
+                                  {c.priceText && (
+                                    <span className={`ml-1.5 text-[10px] ${c.selected ? 'text-amber-300' : 'text-slate-500'}`}>
+                                      {c.priceText}
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      ))}
+                    </div>
+                  ) : Array.isArray(displayActivePreview.options) && displayActivePreview.options.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {displayActivePreview.options.map((opt, idx) => (
                         <span
                           key={`${opt}-${idx}`}
-                          className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-cyan-500/40 text-xs sm:text-sm font-bold text-cyan-100"
+                          className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-amber-400/40 text-xs sm:text-sm font-bold text-amber-200"
                         >
                           {opt}
                         </span>
                       ))}
                     </div>
-                  )}
+                  ) : null}
                 </div>
               )}
 

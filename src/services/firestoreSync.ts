@@ -794,6 +794,21 @@ export async function updateCustomerDisplayInSession(params: {
   await fsSetDoc('pos_sessions', safeId, payload, { merge: true });
 }
 
+export async function sendCustomerPaymentInputToSession(
+  kassaDeviceId: string,
+  input: Record<string, any> | null
+): Promise<void> {
+  const safeId = sessionDocId(kassaDeviceId);
+  const payload: Record<string, any> = {
+    device_id: clampStr(kassaDeviceId, 128),
+    last_seen: new Date().toISOString(),
+    live_summary: {
+      customer_payment_input: input ? sanitizeForFirestore(input) : null
+    }
+  };
+  await fsSetDoc('pos_sessions', safeId, payload, { merge: true });
+}
+
 // ===============================================================
 // WerkPay Account Requests
 // ===============================================================

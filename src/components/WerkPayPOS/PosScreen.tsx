@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro } from '../../services/store';
-import { Product, CartItem } from '../../types';
+import { Product, CartItem, CustomerDisplayOptionGroup } from '../../types';
 import { LoyaltyQuickPopup } from './LoyaltyQuickPopup';
 import { GiftCardModal } from './GiftCardModal';
 import { useBarcodeScanner } from '../../hooks/useBarcodeScanner';
@@ -957,6 +957,265 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
     kioskSpecialNote
   ]);
 
+  const liveKioskOptionGroups = useMemo<CustomerDisplayOptionGroup[]>(() => {
+    if (!selectedProduct) return [];
+    const groups: CustomerDisplayOptionGroup[] = [];
+    const cat = selectedProduct.cat;
+
+    if (cat === 'Burgers & Wraps') {
+      groups.push({
+        id: 'menu_size',
+        title: '1. Formaat & Menu',
+        choices: [
+          { label: 'Alleen Los', priceText: 'Geen friet & drank', selected: kioskMenuSize === 'single' },
+          { label: '🍟 Medium Menu', priceText: '+€ 4,70', selected: kioskMenuSize === 'medium' },
+          { label: '🍟 Groot Menu', priceText: '+€ 5,40', selected: kioskMenuSize === 'groot' }
+        ]
+      });
+      if (kioskMenuSize !== 'single') {
+        groups.push({
+          id: 'menu_side_drink',
+          title: 'Bijgerecht & Drankje',
+          inline: false,
+          choices: [
+            { label: `${kioskSide.name}`, selected: true },
+            { label: `${kioskDrink.name}${kioskDrinkLemon ? ' (citroen)' : kioskDrinkIce === 'zonder' ? ' (zonder ijs)' : kioskDrinkIce === 'extra' ? ' (extra ijs)' : ''}`, selected: true },
+            { label: `Saus: ${kioskMenuSauce.name}`, selected: true },
+            ...(kioskMenuSecondSauce ? [{ label: `Extra saus: ${kioskMenuSecondSauce.name}`, priceText: '+€0,80', selected: true }] : [])
+          ]
+        });
+      }
+      groups.push({
+        id: 'burger_bun',
+        title: 'Keuze Broodje',
+        emoji: '🍞',
+        choices: [
+          { label: 'Sesambroodje', selected: kioskBurgerBun === 'sesam' },
+          { label: 'Brioche Bun', priceText: '+€ 0,60', selected: kioskBurgerBun === 'brioche' },
+          { label: 'Glutenvrij Bun', priceText: '+€ 0,80', selected: kioskBurgerBun === 'glutenvrij' }
+        ]
+      });
+      groups.push({
+        id: 'burger_sauce',
+        title: 'Saus op de burger',
+        emoji: '🥫',
+        choices: [
+          { label: 'Normaal', selected: kioskBurgerSauce === 'normaal' },
+          { label: 'Zonder', selected: kioskBurgerSauce === 'zonder' },
+          { label: 'Extra', priceText: '+0,30', selected: kioskBurgerSauce === 'extra' },
+          { label: 'Dubbel', priceText: '+0,50', selected: kioskBurgerSauce === 'dubbel' },
+          { label: 'Apart', priceText: '+0,40', selected: kioskBurgerSauce === 'apart' }
+        ]
+      });
+      groups.push({
+        id: 'onion',
+        title: 'Uien',
+        emoji: '🧅',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: kioskCustoms.onion === 'normaal' },
+          { label: 'Zonder', selected: kioskCustoms.onion === 'zonder' },
+          { label: 'Extra (+0,30)', selected: kioskCustoms.onion === 'extra' },
+          { label: 'Gebakken (+0,40)', selected: kioskCustoms.onion === 'gebakken' }
+        ]
+      });
+      groups.push({
+        id: 'pickle',
+        title: 'Augurk',
+        emoji: '🥒',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: kioskCustoms.pickle === 'normaal' },
+          { label: 'Zonder', selected: kioskCustoms.pickle === 'zonder' },
+          { label: 'Extra (+0,30)', selected: kioskCustoms.pickle === 'extra' }
+        ]
+      });
+      groups.push({
+        id: 'cheese',
+        title: 'Cheddar Kaas',
+        emoji: '🧀',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: kioskCustoms.cheese === 'normaal' },
+          { label: 'Zonder', selected: kioskCustoms.cheese === 'zonder' },
+          { label: 'Extra (+0,60)', selected: kioskCustoms.cheese === 'extra' },
+          { label: 'Dubbel (+1,10)', selected: kioskCustoms.cheese === 'dubbel' }
+        ]
+      });
+      groups.push({
+        id: 'lettuce',
+        title: 'IJsbergsla',
+        emoji: '🥬',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: kioskCustoms.lettuce === 'normaal' },
+          { label: 'Zonder', selected: kioskCustoms.lettuce === 'zonder' },
+          { label: 'Extra (+0,20)', selected: kioskCustoms.lettuce === 'extra' }
+        ]
+      });
+      groups.push({
+        id: 'tomato',
+        title: 'Tomaat',
+        emoji: '🍅',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: kioskCustoms.tomato === 'normaal' },
+          { label: 'Zonder', selected: kioskCustoms.tomato === 'zonder' },
+          { label: 'Extra (+0,30)', selected: kioskCustoms.tomato === 'extra' }
+        ]
+      });
+      groups.push({
+        id: 'bacon',
+        title: 'Bacon',
+        emoji: '🥓',
+        inline: true,
+        choices: [
+          { label: 'Geen', selected: kioskCustoms.bacon === 'geen' },
+          { label: 'Bacon (+0,80)', selected: kioskCustoms.bacon === 'toevoegen' },
+          { label: 'Dubbel (+1,50)', selected: kioskCustoms.bacon === 'dubbel' }
+        ]
+      });
+      groups.push({
+        id: 'jalapenos',
+        title: 'Jalapeños',
+        emoji: '🌶️',
+        inline: true,
+        choices: [
+          { label: 'Geen', selected: kioskCustoms.jalapenos === 'geen' },
+          { label: 'Met (+0,30)', selected: kioskCustoms.jalapenos === 'toevoegen' }
+        ]
+      });
+      groups.push({
+        id: 'extra_patty',
+        title: 'Extra Patty',
+        emoji: '🥩',
+        inline: true,
+        choices: [
+          { label: 'Geen', selected: kioskCustoms.extraPatty === 'geen' },
+          { label: 'Rund (+1,80)', selected: kioskCustoms.extraPatty === 'rundvlees' },
+          { label: 'Kip (+1,80)', selected: kioskCustoms.extraPatty === 'kip' }
+        ]
+      });
+    } else if (cat === 'Chicken & Snacks') {
+      groups.push({
+        id: 'snack_menu_size',
+        title: '1. Formaat & Menu',
+        choices: [
+          { label: 'Alleen Los', selected: kioskMenuSize === 'single' },
+          { label: '🍟 Medium Menu', priceText: '+€ 4,70', selected: kioskMenuSize === 'medium' },
+          { label: '🍟 Groot Menu', priceText: '+€ 5,40', selected: kioskMenuSize === 'groot' }
+        ]
+      });
+      groups.push({
+        id: 'snack_prep',
+        title: 'Bereiding',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: kioskSnackPreparation === 'normaal' },
+          { label: 'Extra krokant', selected: kioskSnackPreparation === 'krokant' }
+        ]
+      });
+    } else if (cat === 'Friet & Sides') {
+      const lowerName = selectedProduct.name.toLowerCase();
+      if (lowerName.includes('friet') && !lowerName.includes('klein') && !lowerName.includes('medium') && !lowerName.includes('groot')) {
+        groups.push({
+          id: 'side_size',
+          title: 'Formaat',
+          inline: true,
+          choices: [
+            { label: 'Klein', selected: directSideSize === 'klein' },
+            { label: 'Medium (+0,70)', selected: directSideSize === 'medium' },
+            { label: 'Groot (+1,20)', selected: directSideSize === 'groot' }
+          ]
+        });
+      }
+      groups.push({
+        id: 'side_salt',
+        title: 'Zout',
+        inline: true,
+        choices: [
+          { label: 'Normaal', selected: directSideSalt === 'normaal' },
+          { label: 'Zoutloos', selected: directSideSalt === 'zoutloos' },
+          { label: 'Extra zout', selected: directSideSalt === 'extra' }
+        ]
+      });
+    } else if (cat === 'Desserts & IJs') {
+      groups.push({
+        id: 'dessert_sauce',
+        title: 'Saus',
+        choices: [
+          { label: 'Geen', selected: kioskDessertSauce === 'geen' },
+          { label: 'Choco (+0,60)', selected: kioskDessertSauce === 'warme_choco' },
+          { label: 'Karamel (+0,60)', selected: kioskDessertSauce === 'warme_karamel' },
+          { label: 'Aardbei (+0,60)', selected: kioskDessertSauce === 'aardbei' }
+        ]
+      });
+      groups.push({
+        id: 'dessert_extra',
+        title: 'Topping',
+        choices: [
+          { label: 'Geen', selected: kioskDessertExtra === 'geen' },
+          { label: 'Oreo (+0,50)', selected: kioskDessertExtra === 'oreo' },
+          { label: "M&M's (+0,50)", selected: kioskDessertExtra === 'mm' },
+          { label: 'Stroopwafel (+0,50)', selected: kioskDessertExtra === 'stroopwafel' },
+          { label: 'Slagroom (+0,50)', selected: kioskDessertExtra === 'slagroom' }
+        ]
+      });
+    } else if (cat === 'WerkMeal Kids') {
+      groups.push({
+        id: 'kids_summary',
+        title: 'WerkMeal Keuzes',
+        choices: [
+          { label: `Speeltje: ${kioskToy}`, selected: true },
+          { label: `Bijgerecht: ${kioskKidsSide}`, selected: true },
+          { label: `Drankje: ${kioskKidsDrink}`, selected: true },
+          { label: `Saus: ${kioskKidsSauce}`, selected: true }
+        ]
+      });
+    }
+
+    if (selectedProduct.options && selectedProduct.options.length > 0) {
+      selectedProduct.options.forEach(opt => {
+        const chosenNames = kioskSelectedOptions[opt.id] || [];
+        groups.push({
+          id: opt.id,
+          title: opt.name,
+          multiple: opt.multipleSelection,
+          inline: opt.choices.length <= 4 && !opt.multipleSelection,
+          choices: opt.choices.map(c => ({
+            label: c.name,
+            priceText: c.priceAdjustment > 0 ? `+${euro(c.priceAdjustment)}` : c.priceAdjustment < 0 ? euro(c.priceAdjustment) : undefined,
+            selected: chosenNames.includes(c.name)
+          }))
+        });
+      });
+    }
+
+    return groups;
+  }, [
+    selectedProduct,
+    kioskMenuSize,
+    kioskSide,
+    kioskDrink,
+    kioskDrinkLemon,
+    kioskDrinkIce,
+    kioskMenuSauce,
+    kioskMenuSecondSauce,
+    kioskBurgerBun,
+    kioskBurgerSauce,
+    kioskCustoms,
+    kioskSnackPreparation,
+    directSideSize,
+    directSideSalt,
+    kioskDessertSauce,
+    kioskDessertExtra,
+    kioskToy,
+    kioskKidsSide,
+    kioskKidsDrink,
+    kioskKidsSauce,
+    kioskSelectedOptions
+  ]);
+
   useEffect(() => {
     if (!selectedProduct) {
       setActiveCustomerPreview(null);
@@ -969,9 +1228,10 @@ export const PosScreen: React.FC<PosScreenProps> = ({ onOpenPaymentModal }) => {
       qty: kioskQty,
       unitPrice: singleKioskPrice,
       options: liveKioskPreviewOptions,
+      groups: liveKioskOptionGroups,
       ts: Date.now()
     });
-  }, [selectedProduct, kioskMenuSize, kioskQty, singleKioskPrice, liveKioskPreviewOptions, setActiveCustomerPreview]);
+  }, [selectedProduct, kioskMenuSize, kioskQty, singleKioskPrice, liveKioskPreviewOptions, liveKioskOptionGroups, setActiveCustomerPreview]);
 
   useEffect(() => {
     return () => setActiveCustomerPreview(null);

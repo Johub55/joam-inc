@@ -34,7 +34,8 @@ import type {
   PortoChannel,
   PortoEmergencyAlert,
   WerkPayAccountRequest,
-  CustomerDisplayProductPreview
+  CustomerDisplayProductPreview,
+  CustomerDisplayPaymentState
 } from '../types';
 import { showToast } from '../services/appToast';
 import {
@@ -507,6 +508,8 @@ interface AppContextType {
   myPairingCode: string;
   activeCustomerPreview: CustomerDisplayProductPreview | null;
   setActiveCustomerPreview: (preview: CustomerDisplayProductPreview | null) => void;
+  activeCustomerPayment: CustomerDisplayPaymentState | null;
+  setActiveCustomerPayment: (payment: CustomerDisplayPaymentState | null) => void;
   currentSessionSpecialScreen: RemoteSpecialScreen | null;
   currentSessionRemoteLock: RemoteDeviceLock | null;
   sendRemoteSessionCommand: (targetDeviceId: string, cmd: Omit<RemoteSessionCommand, 'command_id' | 'issued_at' | 'issued_by'>) => Promise<{ success: boolean; message: string }>;
@@ -2611,11 +2614,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
 
   const [activeCustomerPreview, setActiveCustomerPreview] = useState<CustomerDisplayProductPreview | null>(null);
+  const [activeCustomerPayment, setActiveCustomerPayment] = useState<CustomerDisplayPaymentState | null>(null);
   const lastCustomerDisplaySnapshotRef = useRef<Record<string, any> | null>(null);
   const lastCustomerDisplayCloudSigRef = useRef<string>('');
   const customerDisplayCloudTimerRef = useRef<number | null>(null);
 
-  // Broadcast live cart & active product options for paired Kassa Klanten Scherm (local 0ms + cross-device Firestore)
+  // Broadcast live cart, option groups & payment state for paired Kassa Klanten Scherm (local 0ms + cross-device Firestore)
   const publishCustomerDisplaySnapshot = useCallback((lastPaidOrder?: { no: number; total: number; ts: number } | null) => {
     if (typeof window === 'undefined') return;
     if (posScreen === 'kassa_klanten_scherm') return;
@@ -2624,6 +2628,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const activePreview =
       activeCustomerPreview && Date.now() - activeCustomerPreview.ts < 120000
         ? activeCustomerPreview
+        : null;
+    const activePayment =
+      activeCustomerPayment && activeCustomerPayment.active && Date.now() - activeCustomerPayment.ts < 300000
+        ? activeCustomerPayment
         : null;
     const snapshot = {
       terminalId: activeTermId,
@@ -2634,6 +2642,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       orderNo,
       appliedDiscount,
       activePreview,
+      activePayment,
       ...(lastPaidOrder ? { lastPaidOrder } : {}),
       ts: Date.now()
     };
@@ -2670,7 +2679,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             name: activePreview.name,
             qty: activePreview.qty,
             unitPrice: activePreview.unitPrice,
-            options: activePreview.options
+            options: activePreview.options,
+            groups: activePreview.groups
+          }
+        : null,
+      activePayment: activePayment
+        ? {
+            active: activePayment.active,
+            orderNo: activePayment.orderNo,
+            subtotal: activePayment.subtotal,
+            discount: activePayment.discount,
+            total: activePayment.total,
+            orderType: activePayment.orderType,
+            identifier: activePayment.identifier,
+            paymentMethod: activePayment.paymentMethod,
+            werkpayMode: activePayment.werkpayMode,
+            wpUsername: activePayment.wpUsername,
+            giftCardCode: activePayment.giftCardCode,
+            isProcessing: activePayment.isProcessing
           }
         : null,
       lastPaidOrder: lastPaidOrder || null
@@ -2696,9 +2722,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (lastPaidOrder) {
       pushToCloud();
     } else {
-      customerDisplayCloudTimerRef.current = window.setTimeout(pushToCloud, 320);
+      customerDisplayCloudTimerRef.current = window.setTimeout(pushToCloud, 280);
     }
-  }, [cart, orderNo, appliedDiscount, activeCustomerPreview, deviceId, myPairingCode, posScreen, appMode, firestoreQuotaBlocked]);
+  }, [cart, orderNo, appliedDiscount, activeCustomerPreview, activeCustomerPayment, deviceId, myPairingCode, posScreen, appMode, firestoreQuotaBlocked]);
 
   useEffect(() => {
     publishCustomerDisplaySnapshot();
@@ -9398,6 +9424,8 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         myPairingCode,
         activeCustomerPreview,
         setActiveCustomerPreview,
+        activeCustomerPayment,
+        setActiveCustomerPayment,
         currentSessionSpecialScreen,
         currentSessionRemoteLock,
         sendRemoteSessionCommand,

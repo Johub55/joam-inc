@@ -528,6 +528,21 @@ export interface PosSession {
   live_summary?: Record<string, any> | null;
 }
 
+export interface CustomerDisplayOptionChoice {
+  label: string;
+  priceText?: string;
+  selected: boolean;
+}
+
+export interface CustomerDisplayOptionGroup {
+  id: string;
+  title: string;
+  emoji?: string;
+  multiple?: boolean;
+  inline?: boolean;
+  choices: CustomerDisplayOptionChoice[];
+}
+
 export interface CustomerDisplayProductPreview {
   productId: number;
   name: string;
@@ -535,6 +550,37 @@ export interface CustomerDisplayProductPreview {
   qty: number;
   unitPrice: number;
   options: string[];
+  groups?: CustomerDisplayOptionGroup[];
+  ts: number;
+}
+
+export interface CustomerDisplayPaymentState {
+  active: boolean;
+  orderNo: number;
+  subtotal: number;
+  discount: number;
+  total: number;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  identifier: string;
+  paymentMethod: 'workpay' | 'cash' | 'giftcard';
+  werkpayMode?: 'quick' | 'card' | 'login' | 'terminal';
+  wpUsername?: string;
+  giftCardCode?: string;
+  isProcessing?: boolean;
+  ts: number;
+}
+
+export interface CustomerDisplayPaymentInput {
+  id: string;
+  orderType?: 'dine_in' | 'takeaway' | 'delivery';
+  identifier?: string;
+  paymentMethod?: 'workpay' | 'cash' | 'giftcard';
+  werkpayMode?: 'quick' | 'card' | 'login' | 'terminal';
+  wpUsername?: string;
+  wpPassword?: string;
+  wpCardUid?: string;
+  wpPin?: string;
+  giftCardCode?: string;
   ts: number;
 }
 
