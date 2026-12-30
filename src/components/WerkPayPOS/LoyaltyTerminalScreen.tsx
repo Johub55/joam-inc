@@ -257,7 +257,7 @@ export const LoyaltyTerminalScreen: React.FC = () => {
       if (remoteCust) {
         const localList = getLoyaltyCustomers();
         const updatedList = [remoteCust, ...localList.filter(c => c.id !== remoteCust.id)];
-        saveLoyaltyCustomers(updatedList);
+        saveLoyaltyCustomers(updatedList, undefined, true);
         setActiveCustomer(remoteCust);
         AudioFX.success();
         setSearchError('');

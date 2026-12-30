@@ -1275,7 +1275,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
             }
           },
           () => {},
-          [orderBy('ts', 'desc'), limit(25)]
+          [orderBy('ts', 'desc'), limit(10)]
         )
       : () => {};
 
@@ -1316,7 +1316,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         text: isTransmitting ? 'tx' : 'idle'
       });
 
-      const cutoff = Date.now() - 55000;
+      const cutoff = Date.now() - 75000;
       setPeers(prev => {
         let changed = false;
         const next: Record<string, PortoPeer> = {};
@@ -1330,7 +1330,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         }
         return changed ? next : prev;
       });
-    }, 20000);
+    }, 30000);
 
     return () => clearInterval(hb);
   }, [isStaff, connected, channel, isTransmitting, sendPortoSignal, closePeerConnection]);

@@ -82,7 +82,8 @@ import {
   findLoyaltyCustomerByNfcUid,
   findLoyaltyCustomerByNfcUidAsync,
   parseLoyaltyRow,
-  applyCloudLoyaltyRewards
+  applyCloudLoyaltyRewards,
+  markLoyaltyCustomersSynced
 } from '../services/loyalty';
 import { verifyTotpCode } from '../services/totp';
 import {
@@ -2730,7 +2731,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (lastPaidOrder) {
       pushToCloud();
     } else {
-      customerDisplayCloudTimerRef.current = window.setTimeout(pushToCloud, 280);
+      customerDisplayCloudTimerRef.current = window.setTimeout(pushToCloud, 650);
     }
   }, [cart, orderNo, appliedDiscount, activeCustomerPreview, activeCustomerPayment, deviceId, myPairingCode, posScreen, appMode, firestoreQuotaBlocked]);
 
@@ -3924,7 +3925,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           liveSummary
         });
         const now = Date.now();
-        if (!force && sig === lastHeartbeatSigRef.current && now - lastHeartbeatAtRef.current < 85000) {
+        if (!force && sig === lastHeartbeatSigRef.current && now - lastHeartbeatAtRef.current < 170000) {
           return;
         }
         lastHeartbeatSigRef.current = sig;
@@ -3950,15 +3951,15 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     const debouncedTimer = window.setTimeout(() => {
       void sendHeartbeat(false);
-    }, 4000);
+    }, 6000);
     const interval = setInterval(() => {
       void sendHeartbeat(true);
-    }, 90000);
+    }, 180000);
     return () => {
       window.clearTimeout(debouncedTimer);
       clearInterval(interval);
     };
-  }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, werkpayScreen, activeBrand, cart.length, myPairingCode, firestoreQuotaBlocked]);
+  }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, werkpayScreen, activeBrand, myPairingCode, firestoreQuotaBlocked]);
 
   // Role/screen-scoped listener flags so ordinary menu visitors keep only 2 public listeners open instead of 15.
   const listenerPosUsername = String(currentPosUser?.username || '').trim().toLowerCase();
@@ -3985,7 +3986,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
   const subOrders = listenerHasStaff || listenerHasBankUser || listenerIsCustomerBoard;
   const subBankAccounts = listenerHasStaff || listenerHasBankUser || listenerIsWerkPay;
-  const subBankTxs = listenerHasStaff || listenerHasBankUser;
+  const subBankTxs = listenerHasBankUser || listenerIsWerkPay || (listenerHasStaff && posScreen === 'manager');
   const subInventory = listenerHasStaff || listenerIsCustomerOrdering;
   const subCouponsAndGifts = listenerHasStaff || listenerIsCustomerOrdering;
   const subCashRequests = listenerHasStaff || (listenerIsPos && posScreen === 'kassa_klanten_scherm');
@@ -4038,7 +4039,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           setFirestoreQuotaError(true);
           if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
         }
-      }, [limit(200)])
+      }, [limit(120)])
     );
 
     // POS Settings Realtime
@@ -4091,7 +4092,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       const parsed: Order[] = rawOrders
         .map(formatDbOrder)
         .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-        .slice(0, 80);
+        .slice(0, 40);
 
       const prevOrders = ordersRef.current;
       const newlyDoneOrders: Order[] = [];
@@ -4133,7 +4134,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setFirestoreQuotaError(true);
         if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
       }
-    }, [orderBy('timestamp', 'desc'), limit(80)]);
+    }, [orderBy('timestamp', 'desc'), limit(40)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subOrders]);
 
@@ -4175,7 +4176,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         }
       }
       setLastSyncTime(new Date());
-    }, (err) => console.warn('Bank accounts listener error:', err), [limit(150)]);
+    }, (err) => console.warn('Bank accounts listener error:', err), [limit(60)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subBankAccounts]);
 
@@ -4199,9 +4200,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           timestamp: Number(t.timestamp || 0)
         }))
         .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-        .slice(0, 100);
+        .slice(0, 40);
       setBankTransactions(parsedTxs);
-    }, (err) => console.warn('Bank transactions listener error:', err), [orderBy('timestamp', 'desc'), limit(100)]);
+    }, (err) => console.warn('Bank transactions listener error:', err), [orderBy('timestamp', 'desc'), limit(40)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subBankTxs]);
 
@@ -4232,7 +4233,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         localStorage.setItem('wd_inventory', invSnap);
       }
       setLastSyncTime(new Date());
-    }, (err) => console.warn('Inventory listener error:', err), [limit(150)]);
+    }, (err) => console.warn('Inventory listener error:', err), [limit(80)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subInventory]);
 
@@ -4270,7 +4271,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setCoupons(parsed);
         localStorage.setItem('wd_coupons', snap);
       }
-    }, (err) => console.warn('Coupons listener error:', err), [limit(100)]);
+    }, (err) => console.warn('Coupons listener error:', err), [limit(40)]);
 
     const unsubGift = fsSubscribeCollection('gift_cards', (rawGc) => {
       if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
@@ -4305,7 +4306,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setGiftCards(parsed);
         localStorage.setItem('wd_gift_cards', snap);
       }
-    }, (err) => console.warn('Gift cards listener error:', err), [limit(100)]);
+    }, (err) => console.warn('Gift cards listener error:', err), [limit(40)]);
 
     return () => {
       isMounted = false;
@@ -4323,7 +4324,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       const parsed = rawReqs
         .map(formatDbCashRequest)
         .sort((a, b) => Number(b.requestedAt || 0) - Number(a.requestedAt || 0))
-        .slice(0, 50);
+        .slice(0, 20);
       const snap = JSON.stringify(parsed);
       if (snap !== cloudSnapshotsRef.current.cashReqs) {
         const prevPendingIds = new Set(
@@ -4344,7 +4345,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           try { AudioFX.bell(); } catch {}
         }
       }
-    }, (err) => console.warn('Cash requests listener error:', err), [orderBy('requestedAt', 'desc'), limit(40)]);
+    }, (err) => console.warn('Cash requests listener error:', err), [orderBy('requestedAt', 'desc'), limit(20)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subCashRequests]);
 
@@ -4373,7 +4374,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setPosUsers(parsedUsers);
         localStorage.setItem('wd_pos_users', usersSnap);
       }
-    }, (err) => console.warn('POS users listener error:', err), [limit(100)]);
+    }, (err) => console.warn('POS users listener error:', err), [limit(40)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subPosUsers]);
 
@@ -4457,6 +4458,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     const unsub = fsSubscribeCollection('loyalty_customers', (rawLoyalty) => {
       if (!isMounted || !rawLoyalty || rawLoyalty.length === 0) return;
       const parsedLoyalty = rawLoyalty.map(parseLoyaltyRow);
+      markLoyaltyCustomersSynced(parsedLoyalty);
       const loyaltySnap = JSON.stringify(parsedLoyalty);
       if (loyaltySnap !== cloudSnapshotsRef.current.loyalty) {
         cloudSnapshotsRef.current.loyalty = loyaltySnap;
@@ -4464,7 +4466,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         localStorage.setItem('wd_loyalty_ts', Date.now().toString());
         window.dispatchEvent(new Event('wd_loyalty_updated'));
       }
-    }, (err) => console.warn('Loyalty listener error:', err), [limit(150)]);
+    }, (err) => console.warn('Loyalty listener error:', err), [limit(60)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subLoyalty]);
 
@@ -4478,7 +4480,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       const recent = rawSessions
         .filter((s: any) => {
           const t = new Date(s.last_seen).getTime();
-          return Number.isFinite(t) && (now - t) < 180000;
+          return Number.isFinite(t) && (now - t) < 360000;
         })
         .map(parsePosSessionRow);
       setActiveSessions(recent);
@@ -4488,7 +4490,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         setFirestoreQuotaError(true);
         if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
       }
-    }, [orderBy('last_seen', 'desc'), limit(20)]);
+    }, [orderBy('last_seen', 'desc'), limit(12)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subPosSessions]);
 
@@ -4505,7 +4507,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       try {
         localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(parsedReqs));
       } catch {}
-    }, (err) => console.warn('Account requests listener error:', err), [orderBy('created_at', 'desc'), limit(40)]);
+    }, (err) => console.warn('Account requests listener error:', err), [orderBy('created_at', 'desc'), limit(20)]);
     return () => { isMounted = false; try { unsub(); } catch {} };
   }, [subAccountRequests]);
 

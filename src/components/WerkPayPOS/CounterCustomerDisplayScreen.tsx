@@ -318,11 +318,20 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     };
   }, [linkedTerminalId, resolvedTerminalId]);
 
-  // Cross-device realtime sync via Firestore pos_sessions doc (works across Wi-Fi/4G/tablets!)
+  // Cross-device realtime sync via Firestore pos_sessions doc (guest/kiosk screens only; staff already receive activeSessions)
   useEffect(() => {
     if (!resolvedTerminalId || /^\d{4}$/.test(resolvedTerminalId)) return;
     const isSelf = resolvedTerminalId === deviceId;
     if (isSelf) return;
+    const uname = String(currentPosUser?.username || '').trim().toLowerCase();
+    const isStaffSubscribed = Boolean(
+      currentPosUser &&
+        uname !== 'bestel_kassa' &&
+        uname !== 'klant' &&
+        uname !== 'rpi' &&
+        !currentPosUser.is_terminal_locked
+    );
+    if (isStaffSubscribed) return;
     let active = true;
     const docId = sessionDocId(resolvedTerminalId);
     const unsub = fsSubscribeDoc<Record<string, any>>(
@@ -347,7 +356,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
       active = false;
       try { unsub(); } catch {}
     };
-  }, [resolvedTerminalId, deviceId]);
+  }, [resolvedTerminalId, deviceId, currentPosUser]);
 
   // Also check activeSessions list (covers pairing right before direct doc listener fires)
   useEffect(() => {

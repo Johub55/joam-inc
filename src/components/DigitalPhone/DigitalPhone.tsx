@@ -961,13 +961,15 @@ export const DigitalPhone: React.FC = () => {
       localChan.onmessage = (event) => processSignal(event.data);
     } catch {}
 
-    // Listen via Firebase Firestore phone_signals collection (bounded to 20 newest signals, active when myId present)
-    const unsubSignals = myId
+    // Listen via Firebase Firestore phone_signals ONLY while phone is open or in a call (prevents Porto audio traffic from causing extra reads)
+    const shouldListenSignals = Boolean(myId && (isOpen || callState !== 'idle'));
+    const unsubSignals = shouldListenSignals
       ? fsSubscribeCollection<any>(
           'phone_signals',
           (rows) => {
             const sorted = [...rows].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
             for (const row of sorted) {
+              if (typeof row?.type === 'string' && row.type.startsWith('PORTO_')) continue;
               const sigKey = String(row._docId || `${row.type}_${row.ts}`);
               if (seenPhoneSignalsRef.current.has(sigKey)) continue;
               seenPhoneSignalsRef.current.add(sigKey);
@@ -976,7 +978,7 @@ export const DigitalPhone: React.FC = () => {
             }
           },
           () => {},
-          [orderBy('ts', 'desc'), limit(20)]
+          [orderBy('ts', 'desc'), limit(8)]
         )
       : () => {};
 
@@ -984,7 +986,7 @@ export const DigitalPhone: React.FC = () => {
       if (localChan) localChan.close();
       unsubSignals();
     };
-  }, [isOpen, activeApp, activeContactId, myId, callPartnerId]);
+  }, [isOpen, activeApp, activeContactId, myId, callPartnerId, callState]);
 
   // Firebase Firestore phone_messages Real-Time Subscription (scoped by target_id & limited)
   useEffect(() => {
@@ -1056,7 +1058,7 @@ export const DigitalPhone: React.FC = () => {
         }
       },
       () => {},
-      [where('target_id', '==', myId), limit(30)]
+      [where('target_id', '==', myId), limit(15)]
     );
 
     return () => {

@@ -1,7 +1,7 @@
 import { broadcastSync } from './syncHelpers';
 import { db, fsGetCollection, sanitizeDocId, sanitizeForFirestore } from './firebase';
 import { LoyaltyVoucher } from '../types';
-import { doc, writeBatch } from 'firebase/firestore';
+import { doc, limit, writeBatch } from 'firebase/firestore';
 export type { LoyaltyVoucher };
 
 export interface LoyaltyCustomer {
@@ -653,10 +653,11 @@ export function parseLoyaltyRow(c: any): LoyaltyCustomer {
 
 export async function fetchLoyaltyFromFirestore(): Promise<LoyaltyCustomer[] | null> {
   try {
-    const rows = await fsGetCollection('loyalty_customers');
+    const rows = await fsGetCollection('loyalty_customers', [limit(60)]);
     if (!rows || rows.length === 0) return null;
 
     const parsed: LoyaltyCustomer[] = rows.map(parseLoyaltyRow);
+    markLoyaltyCustomersSynced(parsed);
     if (typeof window !== 'undefined') {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
       localStorage.setItem('wd_loyalty_ts', Date.now().toString());
@@ -714,14 +715,16 @@ export function getLoyaltyCustomers(): LoyaltyCustomer[] {
   }
 }
 
-export function saveLoyaltyCustomers(list: LoyaltyCustomer[], _unused?: any) {
+export function saveLoyaltyCustomers(list: LoyaltyCustomer[], _unused?: any, skipCloudSync = false) {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
     localStorage.setItem('wd_loyalty_ts', Date.now().toString());
     window.dispatchEvent(new Event('wd_loyalty_updated'));
     broadcastSync('SYNC_LOYALTY_CUSTOMERS', { customers: list });
-    void syncLoyaltyToFirestore(list);
+    if (!skipCloudSync) {
+      void syncLoyaltyToFirestore(list);
+    }
   } catch (e) {
     console.error('Failed to save loyalty customers:', e);
   }
@@ -990,50 +993,77 @@ export function getMonthlyTierStatus(customer: LoyaltyCustomer): MonthlyTierStat
   };
 }
 
+const lastSyncedLoyaltySigs = new Map<string, string>();
+
+function buildLoyaltyDocPayload(c: LoyaltyCustomer): Record<string, any> {
+  const docData: Record<string, any> = {
+    id: String(c.id).slice(0, 128),
+    name: String(c.name || 'Vaste Klant').trim().slice(0, 120),
+    phone: String(c.phone || '').trim().slice(0, 32),
+    coins: Math.max(0, Number(c.coins || 0)),
+    totalSpent: Math.max(0, Number(c.totalSpent || 0)),
+    ordersCount: Math.max(0, Number(c.ordersCount || 0)),
+    tier: String(c.tier || 'Brons').slice(0, 32),
+    currentMonthSpent: Math.max(0, Number(c.currentMonthSpent || 0)),
+    lastMonthSpent: Math.max(0, Number(c.lastMonthSpent || 0)),
+    currentMonthKey: String(c.currentMonthKey || getCurrentMonthKey()).slice(0, 16),
+    monthsBelowTarget: Math.max(0, Number(c.monthsBelowTarget || 0)),
+    vipSubscriptionActive: Boolean(c.vipSubscriptionActive),
+    vouchers: Array.isArray(c.vouchers) ? c.vouchers.slice(0, 100) : [],
+    ordersTodayCount: Math.max(0, Number(c.ordersTodayCount || 0)),
+    joinedDate: String(c.joinedDate || new Date().toISOString().split('T')[0]).slice(0, 32)
+  };
+  if (typeof c.level === 'number') docData.level = c.level;
+  if (c.vipSubscriptionExpires) docData.vipSubscriptionExpires = String(c.vipSubscriptionExpires).slice(0, 32);
+  if (c.vipPlan) docData.vipPlan = String(c.vipPlan).slice(0, 32);
+  if (c.lastSpinDate) docData.lastSpinDate = String(c.lastSpinDate).slice(0, 32);
+  if (c.lastOrderDate) docData.lastOrderDate = String(c.lastOrderDate).slice(0, 32);
+  if (typeof c.totalSpins === 'number') docData.totalSpins = c.totalSpins;
+  const primaryUid = normalizeNfcUid(c.cardUid);
+  if (primaryUid) docData.cardUid = primaryUid;
+  if (Array.isArray(c.nfcUids) && c.nfcUids.length > 0) {
+    docData.nfcUids = Array.from(
+      new Set(c.nfcUids.map((u) => normalizeNfcUid(u)).filter(Boolean))
+    ).slice(0, 10);
+  }
+  return docData;
+}
+
+export function markLoyaltyCustomersSynced(list: LoyaltyCustomer[]) {
+  if (!Array.isArray(list)) return;
+  for (const c of list) {
+    if (!c) continue;
+    const docId = sanitizeDocId(String(c.id || `c_${normalizePhone(c.phone)}`));
+    try {
+      lastSyncedLoyaltySigs.set(docId, JSON.stringify(buildLoyaltyDocPayload(c)));
+    } catch {}
+  }
+}
+
 export async function syncLoyaltyToFirestore(list: LoyaltyCustomer[]) {
   try {
     if (!list || list.length === 0) return;
-    const chunkSize = 400;
-    for (let i = 0; i < list.length; i += chunkSize) {
-      const batch = writeBatch(db);
-      const chunk = list.slice(i, i + chunkSize);
-      for (const c of chunk) {
-        const docId = sanitizeDocId(String(c.id || `c_${normalizePhone(c.phone)}`));
-        const docData: Record<string, any> = {
-          id: String(c.id).slice(0, 128),
-          name: String(c.name || 'Vaste Klant').trim().slice(0, 120),
-          phone: String(c.phone || '').trim().slice(0, 32),
-          coins: Math.max(0, Number(c.coins || 0)),
-          totalSpent: Math.max(0, Number(c.totalSpent || 0)),
-          ordersCount: Math.max(0, Number(c.ordersCount || 0)),
-          tier: String(c.tier || 'Brons').slice(0, 32),
-          currentMonthSpent: Math.max(0, Number(c.currentMonthSpent || 0)),
-          lastMonthSpent: Math.max(0, Number(c.lastMonthSpent || 0)),
-          currentMonthKey: String(c.currentMonthKey || getCurrentMonthKey()).slice(0, 16),
-          monthsBelowTarget: Math.max(0, Number(c.monthsBelowTarget || 0)),
-          vipSubscriptionActive: Boolean(c.vipSubscriptionActive),
-          vouchers: Array.isArray(c.vouchers) ? c.vouchers.slice(0, 100) : [],
-          ordersTodayCount: Math.max(0, Number(c.ordersTodayCount || 0)),
-          joinedDate: String(c.joinedDate || new Date().toISOString().split('T')[0]).slice(0, 32),
-          updatedAt: new Date().toISOString()
-        };
-        if (typeof c.level === 'number') docData.level = c.level;
-        if (c.vipSubscriptionExpires) docData.vipSubscriptionExpires = String(c.vipSubscriptionExpires).slice(0, 32);
-        if (c.vipPlan) docData.vipPlan = String(c.vipPlan).slice(0, 32);
-        if (c.lastSpinDate) docData.lastSpinDate = String(c.lastSpinDate).slice(0, 32);
-        if (c.lastOrderDate) docData.lastOrderDate = String(c.lastOrderDate).slice(0, 32);
-        if (typeof c.totalSpins === 'number') docData.totalSpins = c.totalSpins;
-        const primaryUid = normalizeNfcUid(c.cardUid);
-        if (primaryUid) docData.cardUid = primaryUid;
-        if (Array.isArray(c.nfcUids) && c.nfcUids.length > 0) {
-          docData.nfcUids = Array.from(
-            new Set(c.nfcUids.map((u) => normalizeNfcUid(u)).filter(Boolean))
-          ).slice(0, 10);
-        }
+    const dirty: Array<{ docId: string; sig: string; data: Record<string, any> }> = [];
+    for (const c of list) {
+      const docId = sanitizeDocId(String(c.id || `c_${normalizePhone(c.phone)}`));
+      const baseData = buildLoyaltyDocPayload(c);
+      const sig = JSON.stringify(baseData);
+      if (lastSyncedLoyaltySigs.get(docId) === sig) continue;
+      dirty.push({ docId, sig, data: { ...baseData, updatedAt: new Date().toISOString() } });
+    }
+    if (dirty.length === 0) return;
 
-        batch.set(doc(db, 'loyalty_customers', docId), sanitizeForFirestore(docData));
+    const chunkSize = 400;
+    for (let i = 0; i < dirty.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      const chunk = dirty.slice(i, i + chunkSize);
+      for (const item of chunk) {
+        batch.set(doc(db, 'loyalty_customers', item.docId), sanitizeForFirestore(item.data));
       }
       await batch.commit();
+      for (const item of chunk) {
+        lastSyncedLoyaltySigs.set(item.docId, item.sig);
+      }
     }
   } catch (err) {
     console.warn('⚠️ Firestore loyalty sync error:', err);

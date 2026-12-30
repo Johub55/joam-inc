@@ -15,7 +15,10 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   onSnapshot,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   QueryConstraint,
   runTransaction,
@@ -30,7 +33,21 @@ import firebaseConfigJson from '../../firebase-applet-config.json';
 // Firebase Initialization (Real Cloud Firestore & Auth)
 // ===============================================================
 const app = initializeApp(firebaseConfigJson);
-export const db = getFirestore(app, firebaseConfigJson.firestoreDatabaseId);
+let firestoreInstance;
+try {
+  firestoreInstance = initializeFirestore(
+    app,
+    {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager()
+      })
+    },
+    firebaseConfigJson.firestoreDatabaseId
+  );
+} catch {
+  firestoreInstance = getFirestore(app, firebaseConfigJson.firestoreDatabaseId);
+}
+export const db = firestoreInstance;
 export const auth = getAuth(app);
 
 export const FIREBASE_PROJECT_ID = firebaseConfigJson.projectId;
