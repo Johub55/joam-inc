@@ -991,6 +991,82 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
               </div>
             </div>
 
+            {/* WerkLoyalty card — ONLY visible when cashier selected/linked a customer */}
+            {displayActivePayment.loyalty && (() => {
+              const loy = displayActivePayment.loyalty;
+              const next = loy.nextReward;
+              const pct = next && next.coinsCost > 0
+                ? Math.min(100, Math.max(4, Math.round((loy.coins / next.coinsCost) * 100)))
+                : 100;
+              return (
+                <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-slate-950 to-slate-950 border border-amber-400/50 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-xl shrink-0">
+                        👑
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-black text-white text-sm sm:text-base truncate">{loy.name}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-black uppercase">
+                            {loy.tier}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-bold text-slate-400">WerkLoyalty gekoppeld</span>
+                      </div>
+                    </div>
+                    <div className="px-3.5 py-2 rounded-xl bg-amber-400/15 border border-amber-400/40 text-right shrink-0">
+                      <div className="text-[10px] uppercase tracking-wider font-black text-amber-300">WerkCoins</div>
+                      <div className="text-xl sm:text-2xl font-black font-mono text-amber-400 leading-tight tabular-nums">
+                        🪙 {loy.coins}
+                      </div>
+                    </div>
+                  </div>
+
+                  {Array.isArray(loy.availableRewards) && loy.availableRewards.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-black text-emerald-300 uppercase tracking-wide">
+                        Je kunt nu krijgen:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {loy.availableRewards.map((r) => (
+                          <span
+                            key={r.id}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs font-bold"
+                          >
+                            <span>{r.emoji}</span>
+                            <span>{r.title}</span>
+                            <span className="text-[10px] font-mono text-amber-300">({r.coinsCost})</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs font-bold text-slate-400">
+                      Je hebt nog niet genoeg punten voor een beloning.
+                    </div>
+                  )}
+
+                  {next && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span className="text-slate-300">
+                          Nog <strong className="text-amber-300">{next.missing} WerkCoins</strong> voor {next.emoji} {next.title}
+                        </span>
+                        <span className="text-slate-400 font-mono tabular-nums">{loy.coins}/{next.coinsCost}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {isTouchscreen ? (
               <form onSubmit={handleSendCustomerPaymentInput} className="space-y-5">
                 {custSentOk && (
@@ -1315,10 +1391,10 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
           </div>
         ) : (
           /* Live Cart Overview */
-          <div className="max-w-4xl mx-auto w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800 flex-wrap gap-2">
-              <h2 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
-                <ShoppingBag className="w-6 h-6 text-cyan-400" />
+          <div className={`${displayActivePreview ? 'max-w-6xl p-4 sm:p-5 space-y-3' : 'max-w-4xl p-6 sm:p-10 space-y-6'} mx-auto w-full bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl`}>
+            <div className={`flex items-center justify-between ${displayActivePreview ? 'pb-2.5' : 'pb-4'} border-b border-slate-800 flex-wrap gap-2`}>
+              <h2 className={`${displayActivePreview ? 'text-lg sm:text-xl' : 'text-xl sm:text-2xl'} font-black text-white flex items-center gap-2`}>
+                <ShoppingBag className={`${displayActivePreview ? 'w-5 h-5' : 'w-6 h-6'} text-cyan-400`} />
                 <span>Uw Bestelling ({displayCart.reduce((s, i) => s + Number(i.qty || 1), 0)})</span>
               </h2>
               <span className="text-xs px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono font-bold">
@@ -1326,15 +1402,15 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
               </span>
             </div>
 
-            <div className="space-y-3 max-h-[54vh] overflow-y-auto custom-scroll pr-1">
+            <div className={displayActivePreview ? 'space-y-2.5' : 'space-y-3 max-h-[54vh] overflow-y-auto custom-scroll pr-1'}>
               {displayActivePreview && (
-                <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border-2 border-amber-400/50 space-y-3 shadow-xl">
-                  <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-800">
-                    <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider font-black text-amber-400 mb-0.5">
+                <div className="p-3 sm:p-4 rounded-2xl bg-slate-900 border-2 border-amber-400/50 space-y-2.5 shadow-xl">
+                  <div className="flex items-center justify-between gap-4 pb-2 border-b border-slate-800">
+                    <div className="min-w-0 flex items-center gap-2.5 flex-wrap">
+                      <span className="text-[10px] uppercase tracking-wider font-black px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300">
                         Wordt nu ingesteld
-                      </div>
-                      <div className="font-black text-white text-base sm:text-xl flex items-center gap-2">
+                      </span>
+                      <div className="font-black text-white text-base sm:text-lg flex items-center gap-1.5">
                         <span>{displayActivePreview.emoji}</span>
                         <span>{displayActivePreview.qty}× {displayActivePreview.name}</span>
                       </div>
@@ -1345,22 +1421,23 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                   </div>
 
                   {Array.isArray(displayActivePreview.groups) && displayActivePreview.groups.length > 0 ? (
-                    <div className="space-y-2">
-                      {displayActivePreview.groups.map((grp) => (
-                        grp.inline ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                      {displayActivePreview.groups.map((grp) => {
+                        const isWide = !grp.inline && grp.choices.length > 5;
+                        return grp.inline ? (
                           <div
                             key={grp.id}
-                            className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 flex-wrap"
+                            className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 flex-wrap"
                           >
-                            <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1 shrink-0">
                               {grp.emoji && <span>{grp.emoji}</span>}
                               <span>{grp.title}</span>
                             </span>
-                            <div className="flex flex-wrap gap-1 p-0.5 rounded-lg bg-slate-900 border border-slate-800">
+                            <div className="flex flex-wrap gap-0.5 p-0.5 rounded-lg bg-slate-900 border border-slate-800">
                               {grp.choices.map((c, idx) => (
                                 <span
                                   key={`${grp.id}-${idx}`}
-                                  className={`px-2 py-1 rounded-md text-[11px] font-bold transition ${
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold transition ${
                                     c.selected
                                       ? 'bg-amber-400 text-slate-950 font-black shadow-sm'
                                       : 'text-slate-400'
@@ -1374,17 +1451,17 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                         ) : (
                           <div
                             key={grp.id}
-                            className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5"
+                            className={`px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1 ${isWide ? 'md:col-span-2' : ''}`}
                           >
-                            <div className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                            <div className="text-[11px] font-bold text-slate-200 flex items-center gap-1">
                               {grp.emoji && <span>{grp.emoji}</span>}
                               <span>{grp.title}</span>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
+                            <div className="flex flex-wrap gap-1">
                               {grp.choices.map((c, idx) => (
                                 <span
                                   key={`${grp.id}-${idx}`}
-                                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold transition ${
+                                  className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold transition ${
                                     c.selected
                                       ? 'border-amber-400 bg-amber-400/20 text-amber-300 font-black'
                                       : 'border-slate-800 bg-slate-900 text-slate-400'
@@ -1392,7 +1469,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                                 >
                                   <span>{c.label}</span>
                                   {c.priceText && (
-                                    <span className={`ml-1.5 text-[10px] ${c.selected ? 'text-amber-300' : 'text-slate-500'}`}>
+                                    <span className={`ml-1 text-[10px] ${c.selected ? 'text-amber-300' : 'text-slate-500'}`}>
                                       {c.priceText}
                                     </span>
                                   )}
@@ -1400,8 +1477,8 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                               ))}
                             </div>
                           </div>
-                        )
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : Array.isArray(displayActivePreview.options) && displayActivePreview.options.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1428,7 +1505,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                 return (
                   <div
                     key={item.id}
-                    className="p-5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-sm sm:text-base"
+                    className={`${displayActivePreview ? 'px-3.5 py-2.5 text-sm' : 'p-5 text-sm sm:text-base'} rounded-2xl bg-slate-950 border border-slate-800 space-y-1.5`}
                   >
                     <div className="flex items-start justify-between gap-4">
                       <div className="font-extrabold text-white text-base sm:text-xl min-w-0">

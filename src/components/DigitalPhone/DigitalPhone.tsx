@@ -45,7 +45,9 @@ import { GtaEasterEggModal } from '../GtaEasterEggModal';
 import { showToast } from '../../services/appToast';
 import { 
   LoyaltyCustomer, 
-  LOYALTY_REWARDS, 
+  LoyaltyReward,
+  getLoyaltyRewards,
+  LOYALTY_REWARDS_EVENT,
   getLoyaltyCustomers, 
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
@@ -134,6 +136,13 @@ export const DigitalPhone: React.FC = () => {
   const [loyaltyRegName, setLoyaltyRegName] = useState<string>('');
   const [loyaltyNfcInput, setLoyaltyNfcInput] = useState<string>('');
   const [redeemedVoucher, setRedeemedVoucher] = useState<{ title: string; code: string; emoji: string } | null>(null);
+  const [loyaltyRewards, setLoyaltyRewards] = useState<LoyaltyReward[]>(() => getLoyaltyRewards());
+
+  useEffect(() => {
+    const refresh = () => setLoyaltyRewards(getLoyaltyRewards());
+    window.addEventListener(LOYALTY_REWARDS_EVENT, refresh);
+    return () => window.removeEventListener(LOYALTY_REWARDS_EVENT, refresh);
+  }, []);
 
   // Phone Customization & Settings State
   const [wallpaper, setWallpaper] = useState<string>(() => {
@@ -3183,7 +3192,7 @@ export const DigitalPhone: React.FC = () => {
                         </span>
 
                         <div className="space-y-1.5">
-                          {LOYALTY_REWARDS.map(rew => {
+                          {loyaltyRewards.map(rew => {
                             const canAfford = loyaltyUser.coins >= rew.coinsCost;
                             return (
                               <div

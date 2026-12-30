@@ -509,6 +509,77 @@ export const LOYALTY_REWARDS: LoyaltyReward[] = [
   }
 ];
 
+export const LOYALTY_REWARDS_STORAGE_KEY = 'wd_loyalty_rewards_v1';
+export const LOYALTY_REWARDS_EVENT = 'wd_loyalty_rewards_updated';
+
+function sanitizeLoyaltyRewardsList(raw: unknown): LoyaltyReward[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: LoyaltyReward[] = [];
+  for (let i = 0; i < raw.length && cleaned.length < 30; i++) {
+    const r = raw[i] as any;
+    if (!r || typeof r !== 'object') continue;
+    const title = String(r.title || '').trim().slice(0, 80);
+    if (!title) continue;
+    const coinsCost = Math.max(1, Math.min(100000, Math.round(Number(r.coinsCost) || 100)));
+    const discountVal = Math.max(0, Math.min(500, Number(r.discountVal) || 0));
+    const discountType: 'fixed_discount' | 'free_item' =
+      r.discountType === 'free_item' ? 'free_item' : 'fixed_discount';
+    cleaned.push({
+      id: String(r.id || `rew_custom_${Date.now()}_${i}`).trim().slice(0, 64),
+      title,
+      emoji: String(r.emoji || '🎁').trim().slice(0, 8) || '🎁',
+      coinsCost,
+      description: String(r.description || '').trim().slice(0, 140),
+      discountType,
+      discountVal,
+      ...(r.freeItemName ? { freeItemName: String(r.freeItemName).trim().slice(0, 80) } : {})
+    });
+  }
+  return cleaned;
+}
+
+export function getLoyaltyRewards(): LoyaltyReward[] {
+  if (typeof window === 'undefined') return LOYALTY_REWARDS;
+  try {
+    const raw = localStorage.getItem(LOYALTY_REWARDS_STORAGE_KEY);
+    if (raw) {
+      const parsed = sanitizeLoyaltyRewardsList(JSON.parse(raw));
+      if (parsed.length > 0) return parsed;
+    }
+  } catch {}
+  return LOYALTY_REWARDS;
+}
+
+export function saveLoyaltyRewards(rewards: LoyaltyReward[]): LoyaltyReward[] {
+  const sanitized = sanitizeLoyaltyRewardsList(rewards);
+  const finalList = sanitized.length > 0 ? sanitized : LOYALTY_REWARDS;
+  try {
+    localStorage.setItem(LOYALTY_REWARDS_STORAGE_KEY, JSON.stringify(finalList));
+    window.dispatchEvent(new Event(LOYALTY_REWARDS_EVENT));
+    broadcastSync('wd_loyalty_rewards_sync', { rewards: finalList, ts: Date.now() });
+  } catch {}
+  return finalList;
+}
+
+export function applyCloudLoyaltyRewards(raw: unknown): boolean {
+  const sanitized = sanitizeLoyaltyRewardsList(raw);
+  if (sanitized.length === 0) return false;
+  try {
+    const prev = localStorage.getItem(LOYALTY_REWARDS_STORAGE_KEY);
+    const next = JSON.stringify(sanitized);
+    if (prev === next) return false;
+    localStorage.setItem(LOYALTY_REWARDS_STORAGE_KEY, next);
+    window.dispatchEvent(new Event(LOYALTY_REWARDS_EVENT));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resetLoyaltyRewards(): LoyaltyReward[] {
+  return saveLoyaltyRewards(LOYALTY_REWARDS);
+}
+
 const DEFAULT_LOYALTY_CUSTOMERS: LoyaltyCustomer[] = [
   {
     id: 'c_0612345678',

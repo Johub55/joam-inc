@@ -44,8 +44,14 @@ import {
   subscribeVipClub, 
   issueVoucherForCustomer, 
   getLoyaltyCustomerNfcUids,
-  LoyaltyCustomer 
+  getLoyaltyRewards,
+  saveLoyaltyRewards,
+  resetLoyaltyRewards,
+  LOYALTY_REWARDS_EVENT,
+  LoyaltyCustomer,
+  LoyaltyReward
 } from '../../services/loyalty';
+import { savePosSettingsToFirestore } from '../../services/firestoreSync';
 import { 
   getNewsConfig, 
   saveNewsConfig, 
@@ -613,6 +619,14 @@ export const ManagerScreen: React.FC = () => {
   const [newLoyaltyUid, setNewLoyaltyUid] = useState<string>('');
   const [nfcLinkLoyaltyCustomer, setNfcLinkLoyaltyCustomer] = useState<LoyaltyCustomer | null>(null);
   const [vipModalCustomer, setVipModalCustomer] = useState<{ phone: string; name: string } | null>(null);
+  const [editableRewards, setEditableRewards] = useState<LoyaltyReward[]>(() => getLoyaltyRewards());
+  const [savingRewards, setSavingRewards] = useState<boolean>(false);
+
+  useEffect(() => {
+    const syncRewards = () => setEditableRewards(getLoyaltyRewards());
+    window.addEventListener(LOYALTY_REWARDS_EVENT, syncRewards);
+    return () => window.removeEventListener(LOYALTY_REWARDS_EVENT, syncRewards);
+  }, []);
 
   const handleOpenBestelstop = () => {
     setStopTitle(orderStopConfig?.title || 'Tijdelijk geen bestellingen');
@@ -1012,6 +1026,67 @@ export const ManagerScreen: React.FC = () => {
     setNewLoyaltyUid('');
     setLoyaltyCustomers(getLoyaltyCustomers());
     showToast(`WerkLoyalty account '${created.name}' (${created.phone}) aangemaakt!`, 'success');
+  };
+
+  const handleUpdateLoyaltyReward = (idx: number, patch: Partial<LoyaltyReward>) => {
+    setEditableRewards(prev => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const handleAddLoyaltyReward = () => {
+    const id = `custom_${Date.now()}`;
+    setEditableRewards(prev => [
+      ...prev,
+      {
+        id,
+        title: 'Nieuwe Beloning',
+        description: 'Korte omschrijving',
+        coinsCost: 150,
+        emoji: '🎁',
+        discountVal: 2.0
+      }
+    ]);
+  };
+
+  const handleRemoveLoyaltyReward = (idx: number) => {
+    setEditableRewards(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSaveLoyaltyRewards = async () => {
+    if (editableRewards.length === 0) {
+      showToast('Voeg minimaal 1 beloning toe.', 'warning');
+      return;
+    }
+    setSavingRewards(true);
+    try {
+      const saved = saveLoyaltyRewards(editableRewards);
+      setEditableRewards(saved);
+      await savePosSettingsToFirestore({
+        custom_branding: { loyaltyRewards: saved },
+        branding_config: { loyaltyRewards: saved }
+      });
+      showToast('WerkLoyalty beloningen opgeslagen en gesynchroniseerd!', 'success');
+    } catch {
+      showToast('Lokaal opgeslagen, maar cloud-sync mislukte.', 'warning');
+    } finally {
+      setSavingRewards(false);
+    }
+  };
+
+  const handleResetLoyaltyRewards = async () => {
+    setSavingRewards(true);
+    try {
+      const restored = resetLoyaltyRewards();
+      setEditableRewards(restored);
+      await savePosSettingsToFirestore({
+        custom_branding: { loyaltyRewards: restored },
+        branding_config: { loyaltyRewards: restored }
+      });
+      showToast('Standaard WerkLoyalty beloningen hersteld.', 'info');
+    } catch {
+      showToast('Lokaal hersteld, maar cloud-sync mislukte.', 'warning');
+    } finally {
+      setSavingRewards(false);
+    }
   };
 
   const handleCreateCoupon = (e: React.FormEvent) => {
@@ -5426,6 +5501,117 @@ export const ManagerScreen: React.FC = () => {
               + Klant Account Aanmaken &amp; Syncen
             </button>
           </form>
+        </div>
+
+        {/* Editable WerkLoyalty Rewards & Point Costs */}
+        <div className="bg-slate-950 border border-amber-500/30 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-extrabold text-amber-300 text-sm flex items-center gap-1.5">
+                <Coins className="w-4 h-4" />
+                <span>Beloningen &amp; Punten Aanpassen</span>
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Pas aan welke beloningen klanten krijgen en hoeveel WerkCoins ze kosten. Wordt live gesynchroniseerd naar alle schermen.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAddLoyaltyReward}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Beloning</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingRewards}
+                onClick={handleResetLoyaltyRewards}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Herstel</span>
+              </button>
+              <button
+                type="button"
+                disabled={savingRewards}
+                onClick={handleSaveLoyaltyRewards}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1 shadow disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{savingRewards ? 'Opslaan...' : 'Opslaan & Syncen'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {editableRewards.map((rew, idx) => (
+              <div
+                key={rew.id}
+                className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs"
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={rew.emoji}
+                    onChange={e => handleUpdateLoyaltyReward(idx, { emoji: e.target.value })}
+                    className="w-10 h-8 text-center rounded-lg bg-slate-950 border border-slate-700 text-base outline-none focus:border-amber-400"
+                    title="Emoji"
+                  />
+                  <input
+                    type="text"
+                    value={rew.title}
+                    onChange={e => handleUpdateLoyaltyReward(idx, { title: e.target.value })}
+                    placeholder="Naam beloning"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveLoyaltyReward(idx)}
+                    className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15"
+                    title="Verwijder beloning"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={rew.description}
+                  onChange={e => handleUpdateLoyaltyReward(idx, { description: e.target.value })}
+                  placeholder="Omschrijving"
+                  className="w-full h-7 px-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-300 outline-none focus:border-amber-400"
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5 block">
+                    <span className="text-[10px] font-bold text-amber-400">Punten (Coins)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100000}
+                      value={rew.coinsCost}
+                      onChange={e => handleUpdateLoyaltyReward(idx, { coinsCost: Math.max(1, Number(e.target.value) || 1) })}
+                      className="w-full h-7 px-2 rounded-lg bg-slate-950 border border-slate-700 text-amber-300 font-mono font-bold outline-none focus:border-amber-400"
+                    />
+                  </label>
+                  <label className="space-y-0.5 block">
+                    <span className="text-[10px] font-bold text-emerald-400">Waarde (€)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      step={0.1}
+                      value={rew.discountVal}
+                      onChange={e => handleUpdateLoyaltyReward(idx, { discountVal: Math.max(0, Number(e.target.value) || 0) })}
+                      className="w-full h-7 px-2 rounded-lg bg-slate-950 border border-slate-700 text-emerald-300 font-mono font-bold outline-none focus:border-emerald-400"
+                    />
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 

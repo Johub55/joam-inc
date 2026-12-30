@@ -43,7 +43,8 @@ import {
   deductCoinsFromCustomer, 
   redeemRewardForCustomer,
   saveLoyaltyCustomers,
-  LOYALTY_REWARDS, 
+  getLoyaltyRewards,
+  LOYALTY_REWARDS_EVENT,
   LoyaltyCustomer, 
   LoyaltyReward,
   LoyaltyVoucher,
@@ -73,6 +74,13 @@ export const LoyaltyTerminalScreen: React.FC = () => {
   const { currentPosUser, posUsers, logoutPos, forceSyncNow, isOnline, syncStatus, isRealtimeActive, verifyPosUserSecretAsync, verifyMasterPin } = useApp();
   const [customers, setCustomers] = useState<LoyaltyCustomer[]>(getLoyaltyCustomers());
   const [activeCustomer, setActiveCustomer] = useState<LoyaltyCustomer | null>(null);
+  const [loyaltyRewards, setLoyaltyRewards] = useState<LoyaltyReward[]>(() => getLoyaltyRewards());
+
+  useEffect(() => {
+    const refresh = () => setLoyaltyRewards(getLoyaltyRewards());
+    window.addEventListener(LOYALTY_REWARDS_EVENT, refresh);
+    return () => window.removeEventListener(LOYALTY_REWARDS_EVENT, refresh);
+  }, []);
   
   // Prefer Firebase Cloud Firestore sync over local storage
   useEffect(() => {
@@ -612,7 +620,7 @@ export const LoyaltyTerminalScreen: React.FC = () => {
 
                 {/* Grid of Loyalty Rewards */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {LOYALTY_REWARDS.map(rew => {
+                  {loyaltyRewards.map(rew => {
                     const canAfford = activeCustomer.coins >= rew.coinsCost;
                     return (
                       <div 

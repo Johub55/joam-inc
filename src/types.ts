@@ -567,6 +567,13 @@ export interface CustomerDisplayPaymentState {
   wpUsername?: string;
   giftCardCode?: string;
   isProcessing?: boolean;
+  loyalty?: {
+    name: string;
+    tier: string;
+    coins: number;
+    availableRewards: Array<{ id: string; title: string; emoji: string; coinsCost: number }>;
+    nextReward?: { title: string; emoji: string; coinsCost: number; missing: number } | null;
+  } | null;
   ts: number;
 }
 

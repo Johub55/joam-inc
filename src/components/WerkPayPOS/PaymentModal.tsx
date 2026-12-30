@@ -32,7 +32,9 @@ import { sessionDocId, sendCustomerPaymentInputToSession } from '../../services/
 import { CashPaymentRequest, CustomerDisplayPaymentInput } from '../../types';
 import { 
   LoyaltyCustomer, 
-  LOYALTY_REWARDS, 
+  LoyaltyReward,
+  getLoyaltyRewards,
+  LOYALTY_REWARDS_EVENT,
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
   addCoinsToCustomer, 
@@ -232,6 +234,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   // Loyalty Program State
   const [loyaltyQuery, setLoyaltyQuery] = useState<string>('');
   const [activeLoyaltyCustomer, setActiveLoyaltyCustomer] = useState<LoyaltyCustomer | null>(null);
+  const [loyaltyRewards, setLoyaltyRewards] = useState<LoyaltyReward[]>(() => getLoyaltyRewards());
+  useEffect(() => {
+    const refresh = () => setLoyaltyRewards(getLoyaltyRewards());
+    window.addEventListener(LOYALTY_REWARDS_EVENT, refresh);
+    return () => window.removeEventListener(LOYALTY_REWARDS_EVENT, refresh);
+  }, []);
   const [showLoyaltyRewardsModal, setShowLoyaltyRewardsModal] = useState<boolean>(false);
   const [loyaltyFeedback, setLoyaltyFeedback] = useState<string>('');
   const [showCreateLoyaltyModal, setShowCreateLoyaltyModal] = useState<boolean>(false);
@@ -253,8 +261,39 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const lastHandledCustomerInputIdRef = useRef<string>('');
   const [filledByCustomerScreen, setFilledByCustomerScreen] = useState<boolean>(false);
 
-  // Sync live payment state to paired Kassa Klanten Scherm
+  // Sync live payment state (plus WerkLoyalty ONLY when cashier selected a customer!) to paired Kassa Klanten Scherm
   useEffect(() => {
+    let loyaltySummary: {
+      name: string;
+      tier: string;
+      coins: number;
+      availableRewards: Array<{ id: string; title: string; emoji: string; coinsCost: number }>;
+      nextReward?: { title: string; emoji: string; coinsCost: number; missing: number } | null;
+    } | null = null;
+
+    if (activeLoyaltyCustomer) {
+      const sorted = [...loyaltyRewards].sort((a, b) => a.coinsCost - b.coinsCost);
+      const coins = Number(activeLoyaltyCustomer.coins || 0);
+      const available = sorted
+        .filter((r) => coins >= r.coinsCost)
+        .map((r) => ({ id: r.id, title: r.title, emoji: r.emoji, coinsCost: r.coinsCost }));
+      const next = sorted.find((r) => coins < r.coinsCost);
+      loyaltySummary = {
+        name: activeLoyaltyCustomer.name,
+        tier: activeLoyaltyCustomer.tier,
+        coins,
+        availableRewards: available,
+        nextReward: next
+          ? {
+              title: next.title,
+              emoji: next.emoji,
+              coinsCost: next.coinsCost,
+              missing: Math.max(0, next.coinsCost - coins)
+            }
+          : null
+      };
+    }
+
     setActiveCustomerPayment({
       active: true,
       orderNo,
@@ -268,6 +307,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
       wpUsername: wpUsername.trim() || undefined,
       giftCardCode: giftCardCode.trim() || undefined,
       isProcessing,
+      loyalty: loyaltySummary,
       ts: Date.now()
     });
   }, [
@@ -286,7 +326,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
     werkpayMode,
     wpUsername,
     giftCardCode,
-    isProcessing
+    isProcessing,
+    activeLoyaltyCustomer,
+    loyaltyRewards
   ]);
 
   useEffect(() => {
@@ -2427,7 +2469,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
             </div>
 
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1 custom-scrollbar">
-              {LOYALTY_REWARDS.map(reward => {
+              {loyaltyRewards.map(reward => {
                 const canAfford = activeLoyaltyCustomer.coins >= reward.coinsCost;
                 return (
                   <div

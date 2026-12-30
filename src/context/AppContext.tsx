@@ -81,7 +81,8 @@ import {
   findLoyaltyCustomerByPhoneOrName,
   findLoyaltyCustomerByNfcUid,
   findLoyaltyCustomerByNfcUidAsync,
-  parseLoyaltyRow
+  parseLoyaltyRow,
+  applyCloudLoyaltyRewards
 } from '../services/loyalty';
 import { verifyTotpCode } from '../services/totp';
 import {
@@ -2696,7 +2697,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             werkpayMode: activePayment.werkpayMode,
             wpUsername: activePayment.wpUsername,
             giftCardCode: activePayment.giftCardCode,
-            isProcessing: activePayment.isProcessing
+            isProcessing: activePayment.isProcessing,
+            loyalty: activePayment.loyalty || null
           }
         : null,
       lastPaidOrder: lastPaidOrder || null
@@ -3100,6 +3102,9 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     if (brandingObj && typeof brandingObj === 'object') {
       setCustomBranding(brandingObj);
       localStorage.setItem('wd_custom_branding', JSON.stringify(brandingObj));
+      if (Array.isArray((brandingObj as any).loyaltyRewards)) {
+        applyCloudLoyaltyRewards((brandingObj as any).loyaltyRewards);
+      }
     }
 
     if (dbSettings.master_pin_rev !== MASTER_PIN_TARGET_REV) {

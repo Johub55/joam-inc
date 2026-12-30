@@ -19,7 +19,8 @@ import {
   registerLoyaltyCustomer, 
   deductCoinsFromCustomer, 
   getLoyaltyCustomerNfcUids,
-  LOYALTY_REWARDS, 
+  getLoyaltyRewards,
+  LOYALTY_REWARDS_EVENT,
   LoyaltyCustomer, 
   LoyaltyReward 
 } from '../../services/loyalty';
@@ -44,6 +45,13 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
   const [newName, setNewName] = useState<string>('');
   const [newPhone, setNewPhone] = useState<string>('');
   const [nfcModalMode, setNfcModalMode] = useState<'scan' | 'link' | null>(null);
+  const [loyaltyRewards, setLoyaltyRewards] = useState<LoyaltyReward[]>(() => getLoyaltyRewards());
+
+  useEffect(() => {
+    const refresh = () => setLoyaltyRewards(getLoyaltyRewards());
+    window.addEventListener(LOYALTY_REWARDS_EVENT, refresh);
+    return () => window.removeEventListener(LOYALTY_REWARDS_EVENT, refresh);
+  }, []);
 
   // Paal name
   const paalName = localStorage.getItem('wd_loyalty_paal_name') || '📍 Paal 1 (Hoofdingang)';
@@ -219,7 +227,7 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
                 </span>
 
                 <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                  {LOYALTY_REWARDS.map(r => {
+                  {loyaltyRewards.map(r => {
                     const canAfford = activeCustomer.coins >= r.coinsCost;
                     return (
                       <div
