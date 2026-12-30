@@ -172,243 +172,164 @@ export function getProductPhoto(prod: Pick<Product, 'name' | 'cat' | 'brand' | '
   const name = (prod.name || '').toLowerCase();
   const cat = (prod.cat || '').toLowerCase();
 
-  // 1. Sauzen & Dips (altijd hoogste prioriteit zodat 'satésaus' / 'chilisaus' niet als vlees/snack matcht)
-  if (
-    cat.includes('saus') ||
-    cat.includes('dip') ||
-    name.includes('mayo') ||
-    name.includes('ketchup') ||
-    name.includes('fritessaus') ||
-    name.includes('joppiesaus') ||
-    name.includes('satésaus') ||
-    name.includes('satesaus') ||
-    (!name.includes('burger') && !name.includes('wrap') && (name.endsWith('saus') || name.endsWith('dip') || name.includes(' saus')))
-  ) {
+  // =========================================================================
+  // CATEGORIE-EERST LOGICA
+  // Voorkomt dat ingrediënten/toppings (zoals 'mozzarella', 'mayo', 'saus'
+  // of 'stroopwafel') een compleet ander hoofdgerecht overschrijven.
+  // =========================================================================
+
+  // A. Sauzen & Dips (alleen échte sauscategorie of als het geen gerecht/dessert/friet is)
+  if (cat.includes('saus') || cat.includes('dip')) {
     return dippingSaucesPhoto;
   }
 
-  // 2. Appelpartjes (nooit meer als Caesar salade!)
-  if (name.includes('appelpartje')) {
-    return appleSlicesPhoto;
+  // B. Burgers & Wraps (bijv. 'WerkChicken Mozzarella & Bacon' blijft altijd kipburger!)
+  if (cat.includes('burger') || cat.includes('wrap')) {
+    if (name.includes('wrap')) return tortillaWrapPhoto;
+    if (name.includes('fish') || name.includes('vis')) return crispyFishBurgerPhoto;
+    if (name.includes('chicken') || name.includes('kip')) return crispyChickenBurgerPhoto;
+    return burgerPhoto;
   }
 
-  // 3. Mini pannenkoekjes / poffertjes
-  if (name.includes('pannenkoek') || name.includes('poffertje')) {
-    return miniPancakesPhoto;
-  }
-
-  // 4. Bossche Bol (eigen foto, geen softijs meer!)
-  if (name.includes('bossche bol')) {
-    return bosscheBolPhoto;
-  }
-
-  // 5. Donuts (eigen foto, los van appeltaart)
-  if (name.includes('donut')) {
-    return donutAssortedPhoto;
-  }
-
-  // 6. Appeltaart & warme Pies
-  if (
-    name.includes('apple pie') ||
-    name.includes('choco pie') ||
-    name.includes('kersen pie') ||
-    name.includes('appeltaart') ||
-    name.includes('taart')
-  ) {
-    return applePieSlicePhoto;
-  }
-
-  // 7. Koekploeg Voordeelmenu's (specifieke combi's eerst!)
-  if ((prod.brand === 'koekploeg' || prod.id >= 200) && cat.includes('voordeel')) {
-    if (name.includes('zoete pauze')) return dessertIcecreamPhoto;
-    if (name.includes('koffietafel')) return coffeeBakeryPhoto;
-    if (name.includes('hollandse koek')) return dutchCookiesPhoto;
-    return koekStroopwafelPhoto;
-  }
-
-  // 8. Salades
-  if (cat.includes('salade') || name.includes('salade') || name.includes('salad')) {
-    return caesarSaladPhoto;
-  }
-
-  // 9. Wraps
-  if (name.includes('wrap') && !cat.includes('voordeel')) {
-    return tortillaWrapPhoto;
-  }
-
-  // 10. Warme chocomel & Thee (los van koude Chocomel!)
-  if (
-    name.includes('thee') ||
-    name.includes('muntthee') ||
-    name.includes('earl grey') ||
-    name.includes('gember') ||
-    name.includes('warme chocomel') ||
-    name.includes('warme werkchocomel')
-  ) {
-    return mintTeaChocoPhoto;
-  }
-
-  // 11. IJskoffie & Frappé
-  if (name.includes('ijskoffie') || name.includes('frappé') || name.includes('frappe')) {
-    return icedCoffeePhoto;
-  }
-
-  // 12. Warme koffie
-  if (
-    cat.includes('koffie') ||
-    cat.includes('warme dranken') ||
-    name.includes('koffie') ||
-    name.includes('cappuccino') ||
-    name.includes('espresso') ||
-    name.includes('latte') ||
-    name.includes('croissant') ||
-    name.includes('muffin') ||
-    name.includes('appelflap')
-  ) {
-    return coffeeBakeryPhoto;
-  }
-
-  // 13. Koude Chocomel (eigen foto, geen milkshake!)
-  if (name.includes('chocomel')) {
-    return chocolateMilkPhoto;
-  }
-
-  // 14. Milkshakes
-  if (name.includes('shake') || name.includes('milkshake')) {
-    return drinksShakePhoto;
-  }
-
-  // 15. Desserts & IJs
-  if (
-    cat.includes('dessert') ||
-    cat.includes('ijs') ||
-    name.includes('sundae') ||
-    name.includes('flurry') ||
-    name.includes('softijs') ||
-    name.includes(' ijs') ||
-    name.includes('mcflurry') ||
-    name.includes('vanille-ijs') ||
-    name.includes('brownie')
-  ) {
-    return dessertIcecreamPhoto;
-  }
-
-  // 16. Specifieke koude dranken (geen hue-rotated cola meer!)
-  if (name.includes('fanta orange')) {
-    return orangeSodaPhoto;
-  }
-  if (name.includes('red bull') || name.includes('monster') || name.includes('energy')) {
-    return energyDrinkPhoto;
-  }
-  if (name.includes('fuze tea') || name.includes('ice tea')) {
-    return icedTeaPhoto;
-  }
-  if (name.includes('jus') || name.includes('appelsap')) {
-    return orangeJuicePhoto;
-  }
-  if (
-    name.includes('fanta cassis') ||
-    name.includes('fernandes rood') ||
-    name.includes('fristi') ||
-    name.includes('mogu mogu')
-  ) {
-    return berrySodaPhoto;
-  }
-  if (
-    name.includes('sprite') ||
-    name.includes('spa ') ||
-    name.includes('chaudfontaine') ||
-    name.includes('fernandes groen') ||
-    name.includes('water')
-  ) {
-    return clearSparklingPhoto;
-  }
-  if (cat.includes('koude dranken') || cat.includes('drank') || name.includes('cola') || name.includes('fris')) {
-    return coldColaPhoto;
-  }
-
-  // 17. Specifieke snacks (bitterballen, kaasstengels, mozzarella sticks, uienringen)
-  if (name.includes('bitterbal')) {
-    return dutchBitterballenPhoto;
-  }
-  if (name.includes('mozzarella') || name.includes('kaasstengel') || name.includes('kaas tops')) {
-    return mozzarellaSticksPhoto;
-  }
-  if (name.includes('uienringen')) {
-    return onionRingsPhoto;
-  }
-
-  // 18. Kip Nuggets, Tenders, Wings & Popcorn
-  if (
-    name.includes('nugget') ||
-    name.includes('tender') ||
-    name.includes('wing') ||
-    name.includes('popcorn') ||
-    name.includes('sharebox')
-  ) {
-    return chickenNuggetsPhoto;
-  }
-
-  // 19. Frietvarianten (loaded / oorlog / truffel / boeren / zoete aardappel / krulfriet)
-  if (
-    name.includes('loaded') ||
-    name.includes('oorlog') ||
-    name.includes('truffel & parmezaan') && name.includes('friet') ||
-    name.includes('boeren werkfriet')
-  ) {
-    return loadedFriesPhoto;
-  }
-  if (name.includes('zoete aardappel') || name.includes('twister') || name.includes('krulfriet')) {
-    return sweetPotatoFriesPhoto;
-  }
-  if (cat.includes('friet') || cat.includes('sides') || name.includes('friet') || name.includes('patat')) {
+  // C. Friet & Sides (bijv. 'Boeren WerkFriet Mayo & Bieslook' en 'Friet Oorlog' blijven altijd friet!)
+  if (cat.includes('friet') || cat.includes('sides')) {
+    if (name.includes('appelpartje')) return appleSlicesPhoto;
+    if (name.includes('salade') || name.includes('salad')) return caesarSaladPhoto;
+    if (
+      name.includes('loaded') ||
+      name.includes('oorlog') ||
+      name.includes('truffel') ||
+      name.includes('boeren')
+    ) {
+      return loadedFriesPhoto;
+    }
+    if (name.includes('zoete aardappel') || name.includes('twister') || name.includes('krulfriet')) {
+      return sweetPotatoFriesPhoto;
+    }
     return friesSnacksPhoto;
   }
 
-  // 20. Visburgers (eigen foto, geen kipburger meer!)
-  if (name.includes('fish') || name.includes('vis')) {
-    return crispyFishBurgerPhoto;
+  // D. Chicken & Snacks
+  if (cat.includes('chicken') || cat.includes('snacks')) {
+    if (name.includes('bitterbal')) return dutchBitterballenPhoto;
+    if (name.includes('mozzarella') || name.includes('kaasstengel') || name.includes('kaas tops')) {
+      return mozzarellaSticksPhoto;
+    }
+    if (name.includes('uienringen')) return onionRingsPhoto;
+    return chickenNuggetsPhoto;
   }
 
-  // 21. Kipburgers
-  if (name.includes('chicken') || name.includes('kip')) {
-    return crispyChickenBurgerPhoto;
+  // E. Desserts & IJs / IJs & Specials (bijv. 'WerkSundae Aardbeiensaus' blijft altijd ijs!)
+  if (cat.includes('dessert') || cat.includes('ijs')) {
+    if (name.includes('donut')) return donutAssortedPhoto;
+    if (name.includes('apple pie') || name.includes('choco pie') || name.includes('kersen pie') || name.includes('appeltaart') || name.includes('taart')) {
+      return applePieSlicePhoto;
+    }
+    if (name.includes('milkshake') || name.includes('shake')) return drinksShakePhoto;
+    if (name.includes('bossche bol')) return bosscheBolPhoto;
+    if (name.includes('pannenkoek') || name.includes('poffertje')) return miniPancakesPhoto;
+    return dessertIcecreamPhoto;
   }
 
-  // 22. Hollandse koeken & cookies (eigen foto, niet alles stroopwafel!)
-  if (
-    name.includes('gevulde koek') ||
-    name.includes('amandelkoek') ||
-    name.includes('glazuurkoek') ||
-    name.includes('kano') ||
-    name.includes('boterkoek') ||
-    name.includes('speculaas') ||
-    name.includes('cookie') ||
-    name.includes('bokkenpoot') ||
-    name.includes('kletskop') ||
-    name.includes('makron') ||
-    name.includes('krakeling') ||
-    cat.includes('luxe hollandse koeken') ||
-    cat.includes('koek bites')
-  ) {
+  // F. WerkMeal Kids
+  if (cat.includes('werkmeal') || cat.includes('kids')) {
+    if (name.includes('pannenkoek') || name.includes('poffertje')) return miniPancakesPhoto;
+    if (name.includes('vis') || name.includes('fish')) return crispyFishBurgerPhoto;
+    if (name.includes('wrap')) return tortillaWrapPhoto;
+    if (name.includes('nugget')) return chickenNuggetsPhoto;
+    if (name.includes('kip') || name.includes('chicken')) return crispyChickenBurgerPhoto;
+    return burgerPhoto;
+  }
+
+  // G. Koude Dranken & WerkShakes
+  if (cat.includes('koude dranken') || cat.includes('energy')) {
+    if (name.includes('ijskoffie') || name.includes('frappé') || name.includes('frappe')) return icedCoffeePhoto;
+    if (name.includes('chocomel')) return chocolateMilkPhoto;
+    if (name.includes('shake') || name.includes('milkshake')) return drinksShakePhoto;
+    if (name.includes('fanta orange')) return orangeSodaPhoto;
+    if (name.includes('red bull') || name.includes('monster') || name.includes('energy')) return energyDrinkPhoto;
+    if (name.includes('fuze tea') || name.includes('ice tea')) return icedTeaPhoto;
+    if (name.includes('jus') || name.includes('appelsap')) return orangeJuicePhoto;
+    if (name.includes('fanta cassis') || name.includes('fernandes rood') || name.includes('fristi') || name.includes('mogu mogu')) {
+      return berrySodaPhoto;
+    }
+    if (name.includes('sprite') || name.includes('spa ') || name.includes('chaudfontaine') || name.includes('fernandes groen') || name.includes('water')) {
+      return clearSparklingPhoto;
+    }
+    return coldColaPhoto;
+  }
+
+  // H. Warme Dranken & Koffie
+  if (cat.includes('warme dranken') || cat.includes('koffie')) {
+    if (name.includes('thee') || name.includes('muntthee') || name.includes('earl grey') || name.includes('gember') || name.includes('chocomel')) {
+      return mintTeaChocoPhoto;
+    }
+    return coffeeBakeryPhoto;
+  }
+
+  // I. Koekploeg: Stroopwafels, Luxe Hollandse Koeken, Koek Bites, Cadeaus
+  if (cat.includes('luxe hollandse koeken') || cat.includes('koek bites')) {
+    if (name.includes('bossche bol')) return bosscheBolPhoto;
+    if (name.includes('appeltaart') || name.includes('taart')) return applePieSlicePhoto;
     return dutchCookiesPhoto;
   }
-
-  // 23. Stroopwafels & cadeau-blikken
-  if (
-    cat.includes('stroopwafel') ||
-    cat.includes('koek') ||
-    cat.includes('cadeau') ||
-    name.includes('stroopwafel') ||
-    name.includes('bewaarblik') ||
-    name.includes('familiebox') ||
-    prod.brand === 'koekploeg' ||
-    prod.id >= 200
-  ) {
+  if (cat.includes('stroopwafel') || cat.includes('voordeel & cadeaus') || cat.includes('cadeau')) {
     return koekStroopwafelPhoto;
   }
 
-  // 24. Burgers & overige hoofdgerechten
+  // J. Voordeelmenu's (per merk en inhoud)
+  if (cat.includes('voordeel')) {
+    if (prod.brand === 'koekploeg' || prod.id >= 200) {
+      if (name.includes('zoete pauze')) return dessertIcecreamPhoto;
+      if (name.includes('koffietafel')) return coffeeBakeryPhoto;
+      if (name.includes('hollandse koek')) return dutchCookiesPhoto;
+      return koekStroopwafelPhoto;
+    }
+    if (name.includes('koffie')) return coffeeBakeryPhoto;
+    if (name.includes('nugget')) return chickenNuggetsPhoto;
+    if (name.includes('chicken') || name.includes('kip')) return crispyChickenBurgerPhoto;
+    return burgerPhoto;
+  }
+
+  // K. Fallback voor custom/overige categorieën (bijv. eigen producten uit Manager-scherm)
+  if (name.includes('appelpartje')) return appleSlicesPhoto;
+  if (name.includes('pannenkoek') || name.includes('poffertje')) return miniPancakesPhoto;
+  if (name.includes('bossche bol')) return bosscheBolPhoto;
+  if (name.includes('donut')) return donutAssortedPhoto;
+  if (name.includes('appeltaart') || name.includes('apple pie') || name.includes('kersen pie') || name.includes('choco pie') || name.includes('taart')) return applePieSlicePhoto;
+  if (name.includes('salade') || name.includes('salad')) return caesarSaladPhoto;
+  if (name.includes('burger')) {
+    if (name.includes('fish') || name.includes('vis')) return crispyFishBurgerPhoto;
+    if (name.includes('chicken') || name.includes('kip')) return crispyChickenBurgerPhoto;
+    return burgerPhoto;
+  }
+  if (name.includes('wrap')) return tortillaWrapPhoto;
+  if (name.includes('friet') || name.includes('patat')) {
+    if (name.includes('loaded') || name.includes('oorlog') || name.includes('truffel') || name.includes('boeren')) return loadedFriesPhoto;
+    if (name.includes('zoete aardappel') || name.includes('twister') || name.includes('krulfriet')) return sweetPotatoFriesPhoto;
+    return friesSnacksPhoto;
+  }
+  if (name.includes('sundae') || name.includes('flurry') || name.includes('softijs') || name.includes(' ijs')) return dessertIcecreamPhoto;
+  if (name.includes('shake') || name.includes('milkshake')) return drinksShakePhoto;
+  if (name.includes('ijskoffie') || name.includes('frappé') || name.includes('frappe')) return icedCoffeePhoto;
+  if (name.includes('warme chocomel') || name.includes('thee') || name.includes('muntthee') || name.includes('earl grey')) return mintTeaChocoPhoto;
+  if (name.includes('koffie') || name.includes('cappuccino') || name.includes('espresso') || name.includes('latte')) return coffeeBakeryPhoto;
+  if (name.includes('chocomel')) return chocolateMilkPhoto;
+  if (name.includes('fanta orange')) return orangeSodaPhoto;
+  if (name.includes('red bull') || name.includes('monster') || name.includes('energy')) return energyDrinkPhoto;
+  if (name.includes('fuze tea') || name.includes('ice tea')) return icedTeaPhoto;
+  if (name.includes('jus') || name.includes('appelsap')) return orangeJuicePhoto;
+  if (name.includes('fanta cassis') || name.includes('fernandes rood') || name.includes('fristi') || name.includes('mogu mogu')) return berrySodaPhoto;
+  if (name.includes('sprite') || name.includes('spa ') || name.includes('chaudfontaine') || name.includes('water')) return clearSparklingPhoto;
+  if (name.includes('cola')) return coldColaPhoto;
+  if (name.includes('bitterbal')) return dutchBitterballenPhoto;
+  if (name.includes('mozzarella') || name.includes('kaasstengel') || name.includes('kaas tops')) return mozzarellaSticksPhoto;
+  if (name.includes('uienringen')) return onionRingsPhoto;
+  if (name.includes('nugget') || name.includes('tender') || name.includes('wing')) return chickenNuggetsPhoto;
+  if (name.includes('mayo') || name.includes('ketchup') || name.includes('fritessaus') || name.includes('joppiesaus') || name.includes('satésaus') || name.includes('satesaus')) return dippingSaucesPhoto;
+  if (name.includes('stroopwafel') || prod.brand === 'koekploeg' || prod.id >= 200) return koekStroopwafelPhoto;
+  if (name.includes('koek') || name.includes('cookie')) return dutchCookiesPhoto;
+
   return burgerPhoto;
 }
 
