@@ -100,7 +100,16 @@ const MainLayout: React.FC = () => {
     anyoneSpeaking: false
   });
   const [mobileOrderLookupMode, setMobileOrderLookupMode] = useState<boolean>(false);
-  const [mobileWerkPayMode, setMobileWerkPayMode] = useState<boolean>(false);
+  const [mobileWerkPayMode, setMobileWerkPayMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const p = new URLSearchParams(window.location.search);
+      const m = (p.get('mode') || '').toLowerCase();
+      return m === 'werkpay' || m === 'bank' || Number(p.get('pay_amount') || 0) > 0;
+    } catch {
+      return false;
+    }
+  });
   const [mobileManagerMode, setMobileManagerMode] = useState<boolean>(false);
   const [isSmallScreen, setIsSmallScreen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;

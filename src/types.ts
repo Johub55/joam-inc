@@ -591,6 +591,17 @@ export interface CustomerDisplayPaymentInput {
   ts: number;
 }
 
+export interface QrPaymentReceipt {
+  id: string;
+  orderNo?: number;
+  amount: number;
+  fromUsername: string;
+  fromHolder: string;
+  toMerchant: string;
+  txId: string | number;
+  ts: number;
+}
+
 export interface PortoChannel {
   id: string;
   label: string;

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { euro, formatCardUid } from '../../services/store';
-import type { RecurringTransfer } from '../../types';
+import type { QrPaymentReceipt, RecurringTransfer } from '../../types';
+import { sendQrPaymentReceiptToSession } from '../../services/firestoreSync';
 import { 
   CreditCard, 
   ArrowUpRight, 
@@ -173,22 +174,78 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
     return 30 * 24 * 60 * 60 * 1000;
   };
 
-  // Prefill transfer form when opened via Counter Customer Display payment QR
-  useEffect(() => {
+  interface PendingPayRequest {
+    amount: number;
+    orderNo?: number;
+    kassaId?: string;
+    to: string;
+    merchantLabel: string;
+    merchantEmoji: string;
+    note: string;
+  }
+
+  const normalizeMerchantInfo = (rawTo: string) => {
+    const clean = (rawTo || 'werkdonalds').trim().replace(/^@+/, '');
+    const low = clean.toLowerCase();
+    if (low.includes('koekploeg')) {
+      return { to: 'koekploeg', merchantLabel: 'De Koekploeg', merchantEmoji: '🧇' };
+    }
+    if (low.includes('werkdonalds') || low === 'werkpay kassa') {
+      return { to: 'werkdonalds', merchantLabel: 'Werkdonalds', merchantEmoji: '🍔' };
+    }
+    return { to: clean, merchantLabel: clean, merchantEmoji: '💳' };
+  };
+
+  const [pendingPayRequest, setPendingPayRequest] = useState<PendingPayRequest | null>(() => {
+    if (typeof window === 'undefined') return null;
     try {
       const params = new URLSearchParams(window.location.search);
-      const payAmt = params.get('pay_amount');
-      const payOrder = params.get('pay_order');
-      const payTo = params.get('pay_to') || 'werkdonalds';
-      if (payAmt && Number(payAmt) > 0) {
-        setTransferAmount(Number(payAmt).toFixed(2));
-        setTransferTarget(payTo);
-        setTransferNote(payOrder ? `Betaling bon #${payOrder}` : 'WerkPay QR-betaling');
-        setMobileTab('transfer');
-        showToast(`Betaalverzoek (€${Number(payAmt).toFixed(2)}) klaargezet vanuit QR!`, 'info');
+      const payAmt = Number(params.get('pay_amount') || 0);
+      if (Number.isFinite(payAmt) && payAmt > 0) {
+        const rawOrder = params.get('pay_order');
+        const parsedOrder = rawOrder && /^\d+$/.test(rawOrder) ? Number(rawOrder) : undefined;
+        const kassaId = (params.get('pay_kassa') || '').trim() || undefined;
+        const rawTo = params.get('pay_to') || 'werkdonalds';
+        const info = normalizeMerchantInfo(rawTo);
+        const noteParam = (params.get('pay_note') || '').trim();
+        const req: PendingPayRequest = {
+          amount: Math.round(payAmt * 100) / 100,
+          orderNo: parsedOrder,
+          kassaId,
+          to: info.to,
+          merchantLabel: info.merchantLabel,
+          merchantEmoji: info.merchantEmoji,
+          note: noteParam || (parsedOrder ? `Betaling bon #${parsedOrder}` : `WerkPay betaalverzoek ${info.merchantLabel}`)
+        };
+        sessionStorage.setItem('wd_pending_pay_req_v1', JSON.stringify(req));
+        return req;
       }
+      const saved = sessionStorage.getItem('wd_pending_pay_req_v1');
+      return saved ? (JSON.parse(saved) as PendingPayRequest) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [payingRequestBusy, setPayingRequestBusy] = useState<boolean>(false);
+
+  const clearPendingPayRequest = () => {
+    setPendingPayRequest(null);
+    try {
+      sessionStorage.removeItem('wd_pending_pay_req_v1');
+      const u = new URL(window.location.href);
+      ['pay_amount', 'pay_order', 'pay_kassa', 'pay_to', 'pay_note'].forEach(k => u.searchParams.delete(k));
+      window.history.replaceState({}, '', u.toString());
     } catch {}
-  }, []);
+  };
+
+  // Prefill transfer form when opened via Counter Customer Display payment QR or shared WerkPin link
+  useEffect(() => {
+    if (!pendingPayRequest) return;
+    setTransferAmount(pendingPayRequest.amount.toFixed(2));
+    setTransferTarget(pendingPayRequest.to);
+    setTransferNote(pendingPayRequest.note);
+    setMobileTab('transfer');
+  }, [pendingPayRequest]);
 
   // Process due recurring transfers automatically when logged in (skipped when account is frozen)
   useEffect(() => {
@@ -421,24 +478,69 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
     setTimeout(() => setDepositMsg(null), 4000);
   };
 
+  const notifyKassaPaymentReceipt = async (
+    req: PendingPayRequest,
+    txId: string | number,
+    toMerchant: string
+  ) => {
+    if (!currentBankAccount) return;
+    const receipt: QrPaymentReceipt = {
+      id: `qpr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      orderNo: req.orderNo,
+      amount: req.amount,
+      fromUsername: currentBankAccount.username,
+      fromHolder: currentBankAccount.account_holder || currentBankAccount.username,
+      toMerchant,
+      txId,
+      ts: Date.now()
+    };
+    try {
+      if ('BroadcastChannel' in window) {
+        const ch = new BroadcastChannel('wd_customer_display_sync');
+        ch.postMessage({
+          type: 'QR_PAYMENT_RECEIPT',
+          targetTerminalId: req.kassaId,
+          receipt
+        });
+        ch.close();
+      }
+    } catch {}
+    if (req.kassaId && !/^\d{4}$/.test(req.kassaId)) {
+      sendQrPaymentReceiptToSession(req.kassaId, receipt).catch(() => {});
+    }
+  };
+
   const executeTransfer = async (target: string, amt: number, note: string) => {
     const res = await transferWerkPay(target, amt, note);
     setTransferFeedbackOk(res.success);
     setTransferFeedback(res.message);
     if (res.success) {
+      // If this payment matches the active betaalverzoek, notify the kassa & clear it!
+      if (
+        pendingPayRequest &&
+        Math.abs(amt - pendingPayRequest.amount) < 0.02 &&
+        res.txId
+      ) {
+        await notifyKassaPaymentReceipt(
+          pendingPayRequest,
+          res.txId,
+          res.recipientLabel || pendingPayRequest.merchantLabel
+        );
+        clearPendingPayRequest();
+      }
       setTransferTarget('');
       setTransferAmount('');
       setTransferNote('');
       showToast(res.message, 'success');
     }
     setTimeout(() => setTransferFeedback(''), 5000);
+    return res;
   };
 
-  const handleTransfer = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const triggerTransferWithChecks = async (targetRaw: string, amtRaw: number, noteRaw: string) => {
     if (!currentBankAccount) return;
-    const amt = Math.round(parseFloat(transferAmount) * 100) / 100;
-    const target = transferTarget.trim();
+    const amt = Math.round(amtRaw * 100) / 100;
+    const target = targetRaw.trim();
     if (!target || !Number.isFinite(amt) || amt <= 0) return;
 
     const remLockMs = getPinLockoutRemainingMs(currentBankAccount.username);
@@ -469,17 +571,39 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
           String(a.username || '').trim().toLowerCase() === qLower ||
           String(a.card_uid || '').replace(/\s+/g, '').toLowerCase() === qLower.replace(/\s+/g, '')
       );
+      const merchantInfo = !matched && (qLower.includes('werkdonalds') || qLower.includes('koekploeg'))
+        ? normalizeMerchantInfo(qLower)
+        : null;
       setPendingTransfer({
         target,
-        recipientLabel: matched?.account_holder || target,
-        recipientUsername: matched?.username,
+        recipientLabel: matched?.account_holder || (merchantInfo ? `${merchantInfo.merchantLabel} Kassa` : target),
+        recipientUsername: matched?.username || (merchantInfo ? merchantInfo.to : undefined),
         amount: amt,
-        note: transferNote
+        note: noteRaw
       });
       return;
     }
 
-    await executeTransfer(target, amt, transferNote);
+    await executeTransfer(target, amt, noteRaw);
+  };
+
+  const handlePayPendingRequest = async () => {
+    if (!pendingPayRequest || !currentBankAccount) return;
+    setPayingRequestBusy(true);
+    try {
+      await triggerTransferWithChecks(
+        pendingPayRequest.to,
+        pendingPayRequest.amount,
+        pendingPayRequest.note
+      );
+    } finally {
+      setPayingRequestBusy(false);
+    }
+  };
+
+  const handleTransfer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await triggerTransferWithChecks(transferTarget, parseFloat(transferAmount), transferNote);
   };
 
   const handleChangePin = async (e: React.FormEvent) => {
@@ -687,7 +811,32 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
 
       {/* If Not Logged In */}
       {!currentBankAccount ? (
-        <div className={`max-w-xl w-full mx-auto ${compactMobile ? 'my-4 px-3.5' : 'my-auto'}`}>
+        <div className={`max-w-xl w-full mx-auto space-y-3 ${compactMobile ? 'my-4 px-3.5' : 'my-auto'}`}>
+        {pendingPayRequest && (
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-slate-900 to-slate-900 border-2 border-amber-400/50 flex items-center justify-between gap-3 shadow-xl">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-2xl shrink-0">
+                {pendingPayRequest.merchantEmoji}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                  Betaalverzoek {pendingPayRequest.orderNo ? `· Bon #${pendingPayRequest.orderNo}` : ''}
+                </div>
+                <div className="font-black text-white text-sm truncate">
+                  {pendingPayRequest.merchantLabel}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Log in om direct te betalen
+                </div>
+              </div>
+            </div>
+            <div className="text-right shrink-0">
+              <div className="text-xl font-black text-emerald-400 tabular-nums">
+                {euro(pendingPayRequest.amount)}
+              </div>
+            </div>
+          </div>
+        )}
         <div className="p-5 sm:p-6 bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl space-y-5">
           {authTab === 'login' ? (
             <>
@@ -976,6 +1125,53 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
         </div>
       ) : (
         /* Logged In Wallet View */
+        <div className="space-y-4">
+          {pendingPayRequest && (
+            <div className={`${compactMobile ? 'max-w-md mx-auto mt-3 px-3.5' : ''}`}>
+              <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-amber-500/20 via-slate-900 to-emerald-950/40 border-2 border-amber-400/60 shadow-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-400/20 border border-amber-400/50 flex items-center justify-center text-2xl shrink-0">
+                    {pendingPayRequest.merchantEmoji}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                      Openstaand Betaalverzoek {pendingPayRequest.orderNo ? `· Bon #${pendingPayRequest.orderNo}` : ''}
+                    </div>
+                    <div className="text-base sm:text-lg font-black text-white truncate">
+                      {pendingPayRequest.merchantLabel}
+                    </div>
+                    <div className="text-xs text-slate-300 truncate">
+                      {pendingPayRequest.note}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                  <div className="text-left sm:text-right">
+                    <div className="text-[10px] uppercase font-bold text-slate-400">Bedrag</div>
+                    <div className="text-2xl font-black text-emerald-400 tabular-nums leading-none">
+                      {euro(pendingPayRequest.amount)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={payingRequestBusy || Boolean(currentBankAccount.is_frozen) || pinLockSeconds > 0}
+                    onClick={handlePayPendingRequest}
+                    className="px-4 py-2.5 rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm shadow-lg transition shrink-0"
+                  >
+                    {payingRequestBusy ? 'Bezig...' : 'Nu Betalen'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearPendingPayRequest}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                    title="Betaalverzoek sluiten"
+                  >
+                    <XCircle className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         <div className={compactMobile ? 'max-w-md w-full mx-auto p-3.5 space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-6'}>
           
           {/* LEFT 5 COLS: Digital Bank Card & Transactions */}
@@ -1455,16 +1651,47 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
               </h3>
 
               <form onSubmit={handleTransfer} className="space-y-3 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTransferTarget('werkdonalds');
+                      if (!transferNote) setTransferNote('WerkPay betaalverzoek Werkdonalds');
+                    }}
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold transition ${
+                      transferTarget.toLowerCase().includes('werkdonalds')
+                        ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    🍔 Werkdonalds
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTransferTarget('koekploeg');
+                      if (!transferNote) setTransferNote('WerkPay betaalverzoek De Koekploeg');
+                    }}
+                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold transition ${
+                      transferTarget.toLowerCase().includes('koekploeg')
+                        ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    🧇 De Koekploeg
+                  </button>
+                </div>
+
                 <div>
                   <label className="text-slate-400 font-bold block mb-1">
-                    Ontvanger (Gebruikersnaam of Kaart-UID)
+                    Ontvanger (Gebruikersnaam, Kaart-UID of Winkel)
                   </label>
                   <input
                     type="text"
                     required
                     value={transferTarget}
                     onChange={e => setTransferTarget(e.target.value)}
-                    placeholder="Gebruikersnaam of kaartnummer..."
+                    placeholder="bijv. werkdonalds, gebruikersnaam of kaart-UID..."
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-white font-mono focus:outline-none focus:border-cyan-400"
                   />
                 </div>
@@ -1720,6 +1947,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
 
           </div>
 
+        </div>
         </div>
       )}
 

@@ -69,6 +69,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
     setPosScreen,
     customBranding,
     brandConfig,
+    activeBrand,
     currentPosUser
   } = useApp();
 
@@ -1268,6 +1269,7 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                     u.searchParams.set('mode', 'werkpay');
                     u.searchParams.set('pay_amount', displayActivePayment.total.toFixed(2));
                     u.searchParams.set('pay_order', String(displayActivePayment.orderNo));
+                    u.searchParams.set('pay_to', activeBrand === 'koekploeg' ? 'koekploeg' : 'werkdonalds');
                     u.searchParams.set('pay_kassa', resolvedTerminalId || deviceId);
                     payUrl = u.toString();
                   } catch {}
@@ -1565,7 +1567,8 @@ export const CounterCustomerDisplayScreen: React.FC = () => {
                     u.searchParams.set('mode', 'werkpay');
                     u.searchParams.set('pay_amount', finalTotal.toFixed(2));
                     u.searchParams.set('pay_order', String(displayOrderNo));
-                    u.searchParams.set('pay_kassa', linkedTerminalId || deviceId);
+                    u.searchParams.set('pay_to', activeBrand === 'koekploeg' ? 'koekploeg' : 'werkdonalds');
+                    u.searchParams.set('pay_kassa', resolvedTerminalId || deviceId);
                     payUrl = u.toString();
                   } catch {}
                   return payUrl ? (

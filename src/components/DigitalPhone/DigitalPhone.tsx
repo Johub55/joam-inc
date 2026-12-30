@@ -51,7 +51,7 @@ import {
   getLoyaltyCustomers, 
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
-  deductCoinsFromCustomer,
+  redeemRewardForCustomer,
   getLoyaltyCustomerNfcUids,
   linkNfcUidToLoyaltyCustomer,
   unlinkNfcUidFromLoyaltyCustomer
@@ -3169,7 +3169,7 @@ export const DigitalPhone: React.FC = () => {
                       {redeemedVoucher && (
                         <div className="p-3 bg-gradient-to-r from-emerald-950 to-slate-900 border border-emerald-500/40 rounded-2xl space-y-1.5 animate-in fade-in zoom-in duration-200 shadow-lg">
                           <div className="flex items-center justify-between text-[9px] font-black text-emerald-400 uppercase tracking-wider">
-                            <span>🎉 VOUCHER INGELOST!</span>
+                            <span>🎉 OPGESLAGEN IN ACCOUNT!</span>
                             <span className="font-mono text-emerald-300">GELDIG</span>
                           </div>
                           <div className="flex items-center gap-2">
@@ -3181,9 +3181,38 @@ export const DigitalPhone: React.FC = () => {
                               </div>
                             </div>
                           </div>
-                          <p className="text-[9px] text-slate-400">Scan deze code bij de kassa of bestelzuil voor jouw gratis item/korting.</p>
+                          <p className="text-[9px] text-slate-400">Deze voucher staat op je account en kun je bij de kassa direct kiezen bij je bestelling.</p>
                         </div>
                       )}
+
+                      {/* SAVED ACTIVE VOUCHERS ON ACCOUNT */}
+                      {(() => {
+                        const activeVouchers = (loyaltyUser.vouchers || []).filter(v => v.status === 'active');
+                        if (activeVouchers.length === 0) return null;
+                        return (
+                          <div className="p-2.5 bg-slate-900 border border-amber-500/30 rounded-2xl space-y-1.5">
+                            <span className="text-[10px] font-black text-amber-300 uppercase tracking-wider block">
+                              🎟️ Mijn Vouchers ({activeVouchers.length})
+                            </span>
+                            <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                              {activeVouchers.map(v => (
+                                <div key={v.id} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-slate-950 border border-slate-800">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-base shrink-0">{v.emoji || '🎟️'}</span>
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-[11px] text-white truncate">{v.title}</div>
+                                      <div className="text-[9px] font-mono text-amber-300 truncate">{v.code}</div>
+                                    </div>
+                                  </div>
+                                  <span className="text-[8px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-black uppercase shrink-0">
+                                    Klaar
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {/* REWARDS CATALOG */}
                       <div className="space-y-2">
@@ -3214,17 +3243,19 @@ export const DigitalPhone: React.FC = () => {
                                   disabled={!canAfford}
                                   onClick={() => {
                                     playClick();
-                                    const updated = deductCoinsFromCustomer(loyaltyUser.phone, rew.coinsCost);
-                                    if (updated) {
-                                      setLoyaltyUser(updated);
-                                      const code = `WD-LOYAL-${Math.floor(1000 + Math.random() * 9000)}`;
-                                      setRedeemedVoucher({
-                                        title: rew.title,
-                                        code,
-                                        emoji: rew.emoji
-                                      });
-                                      try { AudioFX.bell(); } catch {}
+                                    const result = redeemRewardForCustomer(loyaltyUser.phone, rew);
+                                    if (result.error || !result.customer || !result.voucher) {
+                                      showToast(result.error || 'Kon beloning niet inwisselen.', 'warning');
+                                      return;
                                     }
+                                    setLoyaltyUser(result.customer);
+                                    setRedeemedVoucher({
+                                      title: rew.title,
+                                      code: result.voucher.code,
+                                      emoji: rew.emoji
+                                    });
+                                    showToast(`Voucher ${result.voucher.code} opgeslagen op je account!`, 'success');
+                                    try { AudioFX.bell(); } catch {}
                                   }}
                                   className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black transition shrink-0 active:scale-95 ${
                                     canAfford

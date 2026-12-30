@@ -140,21 +140,28 @@ export function calculateDiscount(
     }
 
     let discount = 0;
-    if (foundVoucher.discountType === 'fixed_discount') {
-      discount = Math.min(subtotal, foundVoucher.discountVal);
-    } else if (foundVoucher.discountType === 'percent_discount') {
-      discount = (subtotal * foundVoucher.discountVal) / 100;
-    } else if (foundVoucher.discountType === 'free_item') {
-      // Find matching item in cart or grant value
-      const matchingItem = items.find(it => 
-        it.name.toLowerCase().includes(foundVoucher!.freeItemName?.toLowerCase() || '') ||
-        (foundVoucher!.freeItemName && it.name.toLowerCase().includes('wafel') && foundVoucher!.freeItemName.toLowerCase().includes('wafel'))
-      );
+    const vType = foundVoucher.discountType || (foundVoucher.freeItemName ? 'free_item' : 'fixed_discount');
+    const vVal = Number.isFinite(Number(foundVoucher.discountVal)) ? Number(foundVoucher.discountVal) : 0;
+
+    if (vType === 'fixed_discount') {
+      discount = Math.min(subtotal, Math.max(0, vVal));
+    } else if (vType === 'percent_discount') {
+      discount = Math.min(subtotal, (subtotal * Math.max(0, vVal)) / 100);
+    } else if (vType === 'free_item') {
+      const targetName = (foundVoucher.freeItemName || '').trim().toLowerCase();
+      const matchingItem = targetName
+        ? items.find(it =>
+            it.name.toLowerCase().includes(targetName) ||
+            (it.name.toLowerCase().includes('wafel') && targetName.includes('wafel'))
+          )
+        : undefined;
       if (matchingItem) {
-        discount = matchingItem.price;
+        discount = Math.min(subtotal, matchingItem.price);
       } else {
-        discount = foundVoucher.discountVal || 3.00;
+        discount = Math.min(subtotal, vVal > 0 ? vVal : 3.00);
       }
+    } else if (vVal > 0) {
+      discount = Math.min(subtotal, vVal);
     }
 
     return {

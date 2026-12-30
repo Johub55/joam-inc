@@ -1155,16 +1155,28 @@ export const SumUpTerminalScreen: React.FC<SumUpTerminalScreenProps> = ({
       showToast('Voer eerst een bedrag in om te delen.', 'error');
       return;
     }
-    const text = `Betaalverzoek ${displayBrandName}: ${euro(finalTotal)} — ${description.trim() || 'WerkPin Betaling'} (Bon #${orderNo})`;
+    const noteText = description.trim() || 'WerkPin Betaling';
+    let payUrl = '';
+    try {
+      const u = new URL(window.location.href);
+      u.search = '';
+      u.searchParams.set('mode', 'werkpay');
+      u.searchParams.set('pay_amount', finalTotal.toFixed(2));
+      u.searchParams.set('pay_order', String(orderNo));
+      u.searchParams.set('pay_to', activeBrand === 'koekploeg' ? 'koekploeg' : 'werkdonalds');
+      u.searchParams.set('pay_note', `${noteText} (Bon #${orderNo})`);
+      payUrl = u.toString();
+    } catch {}
+    const text = `Betaalverzoek ${displayBrandName}: ${euro(finalTotal)} — ${noteText} (Bon #${orderNo})${payUrl ? `\n${payUrl}` : ''}`;
     if (typeof navigator.share === 'function') {
       try {
-        await navigator.share({ title: `${displayBrandName} Betaalverzoek`, text });
+        await navigator.share({ title: `${displayBrandName} Betaalverzoek`, text, ...(payUrl ? { url: payUrl } : {}) });
         return;
       } catch {}
     }
     try {
       await navigator.clipboard.writeText(text);
-      showToast('Betaalverzoek gekopieerd naar klembord!', 'success');
+      showToast('Betaalverzoek met betaallink gekopieerd!', 'success');
     } catch {
       showToast(text, 'info');
     }

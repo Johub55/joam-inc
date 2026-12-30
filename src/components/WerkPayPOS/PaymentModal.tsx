@@ -28,8 +28,8 @@ import {
   unregisterInTabClaimToken,
   fsSubscribeDoc,
 } from '../../services/firebase';
-import { sessionDocId, sendCustomerPaymentInputToSession } from '../../services/firestoreSync';
-import { CashPaymentRequest, CustomerDisplayPaymentInput } from '../../types';
+import { sessionDocId, sendCustomerPaymentInputToSession, sendQrPaymentReceiptToSession } from '../../services/firestoreSync';
+import { CashPaymentRequest, CustomerDisplayPaymentInput, QrPaymentReceipt } from '../../types';
 import { 
   LoyaltyCustomer, 
   LoyaltyReward,
@@ -38,7 +38,7 @@ import {
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
   addCoinsToCustomer, 
-  deductCoinsFromCustomer,
+  redeemRewardForCustomer,
   getLoyaltyCustomerNfcUids
 } from '../../services/loyalty';
 import { LoyaltyNfcModal } from './LoyaltyNfcModal';
@@ -259,7 +259,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
   const finalTotal = Math.max(0, rawSubtotal - discountAmount);
 
   const lastHandledCustomerInputIdRef = useRef<string>('');
+  const lastHandledQrReceiptIdRef = useRef<string>('');
   const [filledByCustomerScreen, setFilledByCustomerScreen] = useState<boolean>(false);
+  const [qrPaymentReceipt, setQrPaymentReceipt] = useState<QrPaymentReceipt | null>(null);
 
   // Sync live payment state (plus WerkLoyalty ONLY when cashier selected a customer!) to paired Kassa Klanten Scherm
   useEffect(() => {
@@ -360,6 +362,20 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
       }
     };
 
+    const applyQrReceipt = (receipt: QrPaymentReceipt | null | undefined, fromCloud: boolean) => {
+      if (!receipt || !receipt.id || receipt.id === lastHandledQrReceiptIdRef.current) return;
+      if (Date.now() - Number(receipt.ts || 0) > 600000) return;
+      lastHandledQrReceiptIdRef.current = receipt.id;
+      setQrPaymentReceipt(receipt);
+      setPaymentMethod('workpay');
+      setErrorMessage('');
+      try { AudioFX.success(); } catch {}
+      showToast(`WerkPay betaling ontvangen van @${receipt.fromUsername} (${euro(receipt.amount)})!`, 'success');
+      if (fromCloud && deviceId) {
+        sendQrPaymentReceiptToSession(deviceId, null).catch(() => {});
+      }
+    };
+
     let ch: BroadcastChannel | null = null;
     try {
       if ('BroadcastChannel' in window) {
@@ -369,6 +385,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
           if (data?.type === 'CUSTOMER_PAYMENT_INPUT' && data?.input) {
             if (!data.targetTerminalId || data.targetTerminalId === deviceId) {
               applyCustomerInput(data.input as CustomerDisplayPaymentInput, false);
+            }
+          } else if (data?.type === 'QR_PAYMENT_RECEIPT' && data?.receipt) {
+            if (!data.targetTerminalId || data.targetTerminalId === deviceId) {
+              applyQrReceipt(data.receipt as QrPaymentReceipt, false);
             }
           }
         };
@@ -385,6 +405,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
           if (!active || !docData) return;
           const incomingInput = docData?.live_summary?.customer_payment_input as CustomerDisplayPaymentInput | undefined;
           if (incomingInput) applyCustomerInput(incomingInput, true);
+          const incomingReceipt = docData?.live_summary?.qr_payment_receipt as QrPaymentReceipt | undefined;
+          if (incomingReceipt) applyQrReceipt(incomingReceipt, true);
         },
         () => {}
       );
@@ -1002,6 +1024,52 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* LINKER KOLOM: Bestelling, Type/Tafel, WerkLoyalty & Coupons */}
             <div className="lg:col-span-6 space-y-3.5">
+              {/* Live WerkPay QR Payment Confirmation Banner */}
+              {qrPaymentReceipt && (
+                <div className="p-3.5 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400/60 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-emerald-300">
+                        WerkPay betaalverzoek ontvangen!
+                      </div>
+                      <div className="text-[11px] text-slate-200 truncate">
+                        @{qrPaymentReceipt.fromUsername} betaalde <strong>{euro(qrPaymentReceipt.amount)}</strong>
+                        {qrPaymentReceipt.orderNo ? ` (Bon #${qrPaymentReceipt.orderNo})` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={async () => {
+                      const effectiveId = buildEffectiveIdentifier() || qrPaymentReceipt.fromHolder || `@${qrPaymentReceipt.fromUsername}`;
+                      setIsProcessing(true);
+                      setErrorMessage('');
+                      try {
+                        const res = await processCheckout('workpay', orderType, effectiveId, {
+                          mode: 'qr_paid',
+                          qrTxId: qrPaymentReceipt.txId,
+                          account: qrPaymentReceipt.fromUsername,
+                          amount: qrPaymentReceipt.amount
+                        });
+                        if (res.success) {
+                          setQrPaymentReceipt(null);
+                          onClose();
+                        } else {
+                          setErrorMessage(res.message);
+                        }
+                      } finally {
+                        setIsProcessing(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-slate-950 font-black text-xs shrink-0 shadow"
+                  >
+                    Bestelling Afronden
+                  </button>
+                </div>
+              )}
+
               {/* Compact Besteloverzicht */}
               <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-2xl space-y-2">
                 <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
@@ -1377,6 +1445,76 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                     <span>Inwisselen</span>
                   </button>
                 </div>
+
+                {/* Saved Active Vouchers on Customer Account */}
+                {(() => {
+                  const activeVouchers = (activeLoyaltyCustomer.vouchers || []).filter(v => v.status === 'active');
+                  if (activeVouchers.length === 0) return null;
+                  return (
+                    <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                      <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1">
+                        <span>🎟️ Opgeslagen vouchers ({activeVouchers.length})</span>
+                      </span>
+                      <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5 custom-scrollbar">
+                        {activeVouchers.map(v => {
+                          const isApplied = appliedDiscount.code === v.code;
+                          const valueLabel =
+                            v.discountType === 'percent_discount'
+                              ? `-${v.discountVal}%`
+                              : v.discountType === 'free_item'
+                                ? v.freeItemName || `Gratis item`
+                                : `-€${Number(v.discountVal || 0).toFixed(2)}`;
+                          return (
+                            <div
+                              key={v.id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px] transition ${
+                                isApplied
+                                  ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200'
+                                  : 'bg-slate-900/90 border-slate-800 text-slate-200'
+                              }`}
+                            >
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <span className="text-sm shrink-0">{v.emoji || '🎟️'}</span>
+                                <div className="min-w-0">
+                                  <div className="font-bold truncate leading-tight">{v.title}</div>
+                                  <div className="text-[9px] font-mono text-slate-400 truncate">
+                                    {v.code} • {valueLabel}
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isApplied) {
+                                    removeCoupon();
+                                    setErrorMessage('');
+                                    return;
+                                  }
+                                  const res = applyCouponCode(v.code);
+                                  if (res.success) {
+                                    setErrorMessage('');
+                                    showToast(res.message, 'success');
+                                    try { AudioFX.beep(); } catch {}
+                                  } else {
+                                    setErrorMessage(res.message);
+                                    showToast(res.message, 'warning');
+                                  }
+                                }}
+                                className={`px-2 py-1 rounded-lg font-black text-[10px] shrink-0 transition ${
+                                  isApplied
+                                    ? 'bg-emerald-500 text-slate-950'
+                                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                }`}
+                              >
+                                {isApplied ? 'Actief ✓' : 'Gebruik'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -2495,14 +2633,24 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ onClose }) => {
                       type="button"
                       disabled={!canAfford}
                       onClick={() => {
-                        const updated = deductCoinsFromCustomer(activeLoyaltyCustomer.phone, reward.coinsCost);
-                        if (updated) {
-                          setActiveLoyaltyCustomer(updated);
-                          if (reward.discountVal > 0) {
-                            applyCouponCode(`LOYALTY_${reward.id.toUpperCase()}`);
-                          }
-                          setShowLoyaltyRewardsModal(false);
+                        const result = redeemRewardForCustomer(activeLoyaltyCustomer.phone, reward);
+                        if (result.error || !result.customer || !result.voucher) {
+                          showToast(result.error || 'Kon beloning niet inwisselen.', 'warning');
+                          return;
                         }
+                        setActiveLoyaltyCustomer(result.customer);
+                        const applyRes = applyCouponCode(result.voucher.code);
+                        if (applyRes.success) {
+                          setErrorMessage('');
+                          showToast(`${reward.emoji} ${reward.title} toegevoegd aan bestelling! (${result.voucher.code})`, 'success');
+                          try { AudioFX.chime(); } catch {}
+                        } else {
+                          showToast(
+                            `Voucher ${result.voucher.code} opgeslagen op account (${applyRes.message})`,
+                            'warning'
+                          );
+                        }
+                        setShowLoyaltyRewardsModal(false);
                       }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-black transition ${
                         canAfford

@@ -208,6 +208,11 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const [micActive, setMicActive] = useState<boolean>(false);
   const [lastRxMeta, setLastRxMeta] = useState<{ speaker: string; durationSec: number } | null>(null);
   const [replayingLast, setReplayingLast] = useState<boolean>(false);
+  const [relayStatus, setRelayStatus] = useState<{
+    active: boolean;
+    rateLimited: boolean;
+    retryInSec: number;
+  }>({ active: false, rateLimited: false, retryInSec: 0 });
 
   // Channel Password Unlock State
   const [unlockedPasswords, setUnlockedPasswords] = useState<Record<string, string>>(() => {
@@ -277,6 +282,11 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
   const micAcquiringRef = useRef<boolean>(false);
   const connectedRef = useRef<boolean>(false);
   connectedRef.current = connected;
+  const firestoreRateLimitUntilRef = useRef<number>(0);
+  const rateLimitBackoffMsRef = useRef<number>(3000);
+  const lastAudioFirestoreWriteRef = useRef<number>(0);
+  const iceSentCountRef = useRef<Map<string, number>>(new Map());
+  const relayNoticeRef = useRef<boolean>(false);
 
   const isTransmitting = connected && (pttHeld || handsfreeOpenMic);
   const isTransmittingRef = useRef<boolean>(false);
@@ -460,7 +470,59 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         broadcastChanRef.current?.postMessage(msg);
       } catch {}
 
-      fsSetDoc('phone_signals', sigId, msg).catch(() => {});
+      const nowMs = Date.now();
+      // Respect rate-limit cooldown so we don't keep hammering Firestore with Rate exceeded
+      if (nowMs < firestoreRateLimitUntilRef.current) {
+        return;
+      }
+
+      // Cap ICE candidates per peer to avoid signaling bursts on campus Wi-Fi (e.g. eduroam)
+      if (payload.type === 'PORTO_ICE' && payload.toId) {
+        const sent = iceSentCountRef.current.get(payload.toId) || 0;
+        if (sent >= 10) return;
+        iceSentCountRef.current.set(payload.toId, sent + 1);
+      }
+
+      // Strict minimum interval for Firestore relay audio writes (~4.5-5 writes/sec max)
+      if (payload.type === 'PORTO_AUDIO') {
+        if (nowMs - lastAudioFirestoreWriteRef.current < 180) {
+          return;
+        }
+        lastAudioFirestoreWriteRef.current = nowMs;
+      }
+
+      fsSetDoc('phone_signals', sigId, msg)
+        .then(() => {
+          if (rateLimitBackoffMsRef.current > 3000 || firestoreRateLimitUntilRef.current > 0) {
+            rateLimitBackoffMsRef.current = 3000;
+            firestoreRateLimitUntilRef.current = 0;
+            setRelayStatus(prev => (prev.rateLimited ? { ...prev, rateLimited: false, retryInSec: 0 } : prev));
+          }
+        })
+        .catch((err: any) => {
+          const errStr = String(err?.code || err?.message || err || '').toLowerCase();
+          if (
+            errStr.includes('resource-exhausted') ||
+            errStr.includes('rate exceeded') ||
+            errStr.includes('quota') ||
+            errStr.includes('429') ||
+            errStr.includes('too many')
+          ) {
+            const backoff = rateLimitBackoffMsRef.current;
+            firestoreRateLimitUntilRef.current = Date.now() + backoff;
+            rateLimitBackoffMsRef.current = Math.min(15000, backoff * 2);
+            setRelayStatus(prev => ({
+              ...prev,
+              rateLimited: true,
+              retryInSec: Math.ceil(backoff / 1000)
+            }));
+            window.setTimeout(() => {
+              if (Date.now() >= firestoreRateLimitUntilRef.current) {
+                setRelayStatus(prev => (prev.rateLimited ? { ...prev, rateLimited: false, retryInSec: 0 } : prev));
+              }
+            }, backoff + 150);
+          }
+        });
     },
     [currentPosUser, myPeerId, channel]
   );
@@ -479,6 +541,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       pcsRef.current.delete(peerId);
     }
     pendingIceRef.current.delete(peerId);
+    iceSentCountRef.current.delete(peerId);
     if (remoteStreamsRef.current.has(peerId)) {
       remoteStreamsRef.current.delete(peerId);
       setRemoteStreamIds(Array.from(remoteStreamsRef.current.keys()));
@@ -585,8 +648,9 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         txDcPrevInRef.current = 0;
         txDcPrevOutRef.current = 0;
 
-        const TARGET_SR = 12000;
-        const CHUNK_SAMPLES = 780; // 65ms @ 12kHz (~1040 chars base64)
+        // Quota-friendly voice relay encoder (6kHz anti-aliased mu-law, 220ms chunks = ~4.5 writes/sec max, fits < 1950 rule limit)
+        const TARGET_SR = 6000;
+        const CHUNK_SAMPLES = 1320; // 220ms @ 6kHz (~1760 chars base64)
         const ratio = Math.max(1, ctx.sampleRate / TARGET_SR);
 
         processor.onaudioprocess = (ev) => {
@@ -627,7 +691,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
               sumSq += chunk[j] * chunk[j];
             }
             const rms = Math.sqrt(sumSq / chunk.length);
-            if (rms > 0.0035) {
+            if (rms > 0.005) {
               const activeChan = channelRef.current;
               const peersOnChannel = (Object.values(peersRef.current) as PortoPeer[]).filter(
                 p => p.channel === activeChan
@@ -636,12 +700,16 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                 const pc = pcsRef.current.get(p.id);
                 return !pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed');
               });
+              if (relayNoticeRef.current !== anyPeerNeedsRelay) {
+                relayNoticeRef.current = anyPeerNeedsRelay;
+                setRelayStatus(prev => (prev.active === anyPeerNeedsRelay ? prev : { ...prev, active: anyPeerNeedsRelay }));
+              }
               const mulaw = new Uint8Array(chunk.length);
               for (let k = 0; k < chunk.length; k++) {
                 mulaw[k] = linearToMulawSample(chunk[k]);
               }
               const seq = ++txSeqRef.current;
-              const payloadText = `${seq}|${uint8ToBase64(mulaw)}`;
+              const payloadText = `${seq}|${TARGET_SR}|${uint8ToBase64(mulaw)}`;
               if (anyPeerNeedsRelay) {
                 sendPortoSignalRef.current({
                   type: 'PORTO_AUDIO',
@@ -764,6 +832,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         pcsRef.current.delete(pid);
       });
       pendingIceRef.current.clear();
+      iceSentCountRef.current.clear();
       remoteStreamsRef.current.clear();
       audioElsRef.current.forEach(el => {
         el.srcObject = null;
@@ -773,6 +842,8 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
       setPttHeld(false);
       setHandsfreeOpenMic(false);
       setAudioBlocked(false);
+      relayNoticeRef.current = false;
+      setRelayStatus({ active: false, rateLimited: false, retryInSec: 0 });
       connectedRef.current = false;
       setConnected(false);
     },
@@ -1014,14 +1085,22 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         );
         if (hasLiveWebRtc) return;
 
-        // Parse optional "seq|b64" header (backward compatible with plain b64)
-        const pipeIdx = data.text.indexOf('|');
+        // Parse "seq|sr|b64" (new quota-friendly relay), "seq|b64" (legacy 12kHz), or plain b64 (8kHz)
+        const parts = data.text.split('|');
         let seq = 0;
         let b64Payload = data.text;
         let sampleRate = 8000;
-        if (pipeIdx > 0) {
-          seq = Number(data.text.slice(0, pipeIdx)) || 0;
-          b64Payload = data.text.slice(pipeIdx + 1);
+        if (parts.length >= 3) {
+          seq = Number(parts[0]) || 0;
+          const parsedSr = Number(parts[1]);
+          sampleRate = parsedSr >= 4000 && parsedSr <= 24000 ? parsedSr : 6000;
+          b64Payload = parts.slice(2).join('|');
+          const prevSeq = lastAudioSeqRef.current.get(fromId) || 0;
+          if (seq > 0 && seq <= prevSeq) return;
+          if (seq > 0) lastAudioSeqRef.current.set(fromId, seq);
+        } else if (parts.length === 2) {
+          seq = Number(parts[0]) || 0;
+          b64Payload = parts[1];
           sampleRate = 12000;
           const prevSeq = lastAudioSeqRef.current.get(fromId) || 0;
           if (seq > 0 && seq <= prevSeq) return;
@@ -1039,11 +1118,12 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
 
           const now = ctx.currentTime;
           const prevScheduled = rxNextPlayTimeMapRef.current.get(fromId) || 0;
-          const isGap = prevScheduled <= now - 0.015 || prevScheduled === 0;
-          let startAt = Math.max(now + 0.018, prevScheduled);
-          // Tight jitter cap (135ms max) prevents multi-second audio delay buildup
-          if (startAt - now > 0.135) {
-            startAt = now + 0.022;
+          const isGap = prevScheduled <= now - 0.02 || prevScheduled === 0;
+          let startAt = Math.max(now + 0.02, prevScheduled);
+          // Match jitter buffer cap to chunk duration so 220ms relay packets never chop each other off
+          const maxJitterAhead = sampleRate <= 8000 ? 0.65 : 0.16;
+          if (startAt - now > maxJitterAhead) {
+            startAt = now + 0.03;
           }
 
           // Decode mu-law with gentle 1st-order smoothing to reduce quantization hiss & edge clicks
@@ -1236,7 +1316,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         text: isTransmitting ? 'tx' : 'idle'
       });
 
-      const cutoff = Date.now() - 45000;
+      const cutoff = Date.now() - 55000;
       setPeers(prev => {
         let changed = false;
         const next: Record<string, PortoPeer> = {};
@@ -1250,7 +1330,7 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
         }
         return changed ? next : prev;
       });
-    }, 15000);
+    }, 20000);
 
     return () => clearInterval(hb);
   }, [isStaff, connected, channel, isTransmitting, sendPortoSignal, closePeerConnection]);
@@ -1740,6 +1820,22 @@ export const StaffPortoDrawer: React.FC<StaffPortoDrawerProps> = ({
                 <Volume2 className="w-4 h-4" />
                 <span>🔊 Klik hier om binnenkomende Porto audio af te spelen!</span>
               </button>
+            )}
+
+            {/* Eduroam / Relay & Firestore Rate Limit Banner */}
+            {connected && (relayStatus.rateLimited || relayStatus.active) && (
+              <div className={`p-2.5 rounded-2xl border text-[11px] flex items-center gap-2 ${
+                relayStatus.rateLimited
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+              }`}>
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span className="leading-snug">
+                  {relayStatus.rateLimited
+                    ? `Even rustig aan (rate limit) — automatisch pauzeren (~${relayStatus.retryInSec || 3}s) zodat berichten doorkomen.`
+                    : 'Relay-modus actief (beperkt netwerk zoals eduroam). Lichte vertraging mogelijk — we sparen automatisch dataverkeer.'}
+                </span>
+              </div>
             )}
 
             {/* Emergency Text Alert Composer */}

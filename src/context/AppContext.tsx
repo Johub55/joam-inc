@@ -451,7 +451,7 @@ interface AppContextType {
   loginWerkPayWithCard: (cardUid: string, pin?: string, requirePin?: boolean) => Promise<{ success: boolean; message: string }>;
   logoutWerkPay: () => void;
   topUpWerkPay: (amount: number) => Promise<{ success: boolean; message: string }>;
-  transferWerkPay: (to: string, amount: number, note?: string) => Promise<{ success: boolean; message: string }>;
+  transferWerkPay: (to: string, amount: number, note?: string) => Promise<{ success: boolean; message: string; txId?: string | number; recipientLabel?: string }>;
   changeWerkPayPin: (newPin: string) => Promise<{ success: boolean; message: string }>;
   toggleFreezeBankAccount: (username?: string) => Promise<{ success: boolean; message: string; isFrozen?: boolean }>;
   regenerateBackupCodesForUser: (username: string) => Promise<{ success: boolean; message: string; codes: string[] }>;
@@ -585,9 +585,9 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean; trackedOrderNo: number | null } => {
+const parseLaunchParams = (): { appMode: AppMode; posScreen: PosScreenType; isEmbedMode: boolean; trackedOrderNo: number | null } => {
   if (typeof window === 'undefined') {
-    return { posScreen: 'kassa', isEmbedMode: false, trackedOrderNo: null };
+    return { appMode: 'pos', posScreen: 'kassa', isEmbedMode: false, trackedOrderNo: null };
   }
   try {
     const params = new URLSearchParams(window.location.search);
@@ -646,9 +646,15 @@ const parseLaunchParams = (): { posScreen: PosScreenType; isEmbedMode: boolean; 
       }
     }
 
-    return { posScreen, isEmbedMode, trackedOrderNo };
+    const payAmountParam = Number(params.get('pay_amount') || 0);
+    const appMode: AppMode =
+      tvParam === 'werkpay' || tvParam === 'bank' || (Number.isFinite(payAmountParam) && payAmountParam > 0)
+        ? 'werkpay'
+        : 'pos';
+
+    return { appMode, posScreen, isEmbedMode, trackedOrderNo };
   } catch {
-    return { posScreen: 'kassa', isEmbedMode: false, trackedOrderNo: null };
+    return { appMode: 'pos', posScreen: 'kassa', isEmbedMode: false, trackedOrderNo: null };
   }
 };
 
@@ -669,7 +675,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const isEmbedMode = initialLaunch.isEmbedMode;
 
   // Navigation State
-  const [appMode, setAppMode] = useState<AppMode>('pos');
+  const [appMode, setAppMode] = useState<AppMode>(initialLaunch.appMode);
   const [posScreen, setPosScreen] = useState<PosScreenType>(initialLaunch.posScreen);
   const [werkpayScreen, setWerkpayScreen] = useState<WerkPayScreenType>('wallet');
 
@@ -5020,12 +5026,27 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
         }
 
         chargedAccount = cardAcc;
+      } else if (mode === 'qr_paid') {
+        const qrTxId = paymentMeta?.qrTxId;
+        const qrAccount = String(paymentMeta?.account || '').trim().toLowerCase();
+        const qrAmount = Number(paymentMeta?.amount || 0);
+        if (!qrTxId || !qrAccount || Math.abs(qrAmount - finalTotal) > 0.02) {
+          return { success: false, message: 'WerkPay QR-betaling kon niet worden geverifieerd (bedrag of transactie komt niet overeen).' };
+        }
+        const currentBrandKey = activeBrand || 'koekploeg';
+        const brandName = currentBrandKey === 'koekploeg' ? 'De Koekploeg' : 'Werkdonalds';
+        paymentMeta.account = qrAccount;
+        paymentMeta.qrTxId = qrTxId;
+        paymentMeta.brand = currentBrandKey;
+        paymentMeta.brandName = brandName;
       }
 
-      if (!chargedAccount) {
+      if (mode !== 'qr_paid' && !chargedAccount) {
         logAuditAction('FOUTE_PIN_POGING', `Mislukte WerkPay betaalpoging bij afrekenen (${mode}).`);
         return { success: false, message: 'Ongeldige kaart, gebruikersnaam of pincode! Niemand mag zonder geldige autorisatie op een rekening betalen.' };
       }
+
+      if (mode !== 'qr_paid' && chargedAccount) {
 
       if (chargedAccount.is_frozen) {
         return { success: false, message: `Deze WerkPay pas (@${chargedAccount.username}) staat tijdelijk op pauze (bevroren). Depauzeer eerst in WerkPay Bank.` };
@@ -5101,6 +5122,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       paymentMeta.balance_after = newBal;
       paymentMeta.brand = currentBrandKey;
       paymentMeta.brandName = brandName;
+      }
     }
 
     // 1.5 Cash Payment Authorization & Amount Integrity
@@ -7436,63 +7458,133 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     to: string,
     amount: number,
     note?: string
-  ): Promise<{ success: boolean; message: string }> => {
+  ): Promise<{ success: boolean; message: string; txId?: string | number; recipientLabel?: string }> => {
     if (!currentBankAccount) return { success: false, message: 'Niet ingelogd bij WerkPay.' };
     if (currentBankAccount.is_frozen) {
       return { success: false, message: 'Je rekening/pas staat tijdelijk op pauze (bevroren). Depauzeer eerst om over te boeken.' };
     }
-    if (amount <= 0) return { success: false, message: 'Ongeldig bedrag.' };
+    const cleanAmount = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) return { success: false, message: 'Ongeldig bedrag.' };
 
-    const cleanQuery = to.trim();
-    const recipient = bankAccountsRef.current.find(
-      a => accountMatchesUid(a, cleanQuery)
-    );
+    const cleanQuery = to.trim().replace(/^@+/, '');
+    const lowerQuery = cleanQuery.toLowerCase();
 
-    if (!recipient) {
+    // Check merchant aliases (Werkdonalds / De Koekploeg)
+    const isWerkdonaldsAlias =
+      lowerQuery === 'werkdonalds' ||
+      lowerQuery === 'werkdonalds kassa' ||
+      lowerQuery === 'werkpay kassa' ||
+      lowerQuery === 'werkdonalds bank';
+    const isKoekploegAlias =
+      lowerQuery === 'koekploeg' ||
+      lowerQuery === 'de koekploeg' ||
+      lowerQuery === 'koekploeg kassa' ||
+      lowerQuery === 'de koekploeg kassa';
+
+    // Try matching a real user account first (load from Firestore if local list is empty)
+    let accountPool = bankAccountsRef.current;
+    if (accountPool.length === 0 && !isWerkdonaldsAlias && !isKoekploegAlias) {
+      try {
+        const fetched = await getAllBankAccountsFromFirestore();
+        if (fetched.length > 0) accountPool = fetched;
+      } catch {}
+    }
+
+    const recipient = accountPool.find(a => accountMatchesUid(a, cleanQuery));
+    const isMerchantPayment = !recipient && (isWerkdonaldsAlias || isKoekploegAlias);
+
+    if (!recipient && !isMerchantPayment) {
       return { success: false, message: `Geen rekeninghouder gevonden met username of pas-UID: "${to}"` };
     }
 
-    if (recipient.id === currentBankAccount.id) {
+    if (recipient && recipient.id === currentBankAccount.id) {
       return { success: false, message: 'Je kunt geen geld naar jezelf overboeken.' };
     }
 
-    if (!currentBankAccount.is_admin && currentBankAccount.balance < amount) {
+    if (!currentBankAccount.is_admin && currentBankAccount.balance < cleanAmount) {
       return { success: false, message: 'Onvoldoende WerkPay saldo voor deze overboeking.' };
     }
 
     let senderBal = currentBankAccount.is_admin
       ? currentBankAccount.balance
-      : Math.max(0, Math.round((currentBankAccount.balance - amount) * 100) / 100);
-    let recipientBal = recipient.is_admin
-      ? recipient.balance
-      : Math.round((recipient.balance + amount) * 100) / 100;
+      : Math.max(0, Math.round((currentBankAccount.balance - cleanAmount) * 100) / 100);
 
-    // Atomic Firestore transactions for debit & credit
+    // Atomic Firestore debit for sender (strict — never fake success if cloud debit fails)
     if (!currentBankAccount.is_admin) {
       try {
-        const debitRes = await adjustBankBalanceTransaction(currentBankAccount.username, -amount, currentBankAccount);
+        const debitRes = await adjustBankBalanceTransaction(currentBankAccount.username, -cleanAmount, currentBankAccount);
         if (!debitRes.success) {
           return { success: false, message: debitRes.error || 'Overboeking geweigerd door saldo check.' };
         }
         senderBal = debitRes.newBalance;
       } catch (err) {
         console.warn('Firestore sender debit error:', err);
+        return { success: false, message: 'Verbinding met WerkPay mislukt. Probeer het opnieuw.' };
       }
     }
 
-    if (!recipient.is_admin) {
+    const txId = `wp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const orderMatch = (note || '').match(/#(\d+)/);
+    const parsedOrderNo = orderMatch ? Number(orderMatch[1]) : undefined;
+
+    if (isMerchantPayment) {
+      const merchantLabel = isKoekploegAlias ? 'De Koekploeg Kassa' : 'Werkdonalds Kassa';
+      const merchantShort = isKoekploegAlias ? 'De Koekploeg' : 'Werkdonalds';
+      const updatedSender = { ...currentBankAccount, balance: senderBal };
+      setCurrentBankAccount(updatedSender);
+      setBankAccounts(prev => prev.map(a => (a.id === updatedSender.id ? updatedSender : a)));
+
+      const tx: BankTransaction = {
+        id: txId,
+        from_account: currentBankAccount.username,
+        to_account: merchantLabel,
+        amount: cleanAmount,
+        label: parsedOrderNo ? `${merchantShort} Bestelling #${parsedOrderNo}` : `Betaling aan ${merchantShort}`,
+        note: note || `WerkPay betaalverzoek aan ${merchantShort}`,
+        ...(parsedOrderNo && Number.isFinite(parsedOrderNo) ? { order_no: parsedOrderNo } : {}),
+        when: new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }),
+        timestamp: Date.now()
+      };
+      setBankTransactions(prev => [tx, ...prev]);
+      saveBankTransactionToFirestore(tx).catch((err) => {
+        console.warn('Firestore save merchant tx queued offline:', err);
+        enqueueOfflineMutation({ type: 'bank_tx', payload: tx });
+      });
+
+      return {
+        success: true,
+        message: `€ ${cleanAmount.toFixed(2)} betaald aan ${merchantShort}!`,
+        txId,
+        recipientLabel: merchantLabel
+      };
+    }
+
+    let recipientBal = recipient!.is_admin
+      ? recipient!.balance
+      : Math.round((recipient!.balance + cleanAmount) * 100) / 100;
+
+    if (!recipient!.is_admin) {
       try {
-        const creditRes = await adjustBankBalanceTransaction(recipient.username, amount, recipient);
-        if (creditRes.success) {
-          recipientBal = creditRes.newBalance;
+        const creditRes = await adjustBankBalanceTransaction(recipient!.username, cleanAmount, recipient!);
+        if (!creditRes.success) {
+          // Best-effort rollback of sender debit
+          if (!currentBankAccount.is_admin) {
+            adjustBankBalanceTransaction(currentBankAccount.username, cleanAmount, { ...currentBankAccount, balance: senderBal }).catch(() => {});
+          }
+          return { success: false, message: creditRes.error || 'Kon bedrag niet bijschrijven bij ontvanger.' };
         }
+        recipientBal = creditRes.newBalance;
       } catch (err) {
         console.warn('Firestore recipient credit error:', err);
+        if (!currentBankAccount.is_admin) {
+          adjustBankBalanceTransaction(currentBankAccount.username, cleanAmount, { ...currentBankAccount, balance: senderBal }).catch(() => {});
+        }
+        return { success: false, message: 'Bijschrijven bij ontvanger mislukt. Probeer opnieuw.' };
       }
     }
 
     const updatedSender = { ...currentBankAccount, balance: senderBal };
-    const updatedRecipient = { ...recipient, balance: recipientBal };
+    const updatedRecipient = { ...recipient!, balance: recipientBal };
     setCurrentBankAccount(updatedSender);
 
     setBankAccounts(prev =>
@@ -7504,20 +7596,29 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     );
 
     const tx: BankTransaction = {
-      id: Date.now(),
+      id: txId,
       from_account: currentBankAccount.username,
-      to_account: recipient.username,
-      amount: amount,
-      label: `Overboeking naar ${recipient.username}`,
+      to_account: recipient!.username,
+      amount: cleanAmount,
+      label: `Overboeking naar ${recipient!.username}`,
       note: note || '',
+      ...(parsedOrderNo && Number.isFinite(parsedOrderNo) ? { order_no: parsedOrderNo } : {}),
       when: new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' }),
       timestamp: Date.now()
     };
     setBankTransactions(prev => [tx, ...prev]);
 
-    saveBankTransactionToFirestore(tx).catch(() => {});
+    saveBankTransactionToFirestore(tx).catch((err) => {
+      console.warn('Firestore save bank tx queued offline:', err);
+      enqueueOfflineMutation({ type: 'bank_tx', payload: tx });
+    });
 
-    return { success: true, message: `€ ${amount.toFixed(2)} overgemaakt naar ${recipient.account_holder}!` };
+    return {
+      success: true,
+      message: `€ ${cleanAmount.toFixed(2)} overgemaakt naar ${recipient!.account_holder}!`,
+      txId,
+      recipientLabel: recipient!.account_holder
+    };
   };
 
   const changeWerkPayPin = async (newPin: string): Promise<{ success: boolean; message: string }> => {

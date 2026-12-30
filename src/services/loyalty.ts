@@ -1311,7 +1311,8 @@ export function redeemRewardForCustomer(
   customClient?: any
 ): { customer: LoyaltyCustomer | null; voucher: LoyaltyVoucher | null; error?: string } {
   const customers = getLoyaltyCustomers();
-  const idx = customers.findIndex(c => c.phone === phone);
+  const cleanPhone = normalizePhone(phone);
+  const idx = customers.findIndex(c => c.phone === phone || (cleanPhone && normalizePhone(c.phone) === cleanPhone));
   if (idx === -1) return { customer: null, voucher: null, error: 'Klant niet gevonden' };
 
   const cust = customers[idx];
@@ -1322,17 +1323,21 @@ export function redeemRewardForCustomer(
   const expiry = new Date();
   expiry.setDate(expiry.getDate() + 30);
 
+  const resolvedDiscountType: LoyaltyVoucher['discountType'] =
+    reward.discountType || (reward.freeItemName ? 'free_item' : 'fixed_discount');
+  const resolvedDiscountVal = Number.isFinite(Number(reward.discountVal)) ? Number(reward.discountVal) : 0;
+
   const prefix = reward.freeItemName ? 'VCH-ITEM' : 'VCH-DEAL';
   const newVoucher: LoyaltyVoucher = {
-    id: `vch_rew_${Date.now()}`,
+    id: `vch_rew_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
     code: generateVoucherCode(prefix),
     title: reward.title,
     emoji: reward.emoji,
-    discountType: reward.discountType,
-    discountVal: reward.discountVal,
+    discountType: resolvedDiscountType,
+    discountVal: resolvedDiscountVal,
     freeItemName: reward.freeItemName,
     applicableCategory: 'all',
-    customerPhone: phone,
+    customerPhone: cust.phone,
     createdAt: new Date().toISOString(),
     expiresAt: expiry.toISOString(),
     status: 'active'

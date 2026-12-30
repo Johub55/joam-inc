@@ -809,6 +809,21 @@ export async function sendCustomerPaymentInputToSession(
   await fsSetDoc('pos_sessions', safeId, payload, { merge: true });
 }
 
+export async function sendQrPaymentReceiptToSession(
+  kassaDeviceId: string,
+  receipt: Record<string, any> | null
+): Promise<void> {
+  const safeId = sessionDocId(kassaDeviceId);
+  const payload: Record<string, any> = {
+    device_id: clampStr(kassaDeviceId, 128),
+    last_seen: new Date().toISOString(),
+    live_summary: {
+      qr_payment_receipt: receipt ? sanitizeForFirestore(receipt) : null
+    }
+  };
+  await fsSetDoc('pos_sessions', safeId, payload, { merge: true });
+}
+
 // ===============================================================
 // WerkPay Account Requests
 // ===============================================================

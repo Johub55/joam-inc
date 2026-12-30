@@ -17,7 +17,7 @@ import {
   getLoyaltyCustomers, 
   findLoyaltyCustomerByPhoneOrName, 
   registerLoyaltyCustomer, 
-  deductCoinsFromCustomer, 
+  redeemRewardForCustomer, 
   getLoyaltyCustomerNfcUids,
   getLoyaltyRewards,
   LOYALTY_REWARDS_EVENT,
@@ -124,15 +124,21 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
       return;
     }
 
-    const updated = deductCoinsFromCustomer(activeCustomer.phone, reward.coinsCost);
-    if (updated) {
-      setActiveCustomer(updated);
-      const voucherCode = `LOYALTY_${reward.id.toUpperCase()}`;
-      applyCouponCode(voucherCode);
-      AudioFX.chime();
-      showToast(`🎉 Beloning '${reward.title}' is toegevoegd aan de actieve kassa sessie!`, 'success');
-      onClose();
+    const result = redeemRewardForCustomer(activeCustomer.phone, reward);
+    if (result.error || !result.customer || !result.voucher) {
+      showToast(result.error || 'Kon beloning niet inwisselen.', 'warning');
+      return;
     }
+
+    setActiveCustomer(result.customer);
+    const applyRes = applyCouponCode(result.voucher.code);
+    AudioFX.chime();
+    if (applyRes.success) {
+      showToast(`🎉 ${reward.title} toegevoegd aan bestelling! (${result.voucher.code})`, 'success');
+    } else {
+      showToast(`🎟️ Voucher ${result.voucher.code} opgeslagen op account. (${applyRes.message})`, 'warning');
+    }
+    onClose();
   };
 
   return (
@@ -262,6 +268,51 @@ export const LoyaltyQuickPopup: React.FC<LoyaltyQuickPopupProps> = ({ isOpen, on
                   })}
                 </div>
               </div>
+
+              {/* Saved Active Vouchers on Customer Account */}
+              {(() => {
+                const activeVouchers = (activeCustomer.vouchers || []).filter(v => v.status === 'active');
+                if (activeVouchers.length === 0) return null;
+                return (
+                  <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                    <h5 className="text-[10px] font-black text-amber-300 uppercase tracking-wider">
+                      🎟️ Opgeslagen Vouchers ({activeVouchers.length})
+                    </h5>
+                    <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                      {activeVouchers.map(v => (
+                        <div
+                          key={v.id}
+                          className="p-2 bg-slate-950 border border-emerald-500/30 rounded-xl flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-base shrink-0">{v.emoji || '🎟️'}</span>
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold text-white truncate">{v.title}</div>
+                              <div className="text-[9px] font-mono text-emerald-300 truncate">{v.code}</div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = applyCouponCode(v.code);
+                              if (res.success) {
+                                AudioFX.chime();
+                                showToast(res.message, 'success');
+                                onClose();
+                              } else {
+                                showToast(res.message, 'warning');
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[10px] shrink-0 transition"
+                          >
+                            Gebruik
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
             </div>
           ) : (
