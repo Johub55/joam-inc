@@ -164,7 +164,7 @@ export const PICO_W_V4_SKETCH_CODE = `/*
 #define BUZZER_PIN  14
 #define PN532_I2C_ADDR 0x24
 
-#define FIRMWARE_VERSION "4.0.1"
+#define FIRMWARE_VERSION "4.0.2"
 #define HW_TYPE "v1_picow"
 #define MAX_WIFI_SLOTS 4
 
@@ -263,7 +263,9 @@ bool hasServerEpoch = false;
 int64_t serverEpochOffsetSec = 0;
 unsigned long lastHeartbeatMs = 0;
 bool sentInitialHeartbeat = false;
-const unsigned long HEARTBEAT_INTERVAL_MS = 15000;
+const unsigned long HEARTBEAT_INTERVAL_MS = 120000;
+unsigned long localWakeFastUntilMs = 0;
+unsigned long lastActiveStateMs = 0;
 
 // --- LIVE DB CONFIGURATIE ---
 String cfgCustomLine1 = "";
@@ -877,6 +879,28 @@ void handlePortalSave() {
   rp2040.reboot();
 }
 
+void sendWakeCorsHeaders() {
+  setupPortalServer.sendHeader("Access-Control-Allow-Origin", "*");
+  setupPortalServer.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  setupPortalServer.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  setupPortalServer.sendHeader("Access-Control-Allow-Private-Network", "true");
+  setupPortalServer.sendHeader("Cache-Control", "no-store");
+}
+
+void handleLocalWake() {
+  sendWakeCorsHeaders();
+  if (setupPortalServer.method() == HTTP_OPTIONS) {
+    setupPortalServer.send(204, "text/plain", "");
+    return;
+  }
+  unsigned long now = millis();
+  localWakeFastUntilMs = now + 45000UL;
+  lastActiveStateMs = now;
+  lastPollMs = 0;
+  String json = "{\\"ok\\":true,\\"ack\\":true,\\"terminalId\\":\\"" + escapeJsonStr(activeTerminalId) + "\\",\\"state\\":\\"" + escapeJsonStr(getStateName()) + "\\",\\"fw\\":\\"" + String(FIRMWARE_VERSION) + "\\"}";
+  setupPortalServer.send(200, "application/json", json);
+}
+
 void registerWebRoutes() {
   static bool done = false;
   if (done) return;
@@ -884,6 +908,7 @@ void registerWebRoutes() {
   setupPortalServer.on("/", HTTP_GET, handleWebRoot);
   setupPortalServer.on("/api/status", HTTP_GET, handleApiStatus);
   setupPortalServer.on("/api/action", HTTP_POST, handleApiAction);
+  setupPortalServer.on("/wake", HTTP_ANY, handleLocalWake);
   setupPortalServer.on("/secrets.json", HTTP_GET, handleSecretsDownload);
   setupPortalServer.on("/save", HTTP_POST, handlePortalSave);
   setupPortalServer.onNotFound(handleCaptiveRedirect);
@@ -2214,9 +2239,23 @@ void loop() {
     lcdShow("Geen reactie", "Terug naar start"); patchStatusIdle("Timeout"); currentState = STATE_SHOW_RESULT; stateTimer = millis(); resultDurationMs = 1500; return;
   }
 
-  unsigned long pollInterval = (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) ? 850 : 1800;
+  if (currentState != STATE_IDLE) {
+    lastActiveStateMs = now;
+  }
+  bool wakeBoost = (now < localWakeFastUntilMs);
+  bool warmIdle = (lastActiveStateMs > 0 && (now - lastActiveStateMs < 120000UL));
+  unsigned long pollInterval;
+  if (isServerRelayMode()) {
+    pollInterval = (currentState == STATE_IDLE && !wakeBoost) ? 2500 : 1500;
+  } else if (currentState != STATE_IDLE || wakeBoost) {
+    pollInterval = 2000;
+  } else if (warmIdle) {
+    pollInterval = 10000;
+  } else {
+    pollInterval = 30000;
+  }
   bool magPollen = (now - lastKeyActivityMs > ((currentState == STATE_WAITING_PIN) ? 2000 : 300));
-  if (WiFi.status() == WL_CONNECTED && magPollen && (now - lastPollMs >= pollInterval)) {
+  if (WiFi.status() == WL_CONNECTED && magPollen && (lastPollMs == 0 || (now - lastPollMs >= pollInterval))) {
     lastPollMs = now;
     if (isServerRelayMode()) pollServerRelay();
     else if (activeFirestoreDocBase.length() > 0) pollFirestore();
@@ -2325,7 +2364,7 @@ export const ESP32_CYD_V2_SKETCH_CODE = `/*
   #define SECRET_FIRESTORE_API_KEY ""
 #endif
 
-#define FIRMWARE_VERSION "4.0.1"
+#define FIRMWARE_VERSION "4.0.2"
 #define HW_TYPE "v2_esp32_cyd"
 #define MAX_WIFI_SLOTS 4
 
@@ -2475,6 +2514,8 @@ uint16_t resultColor565 = COL_EMERALD;
 unsigned long stateTimer = 0;
 unsigned long resultDurationMs = 2400;
 unsigned long lastPollMs = 0;
+unsigned long localWakeFastUntilMs = 0;
+unsigned long lastActiveStateMs = 0;
 unsigned long lastUiPulseMs = 0;
 bool uiPulseOn = false;
 
@@ -3443,6 +3484,23 @@ void startApPortal() {
         setupPortalServer.send(200, "text/plain", "Up-to-date: v" + String(FIRMWARE_VERSION));
       } else setupPortalServer.send(400, "text/plain", "Onbekend");
     });
+    setupPortalServer.on("/wake", HTTP_ANY, []() {
+      setupPortalServer.sendHeader("Access-Control-Allow-Origin", "*");
+      setupPortalServer.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      setupPortalServer.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+      setupPortalServer.sendHeader("Access-Control-Allow-Private-Network", "true");
+      setupPortalServer.sendHeader("Cache-Control", "no-store");
+      if (setupPortalServer.method() == HTTP_OPTIONS) {
+        setupPortalServer.send(204, "text/plain", "");
+        return;
+      }
+      unsigned long now = millis();
+      localWakeFastUntilMs = now + 45000UL;
+      lastActiveStateMs = now;
+      lastPollMs = 0;
+      String json = "{\\"ok\\":true,\\"ack\\":true,\\"terminalId\\":\\"" + escapeJsonStr(activeTerminalId) + "\\",\\"state\\":\\"" + String((int)currentState) + "\\",\\"fw\\":\\"" + String(FIRMWARE_VERSION) + "\\"}";
+      setupPortalServer.send(200, "application/json", json);
+    });
     setupPortalServer.onNotFound([]() {
       setupPortalServer.sendHeader("Location", "http://192.168.4.1/", true);
       setupPortalServer.send(302, "text/plain", "");
@@ -3642,11 +3700,57 @@ void loop() {
     sendTerminalEvent("IDLE", "IDLE", "", "", "Timeout", false, ""); currentState = STATE_IDLE; drawPosScreen(); return;
   }
 
-  unsigned long interval = (currentState == STATE_IDLE || currentState == STATE_SHOW_RESULT) ? 850 : 1700;
-  if (WiFi.status() == WL_CONNECTED && (now - lastKeyActivityMs > 300) && (now - lastPollMs >= interval)) {
+  if (currentState != STATE_IDLE) {
+    lastActiveStateMs = now;
+  }
+  bool wakeBoost = (now < localWakeFastUntilMs);
+  bool warmIdle = (lastActiveStateMs > 0 && (now - lastActiveStateMs < 120000UL));
+  unsigned long interval;
+  if (isServerRelayMode()) {
+    interval = (currentState == STATE_IDLE && !wakeBoost) ? 2500 : 1500;
+  } else if (currentState != STATE_IDLE || wakeBoost) {
+    interval = 2000;
+  } else if (warmIdle) {
+    interval = 10000;
+  } else {
+    interval = 30000;
+  }
+  if (WiFi.status() == WL_CONNECTED && (now - lastKeyActivityMs > 300) && (lastPollMs == 0 || (now - lastPollMs >= interval))) {
     lastPollMs = now;
     if (isServerRelayMode()) pollServerRelay();
     else if (activeFirestoreDocBase.length() > 0) pollFirestore();
   }
 }
 `;
+
+export interface BuiltinFirmwareRelease {
+  id: string;
+  hwType: 'v1_picow' | 'v2_esp32_cyd';
+  version: string;
+  label: string;
+  fileName: string;
+  changelog: string;
+  code: string;
+}
+
+export const BUILTIN_FIRMWARE_VERSIONS: BuiltinFirmwareRelease[] = [
+  {
+    id: 'v1_picow_4.0.2',
+    hwType: 'v1_picow',
+    version: '4.0.2',
+    label: 'Pico W v4.0.2 (nieuwste)',
+    fileName: 'WerkPay_PicoW_v4.0.2.ino',
+    changelog: 'Wi-Fi /wake ACK, zuinige 30s deep-idle polling, 2 min heartbeat.',
+    code: PICO_W_V4_SKETCH_CODE,
+  },
+  {
+    id: 'v2_esp32_cyd_4.0.2',
+    hwType: 'v2_esp32_cyd',
+    version: '4.0.2',
+    label: 'ESP32 CYD v4.0.2 (nieuwste)',
+    fileName: 'WerkPay_ESP32_CYD_v4.0.2.ino',
+    changelog: 'Wi-Fi /wake ACK, zuinige 30s deep-idle polling, 2 min heartbeat.',
+    code: ESP32_CYD_V2_SKETCH_CODE,
+  },
+];
+

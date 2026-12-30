@@ -1549,42 +1549,75 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const deletedProductIdsRef = useRef<Set<number>>(loadNumberSetInit('wd_deleted_product_ids'));
 
   const mergeMissingVoordeelMenus = useCallback((existing: Product[]): Product[] => {
+    const defaultById = new Map<number, Product>(
+      ALL_DEFAULT_PRODUCTS.map((d) => [Number(d.id), d])
+    );
     const existingIds = new Set(existing.map((p) => Number(p.id)));
+    const synced = existing.map((p) => {
+      const defP = defaultById.get(Number(p.id));
+      if (!defP) return p;
+      const shouldPatchOptions =
+        (!Array.isArray(p.options) || p.options.length === 0) &&
+        Array.isArray(defP.options) &&
+        defP.options.length > 0;
+      const isShortenedDefault = p.name !== defP.name && defP.name.length < p.name.length;
+      if (!shouldPatchOptions && !isShortenedDefault) return p;
+      return {
+        ...p,
+        ...(isShortenedDefault ? { name: defP.name } : {}),
+        ...(shouldPatchOptions ? { options: defP.options } : {})
+      };
+    });
     const newDefaults = ALL_DEFAULT_PRODUCTS.filter(
       (defP) =>
         defP.cat === "Voordeelmenu's" &&
         !existingIds.has(Number(defP.id)) &&
         !deletedProductIdsRef.current.has(Number(defP.id))
     );
-    if (newDefaults.length === 0) return existing;
-    return [...existing, ...newDefaults].sort((a, b) => Number(a.id) - Number(b.id));
+    const combined = newDefaults.length > 0 ? [...synced, ...newDefaults] : synced;
+    return combined.sort((a, b) => Number(a.id) - Number(b.id));
   }, []);
 
   // POS State
+  const PRODUCTS_CATALOG_VERSION = 'v10_short_names_drink_options';
   const [products, setProducts] = useState<Product[]>(() => {
     const version = localStorage.getItem('wd_products_version');
     const saved = localStorage.getItem('wd_products');
-    if (saved && (version === 'v9_voordeelmenus' || version === 'v8_koekploeg_and_werkpay')) {
+    if (saved) {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length >= 10) {
+          const defaultById = new Map<number, Product>(
+            ALL_DEFAULT_PRODUCTS.map((d) => [Number(d.id), d])
+          );
           const existingIds = new Set(parsed.map((p: Product) => Number(p.id)));
+          const upgraded = version !== PRODUCTS_CATALOG_VERSION
+            ? parsed.map((p: Product) => {
+                const defP = defaultById.get(Number(p.id));
+                if (!defP) return p;
+                return {
+                  ...p,
+                  name: defP.name,
+                  options: defP.options && defP.options.length > 0 ? defP.options : p.options
+                };
+              })
+            : parsed;
           const missing = ALL_DEFAULT_PRODUCTS.filter(
             (defP) => defP.cat === "Voordeelmenu's" && !existingIds.has(Number(defP.id))
           );
           const merged = missing.length > 0
-            ? [...parsed, ...missing].sort((a: Product, b: Product) => Number(a.id) - Number(b.id))
-            : parsed;
-          if (missing.length > 0 || version !== 'v9_voordeelmenus') {
+            ? [...upgraded, ...missing].sort((a: Product, b: Product) => Number(a.id) - Number(b.id))
+            : upgraded;
+          if (missing.length > 0 || version !== PRODUCTS_CATALOG_VERSION) {
             localStorage.setItem('wd_products', JSON.stringify(merged));
-            localStorage.setItem('wd_products_version', 'v9_voordeelmenus');
+            localStorage.setItem('wd_products_version', PRODUCTS_CATALOG_VERSION);
           }
           return merged;
         }
       } catch {}
     }
     localStorage.setItem('wd_products', JSON.stringify(ALL_DEFAULT_PRODUCTS));
-    localStorage.setItem('wd_products_version', 'v9_voordeelmenus');
+    localStorage.setItem('wd_products_version', PRODUCTS_CATALOG_VERSION);
     return ALL_DEFAULT_PRODUCTS;
   });
 
@@ -3790,11 +3823,45 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
     };
   }, [deviceId, clientIp, currentPosUser, currentBankAccount, appMode, posScreen, werkpayScreen, activeBrand, cart.length, myPairingCode, firestoreQuotaBlocked]);
 
-  // Live Firebase Cloud Firestore Realtime Subscriptions (bounded queries, no duplicate initial/focus bulk reads)
+  // Role/screen-scoped listener flags so ordinary menu visitors keep only 2 public listeners open instead of 15.
+  const listenerPosUsername = String(currentPosUser?.username || '').trim().toLowerCase();
+  const listenerIsKioskOrGuest =
+    !currentPosUser ||
+    listenerPosUsername === 'bestel_kassa' ||
+    listenerPosUsername === 'klant' ||
+    listenerPosUsername === 'rpi' ||
+    Boolean(currentPosUser.is_terminal_locked);
+  const listenerHasStaff = !listenerIsKioskOrGuest;
+  const listenerIsManager = Boolean(
+    listenerHasStaff &&
+      (currentPosUser?.is_admin ||
+        listenerPosUsername === 'joas' ||
+        currentPosUser?.perms?.includes('manager'))
+  );
+  const listenerHasBankUser = Boolean(currentBankAccount);
+  const listenerIsWerkPay = appMode === 'werkpay' || appMode === 'split';
+  const listenerIsPos = appMode === 'pos' || appMode === 'split' || appMode === 'setup';
+  const listenerIsCustomerBoard =
+    listenerIsPos && (posScreen === 'volgscherm' || posScreen === 'kassa_klanten_scherm');
+  const listenerIsCustomerOrdering =
+    Boolean(currentPosUser && (listenerPosUsername === 'bestel_kassa' || listenerPosUsername === 'klant'));
+
+  const subOrders = listenerHasStaff || listenerHasBankUser || listenerIsCustomerBoard;
+  const subBankAccounts = listenerHasStaff || listenerHasBankUser || listenerIsWerkPay;
+  const subBankTxs = listenerHasStaff || listenerHasBankUser;
+  const subInventory = listenerHasStaff || listenerIsCustomerOrdering;
+  const subCouponsAndGifts = listenerHasStaff || listenerIsCustomerOrdering;
+  const subCashRequests = listenerHasStaff || (listenerIsPos && posScreen === 'kassa_klanten_scherm');
+  const subPosUsers = listenerHasStaff;
+  const subPrinterHub = listenerHasStaff;
+  const subLoyalty = listenerHasStaff || listenerIsCustomerOrdering || listenerHasBankUser;
+  const subPosSessions = listenerHasStaff;
+  const subAccountRequests = listenerIsManager || (listenerIsWerkPay && werkpayScreen === 'accounts');
+  const subAudioEvents = listenerHasStaff || listenerIsCustomerBoard;
+
+  // Core Public Realtime Subscriptions (always mounted: products + store settings = 2 listeners only)
   useEffect(() => {
     let isMounted = true;
-    const audioMountTs = Date.now();
-    lastHandledAudioTsRef.current = audioMountTs;
     setInitialCloudChecked(true);
 
     AudioFX.setBroadcastSender((event: string, pld: any) => {
@@ -3805,123 +3872,7 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
 
     const unsubs: Array<() => void> = [];
 
-    // 1. Orders Realtime (incl. bell & speakOrder on kitchen stage changes, bounded to 80 newest)
-    unsubs.push(
-      fsSubscribeCollection('orders', (rawOrders) => {
-        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
-        if (!rawOrders || rawOrders.length === 0) return;
-
-        const parsed: Order[] = rawOrders
-          .map(formatDbOrder)
-          .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-          .slice(0, 80);
-
-        const prevOrders = ordersRef.current;
-        const newlyDoneOrders: Order[] = [];
-        for (const nextOrd of parsed) {
-          const oldOrd = prevOrders.find(o => o.no === nextOrd.no);
-          const wasDone = oldOrd && (oldOrd.status === 'done' || oldOrd.status === 'klaar');
-          const isNowDone = nextOrd.status === 'done' || nextOrd.status === 'klaar';
-          if (oldOrd && isNowDone && !wasDone) {
-            newlyDoneOrders.push(nextOrd);
-          }
-        }
-
-        setOrders(prev => {
-          const { merged, hasNewRemoteOrder } = mergeOrders(prev, parsed);
-          if (hasNewRemoteOrder) {
-            AudioFX.bell();
-          }
-          return merged;
-        });
-
-        for (const doneOrd of newlyDoneOrders) {
-          if (doneOrd.orderType !== 'delivery') {
-            guardedSpeakOrder(doneOrd.no, doneOrd.identifier, doneOrd.orderType, { fromBroadcast: true });
-          }
-        }
-
-        const highest = Math.max(0, ...parsed.map(x => x.no));
-        if (highest >= 1000) {
-          setOrderNo(prev => (prev >= highest + 1 ? prev : Math.max(prev, highest + 1)));
-        }
-        setLastSyncTime(new Date());
-        setSyncStatus('synced');
-        setIsOnline(true);
-        setIsRealtimeActive(true);
-        setConnectionText('🟢 Firebase Cloud Firestore Live');
-      }, (err) => {
-        console.warn('Orders listener error:', err);
-        if (isFirestoreQuotaError(err)) {
-          setFirestoreQuotaError(true);
-          if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
-        }
-      }, [orderBy('timestamp', 'desc'), limit(80)])
-    );
-
-    // 2. Bank Accounts Realtime (safe merge)
-    unsubs.push(
-      fsSubscribeCollection('bank_accounts', (rawAccs) => {
-        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
-        if (!rawAccs || rawAccs.length === 0) return;
-        const remoteAccs = rawAccs.map(fromFirestoreBankAccount);
-        const { merged: parsedAccs, nextKnownCloudKeys } = mergeBankAccountsList({
-          local: bankAccountsRef.current,
-          remote: remoteAccs,
-          initial: INITIAL_BANK_ACCOUNTS,
-          knownCloudKeys: cloudKnownBankKeysRef.current,
-          deletedKeys: deletedBankKeysRef.current,
-          pendingWrites: pendingBankWritesRef.current
-        });
-        cloudKnownBankKeysRef.current = nextKnownCloudKeys;
-        try {
-          localStorage.setItem('wd_cloud_known_banks', JSON.stringify(Array.from(nextKnownCloudKeys)));
-        } catch {}
-
-        const bankSnap = JSON.stringify(parsedAccs);
-        if (bankSnap !== cloudSnapshotsRef.current.bank) {
-          cloudSnapshotsRef.current.bank = bankSnap;
-          setBankAccounts(parsedAccs);
-          localStorage.setItem('wd_bank_accounts', bankSnap);
-        }
-        const curBank = currentBankAccountRef.current;
-        if (curBank) {
-          const curUserLower = String(curBank.username || '').trim().toLowerCase();
-          const updatedMe = parsedAccs.find(
-            a => a.id === curBank.id || String(a.username || '').trim().toLowerCase() === curUserLower
-          );
-          if (updatedMe) {
-            setCurrentBankAccount(updatedMe);
-          }
-        }
-        setLastSyncTime(new Date());
-      }, (err) => console.warn('Bank accounts listener error:', err), [limit(150)])
-    );
-
-    // 2b. Bank Transactions Realtime
-    unsubs.push(
-      fsSubscribeCollection('bank_transactions', (rawTxs) => {
-        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
-        if (!rawTxs || rawTxs.length === 0) return;
-        const parsedTxs: BankTransaction[] = rawTxs
-          .map((t: any) => ({
-            id: t.id,
-            from_account: String(t.from_account || ''),
-            to_account: String(t.to_account || ''),
-            amount: Number(t.amount || 0),
-            label: String(t.label || 'Transactie'),
-            note: t.note ? String(t.note) : undefined,
-            order_no: typeof t.order_no === 'number' ? t.order_no : undefined,
-            when: String(t.when || ''),
-            timestamp: Number(t.timestamp || 0)
-          }))
-          .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-          .slice(0, 100);
-        setBankTransactions(parsedTxs);
-      }, (err) => console.warn('Bank transactions listener error:', err), [orderBy('timestamp', 'desc'), limit(100)])
-    );
-
-    // 3. Products Realtime (FULL product & keuzemenu's / options / brand / recipe sync!)
+    // Products Realtime (FULL product & keuzemenu's / options / brand / recipe sync!)
     unsubs.push(
       fsSubscribeCollection('products', (rawProds) => {
         if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
@@ -3940,355 +3891,26 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
           localStorage.setItem('wd_products', prodSnap);
         }
         setLastSyncTime(new Date());
-      }, (err) => console.warn('Products listener error:', err), [limit(200)])
-    );
-
-    // 3b. Inventory Realtime (Voorraad)
-    unsubs.push(
-      fsSubscribeCollection('inventory', (rawInv) => {
-        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
-        if (!rawInv || rawInv.length === 0) return;
-        const remoteInv: InventoryItem[] = rawInv.map(fromFirestoreInventoryItem);
-        const { merged: parsedInv, nextKnownCloudIds } = mergeByIdWithCloud({
-          local: inventoryRef.current,
-          remote: remoteInv,
-          knownCloudIds: cloudKnownInventoryIdsRef.current,
-          deletedIds: deletedInventoryIdsRef.current
-        });
-        parsedInv.sort((a, b) => Number(a.id) - Number(b.id));
-        cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
-        try {
-          localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
-        } catch {}
-        const invSnap = JSON.stringify(parsedInv);
-        if (invSnap !== cloudSnapshotsRef.current.inventory) {
-          cloudSnapshotsRef.current.inventory = invSnap;
-          inventoryRef.current = parsedInv;
-          setInventory(parsedInv);
-          localStorage.setItem('wd_inventory', invSnap);
+        setSyncStatus('synced');
+        setIsOnline(true);
+        setIsRealtimeActive(true);
+        setConnectionText('🟢 Firebase Cloud Firestore Live');
+      }, (err) => {
+        console.warn('Products listener error:', err);
+        if (isFirestoreQuotaError(err)) {
+          setFirestoreQuotaError(true);
+          if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
         }
-        setLastSyncTime(new Date());
-      }, (err) => console.warn('Inventory listener error:', err), [limit(150)])
+      }, [limit(200)])
     );
 
-    // 4. Coupons Realtime (safe merge)
-    unsubs.push(
-      fsSubscribeCollection('coupons', (rawCoupons) => {
-        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
-        if (!rawCoupons || rawCoupons.length === 0) return;
-        const remoteCoupons: Coupon[] = rawCoupons.map((c: any) => ({
-          id: Number(c.id),
-          code: String(c.code || ''),
-          discount_type: c.discount_type as any,
-          discount_val: Number(c.discount_val || 0),
-          min_subtotal: c.min_subtotal ? Number(c.min_subtotal) : undefined,
-          target_product_name: c.target_product_name || undefined,
-          target_category: c.target_category || undefined,
-          description: c.description || undefined,
-          is_active: Boolean(c.is_active)
-        }));
-        const { merged: parsed, nextKnownCloudIds } = mergeByIdWithCloud({
-          local: couponsRef.current,
-          remote: remoteCoupons,
-          knownCloudIds: cloudKnownCouponIdsRef.current,
-          deletedIds: deletedCouponIdsRef.current
-        });
-        cloudKnownCouponIdsRef.current = nextKnownCloudIds;
-        try {
-          localStorage.setItem('wd_cloud_known_coupons', JSON.stringify(Array.from(nextKnownCloudIds)));
-        } catch {}
-        const snap = JSON.stringify(parsed);
-        if (snap !== cloudSnapshotsRef.current.coupons) {
-          cloudSnapshotsRef.current.coupons = snap;
-          setCoupons(parsed);
-          localStorage.setItem('wd_coupons', snap);
-        }
-      }, (err) => console.warn('Coupons listener error:', err), [limit(100)])
-    );
-
-    // 5. Gift Cards Realtime (safe merge)
-    unsubs.push(
-      fsSubscribeCollection('gift_cards', (rawGc) => {
-        if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
-        if (!rawGc || rawGc.length === 0) return;
-        const remoteGc: GiftCard[] = rawGc.map((g: any) => ({
-          id: Number(g.id),
-          code: String(g.code || ''),
-          initial_balance: Number(g.initial_balance || 0),
-          current_balance: Number(g.current_balance || 0),
-          is_active: Boolean(g.is_active),
-          sender_name: g.sender_name || undefined,
-          recipient_name: g.recipient_name || undefined,
-          recipient_phone: g.recipient_phone || undefined,
-          message: g.message || undefined,
-          is_private: Boolean(g.is_private),
-          notes: g.notes || undefined,
-          created_at: g.created_at || undefined
-        }));
-        const { merged: parsed, nextKnownCloudIds } = mergeByIdWithCloud({
-          local: giftCardsRef.current,
-          remote: remoteGc,
-          knownCloudIds: cloudKnownGiftCardIdsRef.current,
-          deletedIds: deletedGiftCardIdsRef.current
-        });
-        cloudKnownGiftCardIdsRef.current = nextKnownCloudIds;
-        try {
-          localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(nextKnownCloudIds)));
-        } catch {}
-        const snap = JSON.stringify(parsed);
-        if (snap !== cloudSnapshotsRef.current.giftCards) {
-          cloudSnapshotsRef.current.giftCards = snap;
-          setGiftCards(parsed);
-          localStorage.setItem('wd_gift_cards', snap);
-        }
-      }, (err) => console.warn('Gift cards listener error:', err), [limit(100)])
-    );
-
-    // 6. Cash Requests Realtime
-    unsubs.push(
-      fsSubscribeCollection('cash_requests', (rawReqs) => {
-        if (!isMounted) return;
-        const parsed = rawReqs
-          .map(formatDbCashRequest)
-          .sort((a, b) => Number(b.requestedAt || 0) - Number(a.requestedAt || 0))
-          .slice(0, 50);
-        const snap = JSON.stringify(parsed);
-        if (snap !== cloudSnapshotsRef.current.cashReqs) {
-          const prevPendingIds = new Set(
-            (() => {
-              try {
-                const prevArr: CashPaymentRequest[] = JSON.parse(cloudSnapshotsRef.current.cashReqs || '[]');
-                return prevArr.map(r => r.id);
-              } catch {
-                return [];
-              }
-            })()
-          );
-          const hasNewPending = parsed.some(r => r.status === 'pending' && !prevPendingIds.has(r.id));
-          cloudSnapshotsRef.current.cashReqs = snap;
-          setCashRequests(parsed);
-          localStorage.setItem('wd_cash_requests', snap);
-          if (hasNewPending && prevPendingIds.size > 0) {
-            try { AudioFX.bell(); } catch {}
-          }
-        }
-      }, (err) => console.warn('Cash requests listener error:', err), [orderBy('requestedAt', 'desc'), limit(40)])
-    );
-
-    // 7. POS Users Realtime (safe merge)
-    unsubs.push(
-      fsSubscribeCollection('pos_users', (rawUsers) => {
-        if (!isMounted || !rawUsers || rawUsers.length === 0) return;
-        const remoteParsedUsers: PosUser[] = rawUsers.map(u => parsePosUserFromDb(u));
-        const { merged: parsedUsers, nextKnownCloudKeys: nextPosKnown } = mergePosUsersList({
-          local: posUsersRef.current,
-          remote: remoteParsedUsers,
-          initial: INITIAL_POS_USERS,
-          knownCloudKeys: cloudKnownPosKeysRef.current,
-          deletedKeys: deletedPosKeysRef.current
-        });
-        cloudKnownPosKeysRef.current = nextPosKnown;
-        try {
-          localStorage.setItem('wd_cloud_known_pos_users', JSON.stringify(Array.from(nextPosKnown)));
-        } catch {}
-
-        const usersSnap = JSON.stringify(parsedUsers);
-        if (usersSnap !== cloudSnapshotsRef.current.users) {
-          cloudSnapshotsRef.current.users = usersSnap;
-          setPosUsers(parsedUsers);
-          localStorage.setItem('wd_pos_users', usersSnap);
-        }
-      }, (err) => console.warn('POS users listener error:', err), [limit(100)])
-    );
-
-    // 8. POS Settings Realtime
+    // POS Settings Realtime
     unsubs.push(
       fsSubscribeDoc('pos_settings', 'default', (settings) => {
         if (!isMounted || !settings) return;
         applyRemoteSettings(settings);
         setLastSyncTime(new Date());
       }, (err) => console.warn('POS settings listener error:', err))
-    );
-
-    // 8b. Printer Hub Realtime (auto device detection & remote print queue)
-    unsubs.push(
-      fsSubscribeDoc('pos_settings', 'printer_hub', async (hubDoc) => {
-        if (!isMounted || !hubDoc) return;
-        const hub = (hubDoc as any).receipt_printer_config;
-        if (!hub || typeof hub !== 'object') return;
-
-        if (hub.hosts && typeof hub.hosts === 'object') {
-          setPrinterHostsRaw(hub.hosts);
-        }
-
-        if (hub.printJobs && typeof hub.printJobs === 'object') {
-          const nowTs = Date.now();
-          const awaiting = (Object.values(hub.printJobs) as RemotePrintJob[])
-            .filter((j) => j && typeof j === 'object' && j.status === 'awaiting_approval' && j.createdAt && nowTs - j.createdAt < 600_000)
-            .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
-          setPendingPrintApprovals(awaiting);
-        } else {
-          setPendingPrintApprovals([]);
-        }
-
-        const localConn = receiptPrinter.getConnectionInfo();
-        const cfg = receiptPrinterConfigRef.current;
-        if (
-          localConn.connected &&
-          cfg.receiptSize !== 'a4' &&
-          hub.printJobs &&
-          typeof hub.printJobs === 'object'
-        ) {
-          const now = Date.now();
-          const jobs = Object.values(hub.printJobs) as RemotePrintJob[];
-          for (const job of jobs) {
-            if (!job || typeof job !== 'object') continue;
-            if (job.status !== 'pending') continue;
-            if (!job.createdAt || now - job.createdAt > 90_000) continue;
-            if (job.targetDeviceId !== deviceId && job.targetDeviceId !== 'auto') continue;
-            if (processedPrintJobsRef.current.has(job.jobId)) continue;
-
-            processedPrintJobsRef.current.add(job.jobId);
-            updateRemotePrintJobStatusInHub(job.jobId, {
-              status: 'printed',
-              printedByDeviceId: deviceId,
-              printedAt: Date.now()
-            }).catch(() => {});
-
-            try {
-              if (job.jobType === 'custom' || job.customReceipt) {
-                if (!job.customReceipt) {
-                  throw new Error('Geen custom bon-inhoud meegegeven.');
-                }
-                const targetSize = job.customReceipt.receiptSize || cfg.receiptSize;
-                await receiptPrinter.printCustomReceipt(job.customReceipt, targetSize, cfg);
-                showToast(`🖨️ Custom bon "${job.customReceipt.title || 'Vrije bon'}" geprint (vanaf ${job.requestedBy})`, 'success');
-              } else if (job.order) {
-                await receiptPrinter.printOrder(job.order, cfg.receiptSize, cfg);
-                showToast(`🖨️ Bon #${job.orderNo} geprint (vanaf ${job.requestedBy})`, 'success');
-              } else {
-                throw new Error('Printopdracht bevat geen bongegevens.');
-              }
-            } catch (err: any) {
-              updateRemotePrintJobStatusInHub(job.jobId, {
-                status: 'error',
-                errorMessage: err?.message || 'Printen mislukt'
-              }).catch(() => {});
-            }
-          }
-        }
-      }, (err) => console.warn('Printer hub listener error:', err))
-    );
-
-    // 9. Loyalty Customers Realtime
-    unsubs.push(
-      fsSubscribeCollection('loyalty_customers', (rawLoyalty) => {
-        if (!isMounted || !rawLoyalty || rawLoyalty.length === 0) return;
-        const parsedLoyalty = rawLoyalty.map(parseLoyaltyRow);
-        const loyaltySnap = JSON.stringify(parsedLoyalty);
-        if (loyaltySnap !== cloudSnapshotsRef.current.loyalty) {
-          cloudSnapshotsRef.current.loyalty = loyaltySnap;
-          localStorage.setItem('wd_loyalty_customers_db', loyaltySnap);
-          localStorage.setItem('wd_loyalty_ts', Date.now().toString());
-          window.dispatchEvent(new Event('wd_loyalty_updated'));
-        }
-      }, (err) => console.warn('Loyalty listener error:', err), [limit(150)])
-    );
-
-    // 10. POS Sessions Realtime (bounded, 180s grace matching 90s heartbeat)
-    unsubs.push(
-      fsSubscribeCollection('pos_sessions', (rawSessions) => {
-        if (!isMounted || !rawSessions) return;
-        const now = Date.now();
-        const recent = rawSessions
-          .filter((s: any) => {
-            const t = new Date(s.last_seen).getTime();
-            return Number.isFinite(t) && (now - t) < 180000;
-          })
-          .map(parsePosSessionRow);
-        setActiveSessions(recent);
-      }, (err) => {
-        console.warn('Sessions listener error:', err);
-        if (isFirestoreQuotaError(err)) {
-          setFirestoreQuotaError(true);
-          if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
-        }
-      }, [orderBy('last_seen', 'desc'), limit(20)])
-    );
-
-    // 10b. WerkPay Account Requests Realtime
-    unsubs.push(
-      fsSubscribeCollection('werkpay_account_requests', (rawReqs) => {
-        if (!isMounted || !rawReqs) return;
-        const parsedReqs = rawReqs
-          .map(fromFirestoreAccountRequest)
-          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-        setAccountRequests(parsedReqs);
-        try {
-          localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(parsedReqs));
-        } catch {}
-      }, (err) => console.warn('Account requests listener error:', err), [orderBy('created_at', 'desc'), limit(40)])
-    );
-
-    // 11. Global Audio & Security Broadcast Events (deduplicated by timestamp)
-    unsubs.push(
-      fsSubscribeDoc<{ event: string; payload?: any; ts: number }>(
-        'audio_events',
-        'latest',
-        (ev) => {
-          if (!isMounted || !ev || typeof ev.ts !== 'number') return;
-          if (ev.ts <= Math.max(audioMountTs - 2000, lastHandledAudioTsRef.current)) return;
-          lastHandledAudioTsRef.current = ev.ts;
-
-          const pld = ev.payload || {};
-          if (ev.event === 'speak_order') {
-            guardedSpeakOrder(pld.orderNo, pld.identifier, pld.orderType, {
-              fromBroadcast: true,
-              senderId: pld.senderId,
-              deviceId: pld.deviceId,
-              eventId: pld.eventId
-            });
-          } else if (ev.event === 'speak_text') {
-            guardedPlaySpeech(pld.text, pld.orderNo, pld.target, {
-              fromBroadcast: true,
-              senderId: pld.senderId,
-              deviceId: pld.deviceId,
-              eventId: pld.eventId
-            });
-          } else if (ev.event === 'wd_device_blocked' && Array.isArray(pld.blocked_devices)) {
-            setBlockedDevices(pld.blocked_devices);
-            localStorage.setItem('wd_blocked_devices', JSON.stringify(pld.blocked_devices));
-          } else if (ev.event === 'wd_security_state_sync') {
-            const { username, is_shadowbanned, is_banned, is_suspended, tables_frozen } = pld;
-            if (tables_frozen !== undefined) {
-              setTablesFrozenState(Boolean(tables_frozen));
-              localStorage.setItem('wd_tables_frozen', String(Boolean(tables_frozen)));
-            }
-            if (username) {
-              const cleanU = String(username).toLowerCase();
-              setPosUsers(prev => {
-                const updated = prev.map(u => u.username.toLowerCase() === cleanU ? {
-                  ...u,
-                  is_shadowbanned: Boolean(is_shadowbanned),
-                  is_banned: Boolean(is_banned),
-                  is_suspended: Boolean(is_suspended)
-                } : u);
-                localStorage.setItem('wd_pos_users', JSON.stringify(updated));
-                return updated;
-              });
-              setCurrentPosUser(prev => {
-                if (!prev || prev.username.toLowerCase() !== cleanU) return prev;
-                if (is_banned || is_suspended) {
-                  sessionStorage.removeItem('wd_pos_user');
-                  return null;
-                }
-                return { ...prev, is_shadowbanned: Boolean(is_shadowbanned) };
-              });
-            }
-          }
-        },
-        (err) => console.warn('Audio events listener error:', err)
-      )
     );
 
     let lastQueueFlushAt = 0;
@@ -4320,6 +3942,501 @@ const formatDbCashRequest = (row: any): CashPaymentRequest => {
       window.removeEventListener('focus', onVisibilityOrFocus);
     };
   }, [applyRemoteSettings, flushOfflineQueueNow]);
+
+  // 1. Orders Realtime (staff, logged-in bank customers, order tracking boards)
+  useEffect(() => {
+    if (!subOrders) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('orders', (rawOrders) => {
+      if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+      if (!rawOrders || rawOrders.length === 0) return;
+
+      const parsed: Order[] = rawOrders
+        .map(formatDbOrder)
+        .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
+        .slice(0, 80);
+
+      const prevOrders = ordersRef.current;
+      const newlyDoneOrders: Order[] = [];
+      for (const nextOrd of parsed) {
+        const oldOrd = prevOrders.find(o => o.no === nextOrd.no);
+        const wasDone = oldOrd && (oldOrd.status === 'done' || oldOrd.status === 'klaar');
+        const isNowDone = nextOrd.status === 'done' || nextOrd.status === 'klaar';
+        if (oldOrd && isNowDone && !wasDone) {
+          newlyDoneOrders.push(nextOrd);
+        }
+      }
+
+      setOrders(prev => {
+        const { merged, hasNewRemoteOrder } = mergeOrders(prev, parsed);
+        if (hasNewRemoteOrder) {
+          AudioFX.bell();
+        }
+        return merged;
+      });
+
+      for (const doneOrd of newlyDoneOrders) {
+        if (doneOrd.orderType !== 'delivery') {
+          guardedSpeakOrder(doneOrd.no, doneOrd.identifier, doneOrd.orderType, { fromBroadcast: true });
+        }
+      }
+
+      const highest = Math.max(0, ...parsed.map(x => x.no));
+      if (highest >= 1000) {
+        setOrderNo(prev => (prev >= highest + 1 ? prev : Math.max(prev, highest + 1)));
+      }
+      setLastSyncTime(new Date());
+      setSyncStatus('synced');
+      setIsOnline(true);
+      setIsRealtimeActive(true);
+      setConnectionText('🟢 Firebase Cloud Firestore Live');
+    }, (err) => {
+      console.warn('Orders listener error:', err);
+      if (isFirestoreQuotaError(err)) {
+        setFirestoreQuotaError(true);
+        if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
+      }
+    }, [orderBy('timestamp', 'desc'), limit(80)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subOrders]);
+
+  // 2. Bank Accounts Realtime (staff, logged-in bank users, WerkPay app)
+  useEffect(() => {
+    if (!subBankAccounts) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('bank_accounts', (rawAccs) => {
+      if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+      if (!rawAccs || rawAccs.length === 0) return;
+      const remoteAccs = rawAccs.map(fromFirestoreBankAccount);
+      const { merged: parsedAccs, nextKnownCloudKeys } = mergeBankAccountsList({
+        local: bankAccountsRef.current,
+        remote: remoteAccs,
+        initial: INITIAL_BANK_ACCOUNTS,
+        knownCloudKeys: cloudKnownBankKeysRef.current,
+        deletedKeys: deletedBankKeysRef.current,
+        pendingWrites: pendingBankWritesRef.current
+      });
+      cloudKnownBankKeysRef.current = nextKnownCloudKeys;
+      try {
+        localStorage.setItem('wd_cloud_known_banks', JSON.stringify(Array.from(nextKnownCloudKeys)));
+      } catch {}
+
+      const bankSnap = JSON.stringify(parsedAccs);
+      if (bankSnap !== cloudSnapshotsRef.current.bank) {
+        cloudSnapshotsRef.current.bank = bankSnap;
+        setBankAccounts(parsedAccs);
+        localStorage.setItem('wd_bank_accounts', bankSnap);
+      }
+      const curBank = currentBankAccountRef.current;
+      if (curBank) {
+        const curUserLower = String(curBank.username || '').trim().toLowerCase();
+        const updatedMe = parsedAccs.find(
+          a => a.id === curBank.id || String(a.username || '').trim().toLowerCase() === curUserLower
+        );
+        if (updatedMe) {
+          setCurrentBankAccount(updatedMe);
+        }
+      }
+      setLastSyncTime(new Date());
+    }, (err) => console.warn('Bank accounts listener error:', err), [limit(150)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subBankAccounts]);
+
+  // 2b. Bank Transactions Realtime (staff or logged-in bank users only)
+  useEffect(() => {
+    if (!subBankTxs) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('bank_transactions', (rawTxs) => {
+      if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+      if (!rawTxs || rawTxs.length === 0) return;
+      const parsedTxs: BankTransaction[] = rawTxs
+        .map((t: any) => ({
+          id: t.id,
+          from_account: String(t.from_account || ''),
+          to_account: String(t.to_account || ''),
+          amount: Number(t.amount || 0),
+          label: String(t.label || 'Transactie'),
+          note: t.note ? String(t.note) : undefined,
+          order_no: typeof t.order_no === 'number' ? t.order_no : undefined,
+          when: String(t.when || ''),
+          timestamp: Number(t.timestamp || 0)
+        }))
+        .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
+        .slice(0, 100);
+      setBankTransactions(parsedTxs);
+    }, (err) => console.warn('Bank transactions listener error:', err), [orderBy('timestamp', 'desc'), limit(100)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subBankTxs]);
+
+  // 3b. Inventory Realtime (staff or active ordering kiosk)
+  useEffect(() => {
+    if (!subInventory) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('inventory', (rawInv) => {
+      if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+      if (!rawInv || rawInv.length === 0) return;
+      const remoteInv: InventoryItem[] = rawInv.map(fromFirestoreInventoryItem);
+      const { merged: parsedInv, nextKnownCloudIds } = mergeByIdWithCloud({
+        local: inventoryRef.current,
+        remote: remoteInv,
+        knownCloudIds: cloudKnownInventoryIdsRef.current,
+        deletedIds: deletedInventoryIdsRef.current
+      });
+      parsedInv.sort((a, b) => Number(a.id) - Number(b.id));
+      cloudKnownInventoryIdsRef.current = nextKnownCloudIds;
+      try {
+        localStorage.setItem('wd_cloud_known_inventory', JSON.stringify(Array.from(nextKnownCloudIds)));
+      } catch {}
+      const invSnap = JSON.stringify(parsedInv);
+      if (invSnap !== cloudSnapshotsRef.current.inventory) {
+        cloudSnapshotsRef.current.inventory = invSnap;
+        inventoryRef.current = parsedInv;
+        setInventory(parsedInv);
+        localStorage.setItem('wd_inventory', invSnap);
+      }
+      setLastSyncTime(new Date());
+    }, (err) => console.warn('Inventory listener error:', err), [limit(150)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subInventory]);
+
+  // 4 & 5. Coupons + Gift Cards Realtime (staff or active ordering kiosk)
+  useEffect(() => {
+    if (!subCouponsAndGifts) return;
+    let isMounted = true;
+    const unsubCoupons = fsSubscribeCollection('coupons', (rawCoupons) => {
+      if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+      if (!rawCoupons || rawCoupons.length === 0) return;
+      const remoteCoupons: Coupon[] = rawCoupons.map((c: any) => ({
+        id: Number(c.id),
+        code: String(c.code || ''),
+        discount_type: c.discount_type as any,
+        discount_val: Number(c.discount_val || 0),
+        min_subtotal: c.min_subtotal ? Number(c.min_subtotal) : undefined,
+        target_product_name: c.target_product_name || undefined,
+        target_category: c.target_category || undefined,
+        description: c.description || undefined,
+        is_active: Boolean(c.is_active)
+      }));
+      const { merged: parsed, nextKnownCloudIds } = mergeByIdWithCloud({
+        local: couponsRef.current,
+        remote: remoteCoupons,
+        knownCloudIds: cloudKnownCouponIdsRef.current,
+        deletedIds: deletedCouponIdsRef.current
+      });
+      cloudKnownCouponIdsRef.current = nextKnownCloudIds;
+      try {
+        localStorage.setItem('wd_cloud_known_coupons', JSON.stringify(Array.from(nextKnownCloudIds)));
+      } catch {}
+      const snap = JSON.stringify(parsed);
+      if (snap !== cloudSnapshotsRef.current.coupons) {
+        cloudSnapshotsRef.current.coupons = snap;
+        setCoupons(parsed);
+        localStorage.setItem('wd_coupons', snap);
+      }
+    }, (err) => console.warn('Coupons listener error:', err), [limit(100)]);
+
+    const unsubGift = fsSubscribeCollection('gift_cards', (rawGc) => {
+      if (!isMounted || currentPosUserRef.current?.is_shadowbanned) return;
+      if (!rawGc || rawGc.length === 0) return;
+      const remoteGc: GiftCard[] = rawGc.map((g: any) => ({
+        id: Number(g.id),
+        code: String(g.code || ''),
+        initial_balance: Number(g.initial_balance || 0),
+        current_balance: Number(g.current_balance || 0),
+        is_active: Boolean(g.is_active),
+        sender_name: g.sender_name || undefined,
+        recipient_name: g.recipient_name || undefined,
+        recipient_phone: g.recipient_phone || undefined,
+        message: g.message || undefined,
+        is_private: Boolean(g.is_private),
+        notes: g.notes || undefined,
+        created_at: g.created_at || undefined
+      }));
+      const { merged: parsed, nextKnownCloudIds } = mergeByIdWithCloud({
+        local: giftCardsRef.current,
+        remote: remoteGc,
+        knownCloudIds: cloudKnownGiftCardIdsRef.current,
+        deletedIds: deletedGiftCardIdsRef.current
+      });
+      cloudKnownGiftCardIdsRef.current = nextKnownCloudIds;
+      try {
+        localStorage.setItem('wd_cloud_known_gift_cards', JSON.stringify(Array.from(nextKnownCloudIds)));
+      } catch {}
+      const snap = JSON.stringify(parsed);
+      if (snap !== cloudSnapshotsRef.current.giftCards) {
+        cloudSnapshotsRef.current.giftCards = snap;
+        setGiftCards(parsed);
+        localStorage.setItem('wd_gift_cards', snap);
+      }
+    }, (err) => console.warn('Gift cards listener error:', err), [limit(100)]);
+
+    return () => {
+      isMounted = false;
+      try { unsubCoupons(); } catch {}
+      try { unsubGift(); } catch {}
+    };
+  }, [subCouponsAndGifts]);
+
+  // 6. Cash Requests Realtime (staff or counter customer display)
+  useEffect(() => {
+    if (!subCashRequests) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('cash_requests', (rawReqs) => {
+      if (!isMounted) return;
+      const parsed = rawReqs
+        .map(formatDbCashRequest)
+        .sort((a, b) => Number(b.requestedAt || 0) - Number(a.requestedAt || 0))
+        .slice(0, 50);
+      const snap = JSON.stringify(parsed);
+      if (snap !== cloudSnapshotsRef.current.cashReqs) {
+        const prevPendingIds = new Set(
+          (() => {
+            try {
+              const prevArr: CashPaymentRequest[] = JSON.parse(cloudSnapshotsRef.current.cashReqs || '[]');
+              return prevArr.map(r => r.id);
+            } catch {
+              return [];
+            }
+          })()
+        );
+        const hasNewPending = parsed.some(r => r.status === 'pending' && !prevPendingIds.has(r.id));
+        cloudSnapshotsRef.current.cashReqs = snap;
+        setCashRequests(parsed);
+        localStorage.setItem('wd_cash_requests', snap);
+        if (hasNewPending && prevPendingIds.size > 0) {
+          try { AudioFX.bell(); } catch {}
+        }
+      }
+    }, (err) => console.warn('Cash requests listener error:', err), [orderBy('requestedAt', 'desc'), limit(40)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subCashRequests]);
+
+  // 7. POS Users Realtime (staff only; loginPos fetches directly on sign-in)
+  useEffect(() => {
+    if (!subPosUsers) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('pos_users', (rawUsers) => {
+      if (!isMounted || !rawUsers || rawUsers.length === 0) return;
+      const remoteParsedUsers: PosUser[] = rawUsers.map(u => parsePosUserFromDb(u));
+      const { merged: parsedUsers, nextKnownCloudKeys: nextPosKnown } = mergePosUsersList({
+        local: posUsersRef.current,
+        remote: remoteParsedUsers,
+        initial: INITIAL_POS_USERS,
+        knownCloudKeys: cloudKnownPosKeysRef.current,
+        deletedKeys: deletedPosKeysRef.current
+      });
+      cloudKnownPosKeysRef.current = nextPosKnown;
+      try {
+        localStorage.setItem('wd_cloud_known_pos_users', JSON.stringify(Array.from(nextPosKnown)));
+      } catch {}
+
+      const usersSnap = JSON.stringify(parsedUsers);
+      if (usersSnap !== cloudSnapshotsRef.current.users) {
+        cloudSnapshotsRef.current.users = usersSnap;
+        setPosUsers(parsedUsers);
+        localStorage.setItem('wd_pos_users', usersSnap);
+      }
+    }, (err) => console.warn('POS users listener error:', err), [limit(100)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subPosUsers]);
+
+  // 8b. Printer Hub Realtime (staff only)
+  useEffect(() => {
+    if (!subPrinterHub) return;
+    let isMounted = true;
+    const unsub = fsSubscribeDoc('pos_settings', 'printer_hub', async (hubDoc) => {
+      if (!isMounted || !hubDoc) return;
+      const hub = (hubDoc as any).receipt_printer_config;
+      if (!hub || typeof hub !== 'object') return;
+
+      if (hub.hosts && typeof hub.hosts === 'object') {
+        setPrinterHostsRaw(hub.hosts);
+      }
+
+      if (hub.printJobs && typeof hub.printJobs === 'object') {
+        const nowTs = Date.now();
+        const awaiting = (Object.values(hub.printJobs) as RemotePrintJob[])
+          .filter((j) => j && typeof j === 'object' && j.status === 'awaiting_approval' && j.createdAt && nowTs - j.createdAt < 600_000)
+          .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+        setPendingPrintApprovals(awaiting);
+      } else {
+        setPendingPrintApprovals([]);
+      }
+
+      const localConn = receiptPrinter.getConnectionInfo();
+      const cfg = receiptPrinterConfigRef.current;
+      if (
+        localConn.connected &&
+        cfg.receiptSize !== 'a4' &&
+        hub.printJobs &&
+        typeof hub.printJobs === 'object'
+      ) {
+        const now = Date.now();
+        const jobs = Object.values(hub.printJobs) as RemotePrintJob[];
+        for (const job of jobs) {
+          if (!job || typeof job !== 'object') continue;
+          if (job.status !== 'pending') continue;
+          if (!job.createdAt || now - job.createdAt > 90_000) continue;
+          if (job.targetDeviceId !== deviceId && job.targetDeviceId !== 'auto') continue;
+          if (processedPrintJobsRef.current.has(job.jobId)) continue;
+
+          processedPrintJobsRef.current.add(job.jobId);
+          updateRemotePrintJobStatusInHub(job.jobId, {
+            status: 'printed',
+            printedByDeviceId: deviceId,
+            printedAt: Date.now()
+          }).catch(() => {});
+
+          try {
+            if (job.jobType === 'custom' || job.customReceipt) {
+              if (!job.customReceipt) {
+                throw new Error('Geen custom bon-inhoud meegegeven.');
+              }
+              const targetSize = job.customReceipt.receiptSize || cfg.receiptSize;
+              await receiptPrinter.printCustomReceipt(job.customReceipt, targetSize, cfg);
+              showToast(`🖨️ Custom bon "${job.customReceipt.title || 'Vrije bon'}" geprint (vanaf ${job.requestedBy})`, 'success');
+            } else if (job.order) {
+              await receiptPrinter.printOrder(job.order, cfg.receiptSize, cfg);
+              showToast(`🖨️ Bon #${job.orderNo} geprint (vanaf ${job.requestedBy})`, 'success');
+            } else {
+              throw new Error('Printopdracht bevat geen bongegevens.');
+            }
+          } catch (err: any) {
+            updateRemotePrintJobStatusInHub(job.jobId, {
+              status: 'error',
+              errorMessage: err?.message || 'Printen mislukt'
+            }).catch(() => {});
+          }
+        }
+      }
+    }, (err) => console.warn('Printer hub listener error:', err));
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subPrinterHub, deviceId]);
+
+  // 9. Loyalty Customers Realtime (staff, ordering kiosk, logged-in bank users)
+  useEffect(() => {
+    if (!subLoyalty) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('loyalty_customers', (rawLoyalty) => {
+      if (!isMounted || !rawLoyalty || rawLoyalty.length === 0) return;
+      const parsedLoyalty = rawLoyalty.map(parseLoyaltyRow);
+      const loyaltySnap = JSON.stringify(parsedLoyalty);
+      if (loyaltySnap !== cloudSnapshotsRef.current.loyalty) {
+        cloudSnapshotsRef.current.loyalty = loyaltySnap;
+        localStorage.setItem('wd_loyalty_customers_db', loyaltySnap);
+        localStorage.setItem('wd_loyalty_ts', Date.now().toString());
+        window.dispatchEvent(new Event('wd_loyalty_updated'));
+      }
+    }, (err) => console.warn('Loyalty listener error:', err), [limit(150)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subLoyalty]);
+
+  // 10. POS Sessions Realtime (staff only)
+  useEffect(() => {
+    if (!subPosSessions) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('pos_sessions', (rawSessions) => {
+      if (!isMounted || !rawSessions) return;
+      const now = Date.now();
+      const recent = rawSessions
+        .filter((s: any) => {
+          const t = new Date(s.last_seen).getTime();
+          return Number.isFinite(t) && (now - t) < 180000;
+        })
+        .map(parsePosSessionRow);
+      setActiveSessions(recent);
+    }, (err) => {
+      console.warn('Sessions listener error:', err);
+      if (isFirestoreQuotaError(err)) {
+        setFirestoreQuotaError(true);
+        if (!hadLocalCacheRef.current) setFirestoreQuotaBlocked(true);
+      }
+    }, [orderBy('last_seen', 'desc'), limit(20)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subPosSessions]);
+
+  // 10b. WerkPay Account Requests Realtime (managers/admins or accounts screen only)
+  useEffect(() => {
+    if (!subAccountRequests) return;
+    let isMounted = true;
+    const unsub = fsSubscribeCollection('werkpay_account_requests', (rawReqs) => {
+      if (!isMounted || !rawReqs) return;
+      const parsedReqs = rawReqs
+        .map(fromFirestoreAccountRequest)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      setAccountRequests(parsedReqs);
+      try {
+        localStorage.setItem('wd_werkpay_account_requests', JSON.stringify(parsedReqs));
+      } catch {}
+    }, (err) => console.warn('Account requests listener error:', err), [orderBy('created_at', 'desc'), limit(40)]);
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subAccountRequests]);
+
+  // 11. Global Audio & Security Broadcast Events (staff or public order board only)
+  useEffect(() => {
+    if (!subAudioEvents) return;
+    let isMounted = true;
+    const audioMountTs = Date.now();
+    lastHandledAudioTsRef.current = audioMountTs;
+    const unsub = fsSubscribeDoc<{ event: string; payload?: any; ts: number }>(
+      'audio_events',
+      'latest',
+      (ev) => {
+        if (!isMounted || !ev || typeof ev.ts !== 'number') return;
+        if (ev.ts <= Math.max(audioMountTs - 2000, lastHandledAudioTsRef.current)) return;
+        lastHandledAudioTsRef.current = ev.ts;
+
+        const pld = ev.payload || {};
+        if (ev.event === 'speak_order') {
+          guardedSpeakOrder(pld.orderNo, pld.identifier, pld.orderType, {
+            fromBroadcast: true,
+            senderId: pld.senderId,
+            deviceId: pld.deviceId,
+            eventId: pld.eventId
+          });
+        } else if (ev.event === 'speak_text') {
+          guardedPlaySpeech(pld.text, pld.orderNo, pld.target, {
+            fromBroadcast: true,
+            senderId: pld.senderId,
+            deviceId: pld.deviceId,
+            eventId: pld.eventId
+          });
+        } else if (ev.event === 'wd_device_blocked' && Array.isArray(pld.blocked_devices)) {
+          setBlockedDevices(pld.blocked_devices);
+          localStorage.setItem('wd_blocked_devices', JSON.stringify(pld.blocked_devices));
+        } else if (ev.event === 'wd_security_state_sync') {
+          const { username, is_shadowbanned, is_banned, is_suspended, tables_frozen } = pld;
+          if (tables_frozen !== undefined) {
+            setTablesFrozenState(Boolean(tables_frozen));
+            localStorage.setItem('wd_tables_frozen', String(Boolean(tables_frozen)));
+          }
+          if (username) {
+            const cleanU = String(username).toLowerCase();
+            setPosUsers(prev => {
+              const updated = prev.map(u => u.username.toLowerCase() === cleanU ? {
+                ...u,
+                is_shadowbanned: Boolean(is_shadowbanned),
+                is_banned: Boolean(is_banned),
+                is_suspended: Boolean(is_suspended)
+              } : u);
+              localStorage.setItem('wd_pos_users', JSON.stringify(updated));
+              return updated;
+            });
+            setCurrentPosUser(prev => {
+              if (!prev || prev.username.toLowerCase() !== cleanU) return prev;
+              if (is_banned || is_suspended) {
+                sessionStorage.removeItem('wd_pos_user');
+                return null;
+              }
+              return { ...prev, is_shadowbanned: Boolean(is_shadowbanned) };
+            });
+          }
+        }
+      },
+      (err) => console.warn('Audio events listener error:', err)
+    );
+    return () => { isMounted = false; try { unsub(); } catch {} };
+  }, [subAudioEvents]);
 
   // Test Firebase Cloud Firestore Connection
   const testConnection = async (): Promise<{ success: boolean; message: string }> => {

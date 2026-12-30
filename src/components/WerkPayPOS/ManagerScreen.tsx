@@ -1243,75 +1243,75 @@ export const ManagerScreen: React.FC = () => {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden bg-slate-950">
-      {/* Persistent Left Sidebar (scrollable quick-jump & tabs) */}
-      <aside className="lg:w-60 shrink-0 bg-slate-900/90 border-b lg:border-b-0 lg:border-r border-slate-800 p-3 flex flex-row lg:flex-col gap-1.5 overflow-x-auto lg:overflow-y-auto custom-scroll">
-        <div className="hidden lg:block px-2 pb-2 mb-1 border-b border-slate-800">
-          <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">Manager Navigatie</div>
-          <div className="text-[11px] text-slate-400 truncate">{currentPosUser?.name || 'Manager'}</div>
+      {/* Persistent Left Sidebar (compact quick-jump & tabs) */}
+      <aside className="lg:w-48 shrink-0 bg-slate-900/90 border-b lg:border-b-0 lg:border-r border-slate-800 p-2 flex flex-row lg:flex-col gap-1 overflow-x-auto lg:overflow-y-auto custom-scroll">
+        <div className="hidden lg:block px-2 pb-1.5 mb-0.5 border-b border-slate-800">
+          <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">Manager</div>
+          <div className="text-[10px] text-slate-400 truncate">{currentPosUser?.name || 'Manager'}</div>
         </div>
 
         <button
           type="button"
           onClick={() => setActiveTab('dashboard')}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
             activeTab === 'dashboard'
               ? 'bg-amber-400 text-slate-950 shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <BarChart3 className="w-4 h-4 shrink-0" />
-          <span>Algemeen Overzicht</span>
+          <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+          <span>Overzicht</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('ratings')}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
             activeTab === 'ratings'
               ? 'bg-amber-500 text-slate-950 shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <Star className="w-4 h-4 shrink-0" />
-          <span>Klantbeoordelingen</span>
+          <Star className="w-3.5 h-3.5 shrink-0" />
+          <span>Reviews</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('archive')}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
             activeTab === 'archive'
               ? 'bg-cyan-500 text-slate-950 shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <Archive className="w-4 h-4 shrink-0" />
-          <span>Dag-archief</span>
+          <Archive className="w-3.5 h-3.5 shrink-0" />
+          <span>Archief</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('branding')}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
             activeTab === 'branding'
               ? 'bg-blue-600 text-white shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <Sparkles className="w-4 h-4 shrink-0" />
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
           <span>Branding</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('security')}
-          className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
             activeTab === 'security'
               ? 'bg-emerald-600 text-white shadow-sm font-black'
               : 'text-slate-300 hover:bg-slate-800 hover:text-white'
           }`}
         >
-          <ShieldCheck className="w-4 h-4 shrink-0" />
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
           <span>Beveiliging &amp; OTA</span>
         </button>
 
@@ -1319,39 +1319,41 @@ export const ManagerScreen: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveTab('ops')}
-            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition text-left ${
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition text-left ${
               activeTab === 'ops'
                 ? 'bg-purple-600 text-white shadow-sm font-black'
                 : 'text-purple-200 hover:bg-purple-500/20 hover:text-white'
             }`}
           >
-            <Sliders className="w-4 h-4 shrink-0" />
-            <span>Ops Beheer (Joas)</span>
+            <Sliders className="w-3.5 h-3.5 shrink-0" />
+            <span>Ops (Joas)</span>
           </button>
         )}
 
-        {/* Quick-jump scroll links for the scrollable dashboard */}
-        <div className="hidden lg:flex flex-col gap-1 pt-3 mt-2 border-t border-slate-800">
-          <div className="px-2 pb-1 text-[10px] font-black uppercase tracking-wider text-slate-500">
-            Snel naar sectie
+        {/* Compact quick-jump links */}
+        <div className="hidden lg:flex flex-col gap-0.5 pt-2 mt-1.5 border-t border-slate-800">
+          <div className="px-2 pb-0.5 text-[9px] font-black uppercase tracking-wider text-slate-500">
+            Snel naar
           </div>
-          {[
-            { id: 'sec-omzet', label: 'Omzet & KPI\'s', tab: 'dashboard' as const },
-            { id: 'sec-giftcards', label: 'Cadeaukaarten', tab: 'dashboard' as const },
-            { id: 'sec-loyalty', label: 'Loyalty & VIP', tab: 'dashboard' as const },
-            { id: 'sec-menu', label: 'Menulijst', tab: 'dashboard' as const },
-            { id: 'sec-coupons', label: 'Kortingscoupons', tab: 'dashboard' as const },
-            ...(actorIsJoas ? [{ id: 'sec-personeel', label: 'Account instellingen (Ops)', tab: 'ops' as const }] : [])
-          ].map(item => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => jumpToSection(item.id, item.tab)}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 text-left transition"
-            >
-              ↳ {item.label}
-            </button>
-          ))}
+          <div className="flex flex-wrap gap-1 px-1">
+            {[
+              { id: 'sec-omzet', label: 'Omzet', tab: 'dashboard' as const },
+              { id: 'sec-giftcards', label: 'Cadeaukaarten', tab: 'dashboard' as const },
+              { id: 'sec-loyalty', label: 'Loyalty', tab: 'dashboard' as const },
+              { id: 'sec-menu', label: 'Menu', tab: 'dashboard' as const },
+              { id: 'sec-coupons', label: 'Coupons', tab: 'dashboard' as const },
+              ...(actorIsJoas ? [{ id: 'sec-personeel', label: 'Accounts', tab: 'ops' as const }] : [])
+            ].map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => jumpToSection(item.id, item.tab)}
+                className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold text-slate-400 bg-slate-800/50 hover:text-amber-300 hover:bg-slate-800 transition"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
       </aside>
 
@@ -1362,11 +1364,11 @@ export const ManagerScreen: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
         <div>
           <h1 className="text-xl font-black text-white flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 text-amber-400" />
-            <span>Manager Dashboard &amp; Instellingen</span>
+            <BarChart3 className="w-5 h-5 text-amber-400" />
+            <span>Manager</span>
           </h1>
           <p className="text-xs text-slate-400">
-            Beheer omzet, klantbeoordelingen, dag-archief, menuprijzen, cadeaubonnen, kortingen en personeel.
+            Omzet, reviews, archief, menu, coupons en personeel.
           </p>
         </div>
 
@@ -1382,14 +1384,14 @@ export const ManagerScreen: React.FC = () => {
                 }
               );
             }}
-            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-black border transition shadow ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border transition shadow ${
               tablesFrozen
                 ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-400 animate-pulse'
                 : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40'
             }`}
           >
-            <Lock className="w-4 h-4" />
-            <span>{tablesFrozen ? '🔒 TABELLEN BEVROREN (0 Veranderingen Actief)' : '🛡️ Bevries Tabellen (0 Veranderingen)'}</span>
+            <Lock className="w-3.5 h-3.5" />
+            <span>{tablesFrozen ? 'Tabellen bevroren' : 'Bevries tabellen'}</span>
           </button>
 
           <button
@@ -3058,9 +3060,9 @@ export const ManagerScreen: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="font-extrabold text-sm text-white flex items-center gap-2">
-                <span>💳 Manager 1: Omzet &amp; Betaalmethoden Breakdown</span>
+                <span>💳 Omzet per betaalmethode</span>
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">Live verdeling van inkomsten per kanaal vandaag</p>
+              <p className="text-xs text-slate-400 mt-0.5">Live verdeling vandaag</p>
             </div>
             <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-xl">
               Totaal: {euro(totalRevenue)}
@@ -3126,9 +3128,9 @@ export const ManagerScreen: React.FC = () => {
         <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-extrabold text-sm text-white flex items-center gap-2">
-              <span>🔥 Manager 2: Top 5 Best-Selling Producten</span>
+              <span>🔥 Top 5 producten</span>
             </h2>
-            <span className="text-[10px] uppercase font-mono font-bold text-slate-500">Aantal verkocht</span>
+            <span className="text-[10px] uppercase font-mono font-bold text-slate-500">Verkocht</span>
           </div>
 
           {topProducts.length === 0 ? (
@@ -3171,19 +3173,19 @@ export const ManagerScreen: React.FC = () => {
           <div>
             <h2 className="font-black text-sm text-white flex items-center gap-2">
               <Receipt className="w-4 h-4 text-cyan-400" />
-              <span>Recente Bonnen Herprinten</span>
+              <span>Recente bonnen</span>
             </h2>
             <p className="text-xs text-slate-400">
-              Druk een eerdere bestelbon met één klik opnieuw af of open het tabblad voor custom bonnen.
+              Herprint een bon of open custom bonnen.
             </p>
           </div>
           <button
             type="button"
             onClick={() => setPosScreen('bonnen')}
-            className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-1.5 whitespace-nowrap transition"
+            className="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-1.5 whitespace-nowrap transition"
           >
-            <Printer className="w-4 h-4" />
-            <span>Open Bonnen &amp; Custom Bonnen</span>
+            <Printer className="w-3.5 h-3.5" />
+            <span>Open bonnen</span>
           </button>
         </div>
 

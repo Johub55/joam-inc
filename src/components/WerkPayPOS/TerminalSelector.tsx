@@ -4,17 +4,21 @@ import {
   getConfiguredHardwareTerminals,
   getHardwareTerminalConnectionStatus,
   getHardwareTerminalEffectiveConfig,
+  getLastLocalWakeStatus,
   HARDWARE_TERMINAL_EVENT,
   HardwareTerminalProbeResult,
   HardwareTerminalProfile,
   initHardwareTerminalInCloud,
   isHardwareTerminalBusy,
   normalizeHardwareTerminalId,
+  pingHardwareTerminalLocalWake,
   probeHardwareTerminal,
   removeCustomHardwareTerminal,
   saveCustomHardwareTerminal,
   setActiveHardwareTerminalId,
   subscribeHardwareTerminal,
+  TERMINAL_LOCAL_WAKE_EVENT,
+  TerminalLocalWakeStatus,
 } from '../../services/firebase';
 import { TerminalCustomizationModal } from './TerminalCustomizationPanel';
 import {
@@ -28,6 +32,7 @@ import {
   AlertTriangle,
   WifiOff,
   SlidersHorizontal,
+  Zap,
 } from 'lucide-react';
 
 interface TerminalSelectorProps {
@@ -62,6 +67,10 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
   const [probing, setProbing] = useState<boolean>(false);
   const [probe, setProbe] = useState<HardwareTerminalProbeResult | null>(null);
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [wakeStatus, setWakeStatus] = useState<TerminalLocalWakeStatus | null>(() =>
+    getLastLocalWakeStatus(value !== undefined ? normalizeHardwareTerminalId(value) : getActiveHardwareTerminalId())
+  );
+  const [testingWake, setTestingWake] = useState<boolean>(false);
 
   const selectedId =
     value !== undefined ? normalizeHardwareTerminalId(value) : internalId;
@@ -70,6 +79,29 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
     const id = window.setInterval(() => setNowTickMs(Date.now()), 5000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    setWakeStatus(getLastLocalWakeStatus(selectedId));
+    const onWake = (ev: Event) => {
+      const detail = (ev as CustomEvent<TerminalLocalWakeStatus>).detail;
+      if (detail && detail.terminalId === selectedId) {
+        setWakeStatus(detail);
+      }
+    };
+    window.addEventListener(TERMINAL_LOCAL_WAKE_EVENT, onWake);
+    return () => window.removeEventListener(TERMINAL_LOCAL_WAKE_EVENT, onWake);
+  }, [selectedId]);
+
+  const handleTestWake = useCallback(async () => {
+    if (!selectedId || testingWake) return;
+    setTestingWake(true);
+    try {
+      const res = await pingHardwareTerminalLocalWake(selectedId, probe?.state?.picoIp, { force: true });
+      setWakeStatus(res);
+    } finally {
+      setTestingWake(false);
+    }
+  }, [selectedId, testingWake, probe?.state?.picoIp]);
 
   const runProbe = useCallback(async (id: string) => {
     if (!id) {
@@ -346,6 +378,38 @@ export const TerminalSelector: React.FC<TerminalSelectorProps> = ({
               </span>
             </span>
           ) : null}
+
+          {liveConn?.ip && !disabled && (
+            <button
+              type="button"
+              onClick={handleTestWake}
+              disabled={testingWake}
+              title={`Test direct Wi-Fi wake-seintje naar ${liveConn.ip}`}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold transition ${
+                wakeStatus?.ok
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25'
+                  : wakeStatus
+                  ? 'bg-amber-500/10 border-amber-400/35 text-amber-300 hover:bg-amber-500/20'
+                  : 'bg-slate-800/80 border-slate-600/80 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {testingWake ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              ) : (
+                <Zap className="w-2.5 h-2.5" />
+              )}
+              <span>
+                {wakeStatus?.ok
+                  ? `Wi-Fi wake OK (${wakeStatus.latencyMs ?? '?'} ms)`
+                  : wakeStatus
+                  ? `Cloud fallback`
+                  : 'Test wake'}
+              </span>
+            </button>
+          )}
+          {wakeStatus && !wakeStatus.ok && wakeStatus.detail && (
+            <span className="text-[10px] text-slate-400">({wakeStatus.detail})</span>
+          )}
 
           {effectiveCfg && !effectiveCfg.nfcEnabled && (
             <span className="px-1.5 py-0.5 rounded bg-rose-950/70 border border-rose-500/40 text-rose-300 text-[10px]">

@@ -768,15 +768,27 @@ async function startServer() {
     const ip = String(req.query.ip || req.ip || "").slice(0, 64);
     const nfcReady = req.query.nfc === "1" || req.query.nfc === "true";
 
-    all[rec.terminalId].hwType = hwParam;
-    all[rec.terminalId].telemetry = {
-      ...all[rec.terminalId].telemetry,
-      lastSeen: new Date().toISOString(),
+    const prevRec = all[rec.terminalId];
+    const prevTel = prevRec.telemetry || {};
+    const nowMs = Date.now();
+    const lastSeenMs = prevTel.lastSeen ? Date.parse(prevTel.lastSeen) : 0;
+    const telemetryChanged =
+      prevRec.hwType !== hwParam ||
+      Boolean(fw && prevTel.fw !== fw) ||
+      Boolean(ip && prevTel.ip !== ip) ||
+      prevTel.nfcReady !== nfcReady;
+
+    prevRec.hwType = hwParam;
+    prevRec.telemetry = {
+      ...prevTel,
+      lastSeen: new Date(nowMs).toISOString(),
       ...(fw ? { fw } : {}),
       ...(ip ? { ip } : {}),
       nfcReady,
     };
-    saveTerminals(all);
+    if (telemetryChanged || !Number.isFinite(lastSeenMs) || nowMs - lastSeenMs >= 30_000) {
+      saveTerminals(all);
+    }
 
     const releases = readJsonFile<OtaReleaseRecord[]>(OTA_INDEX_FILE, []);
     const latestOta = releases.find((r) => r.hwType === hwParam) || null;

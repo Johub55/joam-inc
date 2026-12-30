@@ -476,11 +476,187 @@ export async function fsRunTransaction<T>(
 // Hardware Terminal & Pico W / ESP32 Cloud Relay
 // ===============================================================
 export const HARDWARE_TERMINAL_EVENT = 'werkpay_hardware_terminal_change';
+export const TERMINAL_LOCAL_WAKE_EVENT = 'werkpay_terminal_local_wake_status';
 
 const STORAGE_TERMINALS_KEY = 'werkpay_hardware_terminals_v2';
 const STORAGE_ACTIVE_TERMINAL_KEY = 'werkpay_active_terminal_id_v2';
-const TERMINAL_HEARTBEAT_STALE_MS = 90_000;
+// Heartbeat is sent every 2 min in firmware (8x fewer Firestore writes); allow 5 min grace before offline_stale.
+const TERMINAL_HEARTBEAT_STALE_MS = 300_000;
 const TERMINAL_LOCK_TIMEOUT_MS = 120_000;
+
+export interface TerminalLocalWakeStatus {
+  terminalId: string;
+  ok: boolean;
+  ip: string;
+  at: number;
+  latencyMs?: number;
+  reason?: 'ok' | 'no_ip' | 'invalid_ip' | 'mixed_content' | 'timeout' | 'unreachable' | 'cooldown' | 'bad_ack';
+  detail?: string;
+}
+
+const KNOWN_TERMINAL_IPS = new Map<string, string>();
+const LAST_LOCAL_WAKE_STATUS = new Map<string, TerminalLocalWakeStatus>();
+const LOCAL_WAKE_FAIL_COOLDOWN_MS = 15_000;
+const LOCAL_WAKE_MIXED_CONTENT_COOLDOWN_MS = 60_000;
+
+function isPrivateLanIpv4(raw: string): boolean {
+  const ip = String(raw || '').trim();
+  if (!ip || ip === '192.168.4.1' || ip === '0.0.0.0') return false;
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d+$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function rememberTerminalIp(terminalId: string, state: HardwareTerminalState | null | undefined) {
+  const cleanId = normalizeHardwareTerminalId(terminalId);
+  if (!cleanId) return;
+  const ip = String(state?.picoIp || '').trim();
+  if (isPrivateLanIpv4(ip)) {
+    KNOWN_TERMINAL_IPS.set(cleanId, ip);
+  }
+}
+
+function recordLocalWakeStatus(status: TerminalLocalWakeStatus) {
+  LAST_LOCAL_WAKE_STATUS.set(status.terminalId, status);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(TERMINAL_LOCAL_WAKE_EVENT, { detail: status }));
+  }
+}
+
+export function getLastLocalWakeStatus(terminalId?: string): TerminalLocalWakeStatus | null {
+  const cleanId = normalizeHardwareTerminalId(terminalId || getActiveHardwareTerminalId());
+  if (!cleanId) return null;
+  return LAST_LOCAL_WAKE_STATUS.get(cleanId) || null;
+}
+
+/**
+ * Tries sending a direct LAN HTTP wake ping ("seintje") to a hardware terminal so it polls
+ * immediately even when idle polling is slowed to 30s. Requires an explicit JSON ACK from
+ * the device. Always fails silently/fast so callers rely on Firestore as guaranteed fallback.
+ */
+export async function pingHardwareTerminalLocalWake(
+  terminalId?: string,
+  explicitIp?: string,
+  opts?: { force?: boolean }
+): Promise<TerminalLocalWakeStatus> {
+  const cleanId = normalizeHardwareTerminalId(terminalId || getActiveHardwareTerminalId());
+  const now = Date.now();
+  if (!cleanId) {
+    return { terminalId: '', ok: false, ip: '', at: now, reason: 'no_ip', detail: 'Geen Terminal-ID' };
+  }
+  const ip = String(explicitIp || KNOWN_TERMINAL_IPS.get(cleanId) || '').trim();
+  if (!ip) {
+    const res: TerminalLocalWakeStatus = {
+      terminalId: cleanId,
+      ok: false,
+      ip: '',
+      at: now,
+      reason: 'no_ip',
+      detail: 'Geen lokaal IP bekend',
+    };
+    recordLocalWakeStatus(res);
+    return res;
+  }
+  if (!isPrivateLanIpv4(ip)) {
+    const res: TerminalLocalWakeStatus = {
+      terminalId: cleanId,
+      ok: false,
+      ip,
+      at: now,
+      reason: 'invalid_ip',
+      detail: `Geen geldig LAN-IP (${ip})`,
+    };
+    recordLocalWakeStatus(res);
+    return res;
+  }
+
+  // On HTTPS pages (like GitHub Pages), browsers usually block plain http://<lan-ip> as Mixed Content.
+  // Check cooldown first; when forced we still attempt in case the user allowed insecure content.
+  const prev = LAST_LOCAL_WAKE_STATUS.get(cleanId);
+  if (!opts?.force && prev && !prev.ok && prev.ip === ip) {
+    const cooldown =
+      prev.reason === 'mixed_content' ? LOCAL_WAKE_MIXED_CONTENT_COOLDOWN_MS : LOCAL_WAKE_FAIL_COOLDOWN_MS;
+    if (now - prev.at < cooldown) {
+      return prev;
+    }
+  }
+
+  const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? window.setTimeout(() => controller.abort(), 1200) : 0;
+  const startedAt = now;
+
+  try {
+    const url = `http://${ip}/wake?t=${encodeURIComponent(cleanId)}&ts=${now}`;
+    const resp = await fetch(url, {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    if (!resp.ok) {
+      const res: TerminalLocalWakeStatus = {
+        terminalId: cleanId,
+        ok: false,
+        ip,
+        at: Date.now(),
+        latencyMs,
+        reason: 'bad_ack',
+        detail: `HTTP ${resp.status}`,
+      };
+      recordLocalWakeStatus(res);
+      return res;
+    }
+    const data = await resp.json().catch(() => null);
+    const ackOk = Boolean(data && data.ok === true && data.ack === true);
+    const res: TerminalLocalWakeStatus = ackOk
+      ? {
+          terminalId: cleanId,
+          ok: true,
+          ip,
+          at: Date.now(),
+          latencyMs,
+          reason: 'ok',
+          detail: `ACK van ${ip} (${latencyMs} ms)`,
+        }
+      : {
+          terminalId: cleanId,
+          ok: false,
+          ip,
+          at: Date.now(),
+          latencyMs,
+          reason: 'bad_ack',
+          detail: 'Geen geldig ACK ontvangen (update firmware?)',
+        };
+    recordLocalWakeStatus(res);
+    return res;
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
+    const res: TerminalLocalWakeStatus = {
+      terminalId: cleanId,
+      ok: false,
+      ip,
+      at: Date.now(),
+      reason: isAbort ? 'timeout' : isHttpsPage ? 'mixed_content' : 'unreachable',
+      detail: isAbort
+        ? `Timeout naar ${ip} (ander subnet/AP-isolatie?)`
+        : isHttpsPage
+        ? 'Geblokkeerd door HTTPS of ander netwerk'
+        : `Onbereikbaar (${ip})`,
+    };
+    recordLocalWakeStatus(res);
+    return res;
+  } finally {
+    if (timeoutId) window.clearTimeout(timeoutId);
+  }
+}
 
 export type HardwareTerminalStatus =
   | 'IDLE'
@@ -1128,7 +1304,15 @@ export function subscribeHardwareTerminal(
     onData(null);
     return () => {};
   }
-  return fsSubscribeDoc<HardwareTerminalState>('hardware_terminals', targetId, onData, onError);
+  return fsSubscribeDoc<HardwareTerminalState>(
+    'hardware_terminals',
+    targetId,
+    (state) => {
+      rememberTerminalIp(targetId, state);
+      onData(state);
+    },
+    onError
+  );
 }
 
 export async function probeHardwareTerminal(
@@ -1152,6 +1336,7 @@ export async function probeHardwareTerminal(
 
   try {
     const state = await fsGetDoc<HardwareTerminalState>('hardware_terminals', cleanId);
+    rememberTerminalIp(cleanId, state);
     const connection = getHardwareTerminalConnectionStatus(state);
     const busyInfo = isHardwareTerminalBusy(state, ownToken);
     return {
@@ -1248,6 +1433,7 @@ export async function setHardwareTerminalState(
   } else {
     await fsUpdateDoc('hardware_terminals', cleanId, sanitized);
   }
+  void pingHardwareTerminalLocalWake(cleanId);
 }
 
 export async function claimHardwareTerminalPayMode(
@@ -1321,6 +1507,8 @@ export async function claimHardwareTerminalPayMode(
 
     if (!result.acquired) {
       IN_TAB_CLAIM_TOKENS.delete(claimToken);
+    } else {
+      void pingHardwareTerminalLocalWake(cleanId);
     }
     return result;
   } catch (err: any) {
@@ -1401,6 +1589,8 @@ export async function claimHardwareTerminalLinkMode(
 
     if (!result.acquired) {
       IN_TAB_CLAIM_TOKENS.delete(claimToken);
+    } else {
+      void pingHardwareTerminalLocalWake(cleanId);
     }
     return result;
   } catch (err: any) {
@@ -1457,6 +1647,7 @@ export async function setHardwareTerminalResult(
     reason: String(reason || '').slice(0, 128),
     updatedAt: new Date().toISOString(),
   });
+  void pingHardwareTerminalLocalWake(cleanId);
 }
 
 export async function setHardwareTerminalLinked(
@@ -1473,6 +1664,7 @@ export async function setHardwareTerminalLinked(
     reason: 'Gekoppeld!',
     updatedAt: new Date().toISOString(),
   });
+  void pingHardwareTerminalLocalWake(cleanId);
 }
 
 export async function setHardwareTerminalIdle(terminalId?: string, reason = 'Klaar'): Promise<void> {
@@ -1536,6 +1728,7 @@ export async function setHardwareTerminalCheckResult(
     ).slice(0, 128),
     updatedAt: new Date().toISOString(),
   });
+  void pingHardwareTerminalLocalWake(cleanId);
 }
 
 export async function saveHardwareTerminalConfig(
@@ -1600,6 +1793,7 @@ export async function saveHardwareTerminalConfig(
   } else {
     await fsUpdateDoc('hardware_terminals', cleanId, mergedPatch);
   }
+  void pingHardwareTerminalLocalWake(cleanId);
 }
 
 export async function sendTemporaryTerminalMessage(

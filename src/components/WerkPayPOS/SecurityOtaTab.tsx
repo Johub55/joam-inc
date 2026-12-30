@@ -10,11 +10,13 @@ import {
   setServerSessionToken,
 } from '../../services/firebase';
 import { showToast } from '../../services/appToast';
+import { BUILTIN_FIRMWARE_VERSIONS, BuiltinFirmwareRelease } from '../../services/firmwareTemplates';
 import {
   Check,
   Cloud,
   Copy,
   Cpu,
+  Download,
   KeyRound,
   LogOut,
   Plus,
@@ -95,11 +97,50 @@ export const SecurityOtaTab: React.FC = () => {
   // OTA releases state
   const [releases, setReleases] = useState<OtaReleaseItem[]>([]);
   const [loadingOta, setLoadingOta] = useState(false);
-  const [otaHw, setOtaHw] = useState<'v1_picow' | 'v2_esp32_cyd'>('v1_picow');
-  const [otaVersion, setOtaVersion] = useState('4.0.0');
-  const [otaChangelog, setOtaChangelog] = useState('');
+  const [selectedBuiltinId, setSelectedBuiltinId] = useState<string>(BUILTIN_FIRMWARE_VERSIONS[0]?.id || '');
+  const [copiedSketch, setCopiedSketch] = useState(false);
+  const [otaHw, setOtaHw] = useState<'v1_picow' | 'v2_esp32_cyd'>(BUILTIN_FIRMWARE_VERSIONS[0]?.hwType || 'v1_picow');
+  const [otaVersion, setOtaVersion] = useState(BUILTIN_FIRMWARE_VERSIONS[0]?.version || '4.0.2');
+  const [otaChangelog, setOtaChangelog] = useState(BUILTIN_FIRMWARE_VERSIONS[0]?.changelog || '');
   const [otaFile, setOtaFile] = useState<File | null>(null);
   const [publishingOta, setPublishingOta] = useState(false);
+
+  const selectedBuiltin: BuiltinFirmwareRelease | undefined = BUILTIN_FIRMWARE_VERSIONS.find(
+    (b) => b.id === selectedBuiltinId
+  );
+
+  const applyBuiltinFirmware = (id: string) => {
+    setSelectedBuiltinId(id);
+    const match = BUILTIN_FIRMWARE_VERSIONS.find((b) => b.id === id);
+    if (!match) return;
+    setOtaHw(match.hwType);
+    setOtaVersion(match.version);
+    setOtaChangelog(match.changelog);
+  };
+
+  const handleDownloadBuiltinIno = (rel: BuiltinFirmwareRelease) => {
+    const blob = new Blob([rel.code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = rel.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`${rel.fileName} gedownload.`, 'success');
+  };
+
+  const handleCopyBuiltinIno = async (rel: BuiltinFirmwareRelease) => {
+    try {
+      await navigator.clipboard.writeText(rel.code);
+      setCopiedSketch(true);
+      setTimeout(() => setCopiedSketch(false), 1800);
+      showToast(`Code van ${rel.label} gekopieerd.`, 'success');
+    } catch {
+      showToast('Kopiëren mislukt, gebruik de downloadknop.', 'warning');
+    }
+  };
 
   const legacyUsersCount = posUsers.filter((u) => u.password && u.password.trim() && !u.password_hash).length;
   const legacyBanksCount = bankAccounts.filter((a) => (a.password && !a.password_hash) || (a.pin_code && !a.pin_hash)).length;
@@ -344,9 +385,9 @@ export const SecurityOtaTab: React.FC = () => {
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-base font-black text-white">Beveiliging, Cloud-Auth &amp; Draadloze OTA</h2>
+            <h2 className="text-base font-black text-white">Beveiliging &amp; OTA</h2>
             <p className="text-xs text-slate-400">
-              Beheer Google Cloud verificatie, salted wachtwoord-hashes, terminal device tokens en OTA firmware-updates.
+              Cloud-login, wachtwoord-hashes, terminal-tokens en draadloze updates.
             </p>
           </div>
         </div>
@@ -390,7 +431,7 @@ export const SecurityOtaTab: React.FC = () => {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 font-black text-sm text-white">
               <Cloud className="w-4 h-4 text-cyan-400" />
-              <span>Google Cloud Beheerderssessie</span>
+              <span>Google Cloud login</span>
             </div>
             <span
               className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold border ${
@@ -446,7 +487,7 @@ export const SecurityOtaTab: React.FC = () => {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 font-black text-sm text-white">
               <KeyRound className="w-4 h-4 text-amber-400" />
-              <span>Wachtwoord &amp; PIN Hash-Migratie (PBKDF2)</span>
+              <span>Hash-migratie</span>
             </div>
             <span
               className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold border ${
@@ -456,17 +497,17 @@ export const SecurityOtaTab: React.FC = () => {
               }`}
             >
               {legacyUsersCount + legacyBanksCount === 0
-                ? 'Alles versleuteld'
-                : `${legacyUsersCount + legacyBanksCount} verouderd`}
+                ? 'Alles veilig'
+                : `${legacyUsersCount + legacyBanksCount} oud`}
             </span>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Oude accounts met leesbare wachtwoorden of pincodes worden automatisch omgezet naar salted PBKDF2-SHA256 hashes zonder leesbaar tekstveld in de database.
+            Zet oude leesbare wachtwoorden en pincodes om naar veilige hashes.
           </p>
           <div className="flex items-center justify-between text-xs bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5">
-            <span>Nog niet gemigreerd:</span>
+            <span>Nog om te zetten:</span>
             <span className="font-mono font-bold text-amber-300">
-              {legacyUsersCount} POS-gebruikers · {legacyBanksCount} passen
+              {legacyUsersCount} POS · {legacyBanksCount} passen
             </span>
           </div>
           <button
@@ -475,7 +516,7 @@ export const SecurityOtaTab: React.FC = () => {
             onClick={handleMigrateHashes}
             className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-xs transition"
           >
-            {migrating ? 'Bezig met hashen...' : 'Migreer Alle Wachtwoorden & PIN-codes Nu'}
+            {migrating ? 'Bezig...' : 'Alles hashen'}
           </button>
         </div>
       </div>
@@ -486,10 +527,10 @@ export const SecurityOtaTab: React.FC = () => {
           <div>
             <h3 className="text-sm font-black text-white flex items-center gap-2">
               <Cpu className="w-4 h-4 text-cyan-400" />
-              <span>Gekoppelde Pinapparaten (Per-Terminal Tokens)</span>
+              <span>Terminal-tokens</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Elke terminal praat met de server via een uniek apparaat-token zonder Firebase API-sleutels op de hardware.
+              Unieke tokens per pinapparaat, zonder API-sleutels op de hardware.
             </p>
           </div>
           <button
@@ -524,7 +565,7 @@ export const SecurityOtaTab: React.FC = () => {
             className="sm:col-span-2 flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition"
           >
             <Plus className="w-4 h-4" />
-            <span>Nieuw Device Token Genereren / Vernieuwen</span>
+            <span>Token maken</span>
           </button>
         </form>
 
@@ -601,10 +642,10 @@ export const SecurityOtaTab: React.FC = () => {
           <div>
             <h3 className="text-sm font-black text-white flex items-center gap-2">
               <Upload className="w-4 h-4 text-emerald-400" />
-              <span>Draadloze OTA Firmware Releases (Flash-Once Updates)</span>
+              <span>OTA Updates</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Exporteer in Arduino IDE via <em>Sketch &gt; Export Compiled Binary</em> en upload hier het .bin bestand. Apparaten updaten zichzelf automatisch via Wi-Fi!
+              Kies een ingebouwde versie, exporteer de <span className="font-mono">.bin</span> in Arduino IDE en upload hem hier.
             </p>
           </div>
           <button
@@ -616,6 +657,63 @@ export const SecurityOtaTab: React.FC = () => {
             <RefreshCw className={`w-3.5 h-3.5 ${loadingOta ? 'animate-spin' : ''}`} />
             <span>Vernieuwen</span>
           </button>
+        </div>
+
+        {/* Built-in firmware version picker (auto-fills OTA form) */}
+        <div className="bg-slate-950 border border-cyan-500/30 rounded-xl p-3.5 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-black text-cyan-300">Ingebouwde softwareversie</div>
+              <div className="text-[11px] text-slate-400">
+                1. Kies versie → 2. Download .ino &amp; exporteer .bin in Arduino IDE → 3. Upload hieronder.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedBuiltin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadBuiltinIno(selectedBuiltin)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-[11px] transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download .ino</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyBuiltinIno(selectedBuiltin)}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] border border-slate-700 transition"
+                  >
+                    {copiedSketch ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedSketch ? 'Gekopieerd' : 'Kopieer'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {BUILTIN_FIRMWARE_VERSIONS.map((rel) => {
+              const active = rel.id === selectedBuiltinId;
+              return (
+                <button
+                  key={rel.id}
+                  type="button"
+                  onClick={() => applyBuiltinFirmware(rel.id)}
+                  className={`text-left px-3 py-2 rounded-lg border transition ${
+                    active
+                      ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="font-bold text-xs flex items-center justify-between gap-2">
+                    <span>{rel.label}</span>
+                    {active && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5">{rel.changelog}</div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <form onSubmit={handlePublishOta} className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-950 border border-slate-800 rounded-xl p-4">
